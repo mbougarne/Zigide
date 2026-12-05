@@ -29,7 +29,7 @@
 
 ## ZIT-118: Stream Standard Output and Error
 
-- **Status:** Planned
+- **Status:** In Progress
 - **Priority:** P0
 - **Estimate:** 2-4 days
 - **Dependencies:** ZIT-117, ZIT-141
@@ -37,6 +37,10 @@
 - **Acceptance criteria:**
   - [ ] Large simultaneous streams do not deadlock or grow memory without bound.
   - [ ] Invalid bytes and oversized lines follow documented display behavior.
+
+Starting a build opens the Build Output tab. It displays the current task
+status and readable, separately labeled stdout and stderr as they arrive.
+Stress coverage and ordering metadata remain open.
 
 ## ZIT-119: Cancel Task Process Trees
 
@@ -62,7 +66,7 @@
 
 ## ZIT-121: Add the Zig Build Task and Diagnostic Parsing
 
-- **Status:** Planned
+- **Status:** In Progress
 - **Priority:** P0
 - **Estimate:** 3-5 days
 - **Dependencies:** ZIT-116, ZIT-118, ZIT-120, ZIT-139
@@ -70,6 +74,16 @@
 - **Acceptance criteria:**
   - [ ] Successful and failing builds report exact completion state.
   - [ ] Parsed paths and ranges are validated before diagnostic navigation.
+
+Build Output and Problems share the same task status and Cancel Build action.
+Problems shows the number of parsed diagnostics in the tab and opens a
+validated location from the real compiler output. The task completion and
+ordering work in the preceding tickets still needs qualification.
+
+The signed macOS app showed a deliberate compiler error in `src/نص.zig`
+in Build Output, then opened the matching line and byte column from
+Problems. Restoring the source and rebuilding showed success and cleared
+the diagnostic count. Cancel Build stopped a separate long-running fixture.
 
 ## ZIT-122: Stress-Test Task Execution
 

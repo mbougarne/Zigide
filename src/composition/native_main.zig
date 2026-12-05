@@ -620,7 +620,7 @@ const Host = struct {
             .search_running = work.query_job != null,
             .problems = if (current_build and work.build.state == .finished) work.problems else &.{},
             .build_status = work.buildStatus(arena),
-            .build_running = current_build and work.build.child != null,
+            .build_running = current_build and work.build.state == .running,
             .build_approval = if (work.approval) work.executable else null,
             .stdout = if (current_build) work.build.stdout.slice() else "",
             .stderr = if (current_build) work.build.stderr.slice() else "",

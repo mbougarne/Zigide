@@ -278,7 +278,7 @@ pub fn App(comptime Host: type) type {
                         focus_search = true;
                     },
                     .build => {
-                        showPanel(.problems);
+                        showPanel(.output);
                         Host.beginBuild();
                     },
                 }
@@ -412,7 +412,7 @@ pub fn App(comptime Host: type) type {
 
         fn draw(model: Model, window: *c.SDL_Window) !void {
             const viewport = dvui.windowRect();
-            const layout = ui.Layout.computeWithPanel(viewport.w, viewport.h, focus.panel_visible, if (panel == .output) 146 else 248);
+            const layout = ui.Layout.computeWithPanel(viewport.w, viewport.h, focus.panel_visible, if (model.workspace != null or panel != .output) 248 else 146);
             const prompted = model.prompt or model.recovery_prompt != null or model.build_approval != null;
             const active_changed = model.active != observed_active;
             observed_active = model.active;
@@ -541,14 +541,35 @@ pub fn App(comptime Host: type) type {
         fn drawPanel(model: Model, rect: ui.Rect) void {
             var box = regionBox(@src(), "Workspace Tools", rect, 0x202733);
             defer box.deinit();
-            var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
-            if (anchorButton(@src(), .panel, "Search", 3)) showPanel(.search);
-            if (dvui.button(@src(), "Problems", .{}, .{ .tab_index = 3 })) showPanel(.problems);
-            if (dvui.button(@src(), "Output", .{}, .{ .tab_index = 3 })) showPanel(.output);
-            bar.deinit();
+            const captions: std.EnumArray(Panel, []const u8) = .init(.{
+                .search = "Search",
+                .problems = if (model.problems.len == 0) "Problems" else format("Problems ({d})", .{model.problems.len}),
+                .output = "Build Output",
+            });
+            var tabs = dvui.tabs(@src(), .{}, .{ .expand = .horizontal, .tab_index = 3, .label = .{ .text = "Workspace views" } });
+            for (std.enums.values(Panel)) |target| {
+                const caption = captions.get(target);
+                var tab = tabs.addTab(panel == target, .{}, .{
+                    .color_fill = if (panel == target) color(0xaed2ff) else null,
+                    .label = .{ .text = caption },
+                });
+                defer tab.deinit();
+                if (tab.clicked()) showPanel(target);
+                if (panel == target) anchors.set(.panel, tab.data().id);
+                dvui.labelNoFmt(@src(), caption, .{}, tab.data().options.strip().override(.{ .role = .none }));
+            }
+            tabs.deinit();
+            var body = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .role = .tab_panel, .label = .{ .text = captions.get(panel) } });
+            defer body.deinit();
+            if (panel != .search and model.workspace != null) {
+                var build = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
+                label(model.build_status);
+                if (model.build_running and dvui.button(@src(), "Cancel Build", .{}, .{ .tab_index = 3 })) Host.cancelBuild();
+                build.deinit();
+            }
             switch (panel) {
                 .search => drawSearch(model),
-                .problems => drawProblems(model),
+                .problems => drawLocations(model.problems),
                 .output => drawOutput(model),
             }
         }
@@ -598,14 +619,6 @@ pub fn App(comptime Host: type) type {
             dvui.refresh(null, @src(), null);
         }
 
-        fn drawProblems(model: Model) void {
-            var controls = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
-            label(model.build_status);
-            if (model.build_running and dvui.button(@src(), "Cancel Build", .{}, .{ .tab_index = 3 })) Host.cancelBuild();
-            controls.deinit();
-            drawLocations(model.problems);
-        }
-
         fn drawLocations(locations: []const ui_mod.work_loop.Location) void {
             if (locations.len == 0) return;
             var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both });
@@ -633,17 +646,21 @@ pub fn App(comptime Host: type) type {
         }
 
         fn drawOutput(model: Model) void {
-            if (anchorButton(@src(), .panel, "Clear Messages", 3)) {
-                Host.clearMessage();
-                palette_message = null;
+            if (model.message orelse palette_message) |message| {
+                var messages = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
+                label(message);
+                if (dvui.button(@src(), "Clear Message", .{}, .{ .tab_index = 3 })) {
+                    Host.clearMessage();
+                    palette_message = null;
+                }
+                messages.deinit();
             }
-            if (model.message orelse palette_message) |message| label(message);
             if (model.stdout.len != 0 or model.stderr.len != 0) {
-                var logs = dvui.scrollArea(@src(), .{}, .{ .expand = .both });
+                var logs = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .color_fill = color(0x171d26) });
                 defer logs.deinit();
                 drawLog(@src(), "Standard output", model.stdout);
                 drawLog(@src(), "Standard error", model.stderr);
-                if (model.output_truncated) explorerLabel(@src(), "Some build output exceeded the capture limit.", 0, 0);
+                if (model.output_truncated) label("Some build output exceeded the capture limit.");
             }
             if (model.recoveries.len != 0) {
                 var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both });
@@ -658,23 +675,23 @@ pub fn App(comptime Host: type) type {
 
         fn drawLog(src: std.builtin.SourceLocation, title: []const u8, raw: []const u8) void {
             if (raw.len == 0) return;
-            explorerLabel(src, title, 0, 0);
+            shapedLabel(src, title, .{ .id_extra = 0, .color_text = color(0xaed2ff) });
             var lines = std.mem.splitScalar(u8, raw, '\n');
             var index: usize = 0;
             while (lines.next()) |line| : (index += 1) {
                 if (index == 80) {
-                    explorerLabel(src, "More lines in this build stream were omitted.", 0, index + 1);
+                    label("More lines in this build stream were omitted.");
                     break;
                 }
                 const printable = ui_mod.work_loop.displayOutput(dvui.currentWindow().arena(), line[0..@min(line.len, 400)]) catch break;
-                explorerLabel(src, printable, 0, index + 1);
+                shapedLabel(src, printable, .{ .id_extra = index + 1, .font = .theme(.mono), .color_text = color(0xe0e7f0) });
             }
         }
 
         fn drawStatus(model: Model, rect: ui.Rect) void {
             var box = dvui.box(@src(), .{ .dir = .horizontal }, .{ .rect = dvuiRect(rect), .background = true, .color_fill = color(0x263446), .label = .{ .text = "Status" }, .role = .group });
             defer box.deinit();
-            if (anchorButton(@src(), .status, if (focus.panel_visible) "Hide Output" else "Show Output", 4)) {
+            if (anchorButton(@src(), .status, if (focus.panel_visible) "Hide Panel" else "Show Panel", 4)) {
                 focus.togglePanel();
                 if (focus.region == .editor) move_focus = true;
                 dvui.refresh(null, @src(), null);
