@@ -82,6 +82,7 @@ pub const View = struct {
     resource: []const u8,
     model: *const text.Document,
     dirty: bool,
+    saved_version: u64,
     external_changed: bool,
     selection: text.Selection,
     can_undo: bool,
@@ -122,7 +123,10 @@ pub const Session = struct {
     }
     pub fn view(self: *const Session, id: DocumentId) !View {
         const doc = self.find(id) orelse return error.DocumentClosed;
-        return .{ .id = id, .resource = doc.resource.path, .model = &doc.model, .dirty = doc.dirty, .external_changed = doc.external_changed, .selection = doc.history.selection, .can_undo = doc.history.canUndo(), .can_redo = doc.history.canRedo() };
+        return .{ .id = id, .resource = doc.resource.path, .model = &doc.model, .dirty = doc.dirty, .saved_version = doc.saved.version, .external_changed = doc.external_changed, .selection = doc.history.selection, .can_undo = doc.history.canUndo(), .can_redo = doc.history.canRedo() };
+    }
+    pub fn documentIdAt(self: *const Session, index: usize) ?DocumentId {
+        return if (index < self.documents.items.len) self.documents.items[index].id else null;
     }
     pub fn lookup(self: *const Session, resource: Resource) ?DocumentId {
         for (self.documents.items) |doc| if (doc.resource.eql(resource)) return doc.id;
@@ -143,11 +147,24 @@ pub const Session = struct {
         self.setActive(id);
     }
     pub fn openDocument(self: *Session, resource: Resource, bytes: []const u8) !DocumentId {
+        return self.openBuffer(resource, bytes, null);
+    }
+
+    const Recovery = struct { bytes: []const u8, expected: ?FileStamp, divergent: bool };
+
+    /// Opens recovered edits in memory against a separately observed baseline.
+    /// A divergent buffer retains its original expected stamp for later saves.
+    pub fn openRecovered(self: *Session, resource: Resource, baseline: []const u8, recovered: []const u8, expected: ?FileStamp, divergent: bool) !DocumentId {
+        return self.openBuffer(resource, baseline, .{ .bytes = recovered, .expected = expected, .divergent = divergent });
+    }
+
+    fn openBuffer(self: *Session, resource: Resource, bytes: []const u8, recovery: ?Recovery) !DocumentId {
         try self.enter();
         defer self.busy = false;
         const root = self.root orelse return error.WorkspaceClosed;
         if (!root.contains(resource) or root.eql(resource)) return error.OutsideWorkspace;
         if (self.lookup(resource)) |id| {
+            if (recovery != null) return error.DestinationOpen;
             self.setActive(id);
             return id;
         }
@@ -159,10 +176,18 @@ pub const Session = struct {
         errdefer model.deinit();
         var saved = try model.snapshot(self.allocator);
         errdefer saved.deinit();
+        if (recovery) |restored| {
+            if (!std.mem.eql(u8, bytes, restored.bytes)) try model.edit(.{ .start = 0, .end = bytes.len, .inserted = restored.bytes });
+        }
         try self.documents.ensureUnusedCapacity(self.allocator, 1);
         const id = try self.document_ids.next();
         doc.* = .{ .id = id, .resource = owned, .model = model, .history = text.History.init(self.allocator, model.version, self.history_limits), .saved = saved };
+        if (recovery) |restored| {
+            doc.base_stamp = restored.expected;
+            doc.external_changed = restored.divergent;
+        }
         self.documents.appendAssumeCapacity(doc);
+        self.refreshDirty(doc);
         self.setActive(id);
         return id;
     }
