@@ -11,10 +11,18 @@ pub const DispatchError = error{ UnknownCommand, DisabledCommand, InvalidArgumen
 /// application thread; lifecycle requests from workers must be marshalled there.
 pub const Handler = struct {
     context: *anyopaque,
+    /// User-facing description, borrowed for the registration lifetime.
+    title: ?[]const u8 = null,
     argument_kind: ArgumentKind = .none,
     validate: ?*const fn (*anyopaque, Arguments) bool = null,
     enabled: ?*const fn (*anyopaque) bool = null,
     call: *const fn (*anyopaque, Arguments, Token) anyerror!void,
+};
+
+pub const Listed = struct {
+    id: []const u8,
+    title: []const u8,
+    registration: Registration,
 };
 
 const Entry = struct { serial: u64, handler: Handler, active: usize = 0 };
@@ -95,6 +103,23 @@ pub const Registry = struct {
     pub fn dispatch(self: *Registry, id: []const u8, arguments: Arguments, token: Token) DispatchError!void {
         if (!self.accepting) return error.ShuttingDown;
         return (try self.lookup(id)).dispatch(arguments, token);
+    }
+
+    /// The frame arena owns the string copies. Unlisted and argument-taking
+    /// commands have no zero-argument route through the palette.
+    pub fn list(self: *Registry, arena: std.mem.Allocator) ![]Listed {
+        var entries: std.ArrayList(Listed) = .empty;
+        var iterator = self.entries.iterator();
+        while (iterator.next()) |entry| {
+            const title = entry.value_ptr.handler.title orelse continue;
+            if (entry.value_ptr.handler.argument_kind != .none) continue;
+            try entries.append(arena, .{
+                .id = try arena.dupe(u8, entry.key_ptr.*),
+                .title = try arena.dupe(u8, title),
+                .registration = .{ .registry = self, .serial = entry.value_ptr.serial },
+            });
+        }
+        return entries.items;
     }
 
     fn find(self: *Registry, serial: u64) ?std.StringHashMapUnmanaged(Entry).Entry {

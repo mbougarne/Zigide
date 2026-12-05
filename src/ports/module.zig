@@ -62,6 +62,25 @@ pub const Resources = struct {
     resolve: *const fn (*anyopaque, std.mem.Allocator, []const u8, []const u8, ResourceKind) ResourceError!Resource,
 };
 
+pub const DirectoryEntry = struct {
+    name: []const u8,
+    kind: enum { folder, file, blocked },
+};
+
+/// The iterator lends a name until its next read. Opening and reading are
+/// rooted at the approved workspace, with symlink traversal disabled.
+pub const Directory = struct {
+    context: *anyopaque,
+    next: *const fn (*anyopaque) anyerror!?DirectoryEntry,
+    close: *const fn (*anyopaque) void,
+};
+
+pub const WorkspaceTree = struct {
+    context: *anyopaque,
+    open: *const fn (*anyopaque, std.mem.Allocator, []const u8, []const u8) anyerror!Directory,
+    read: *const fn (*anyopaque, std.mem.Allocator, []const u8, []const u8) anyerror!FileData,
+};
+
 /// Synchronous local text persistence. Success transfers owned read buffers.
 /// A null expected stamp means create-only, including Save As; never clobber.
 pub const FileStamp = @import("workspace").FileStamp;

@@ -21,6 +21,8 @@ test {
 
 pub const WorkspacePrompt = @import("workspace").lifecycle.Prompt;
 pub const WorkspaceDecision = @import("workspace").lifecycle.Decision;
+pub const DocumentId = @import("workspace").DocumentId;
+pub const CommandArguments = @import("commands").Arguments;
 
 pub const viewport = @import("viewport.zig");
 
@@ -29,6 +31,12 @@ test {
 }
 
 pub const editor = @import("editor.zig");
+pub const explorer = @import("explorer.zig");
+pub const palette = @import("palette.zig");
+pub const status = @import("status.zig");
 test {
     _ = editor;
+    _ = explorer;
+    _ = palette;
+    _ = status;
 }

@@ -37,6 +37,14 @@ DVUI supplies both measurement and drawing. The macOS adapter loads the
 system Hiragino face for CJK rows and Kana composition. Broader script and
 color-emoji coverage needs device review.
 
+For Arabic and mixed-direction rows, the native Zig adapter uses Core Text
+for contextual shaping, bidirectional layout, and coordinate mapping. A
+native test exercises right-to-left caret order, mixed-script selection,
+diacritics, Arabic-Indic digits, and bitmap rendering. The signed app was
+exercised on the Mac with Arabic-AZERTY input in an Arabic-named file. The
+saved UTF-8 matched the input bytes, and the original ABC layout was restored.
+Mixed-direction keyboard motion and spoken VoiceOver behavior still need tests.
+
 ## ZIT-092: Map Screen Coordinates and Text Positions
 
 - **Status:** In Progress

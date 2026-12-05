@@ -1,7 +1,9 @@
 const std = @import("std");
 const dvui = @import("dvui");
-const ui = @import("ui").shell;
+const ui_mod = @import("ui");
+const ui = ui_mod.shell;
 const editor_ui = @import("editor.zig");
+const shaping = @import("shaping.zig");
 const c = dvui.backend.c;
 
 extern fn zigide_watch_activation(*const fn () callconv(.c) void) ?*anyopaque;
@@ -14,7 +16,7 @@ extern fn zigide_discard_marked_text(?*anyopaque) void;
 
 pub const panic = dvui.App.panic;
 pub const logFn = dvui.App.logFn;
-pub const Intent = enum { close, quit };
+pub const Intent = union(enum) { close, quit, document: u64 };
 pub const Choice = enum { cancel, save, discard };
 pub const Pick = enum { folder, file };
 pub const File = struct { id: u64, name: []const u8, dirty: bool };
@@ -24,6 +26,8 @@ pub const Model = struct {
     workspace: ?[]const u8 = null,
     files: []const File = &.{},
     active: ?u64 = null,
+    tree: []const ui_mod.explorer.Row = &.{},
+    status: ?ui_mod.status.Document = null,
     line_count: usize = 0,
     font_size: f32 = 14,
     tab_size: usize = 4,
@@ -86,6 +90,12 @@ pub fn App(comptime Host: type) type {
         var filter_context: ?*anyopaque = null;
         var frames: usize = 0;
         var previous_choice_prompt = false;
+        var palette_open = false;
+        var palette_focus = false;
+        var palette_selection: usize = 0;
+        var palette_query: [256]u8 = @splat(0);
+        var palette_pending: ?struct { command: ui_mod.palette.Command, presented: bool = false } = null;
+        var palette_message: ?[]const u8 = null;
 
         pub const definition: dvui.App = .{
             .config = .{ .startFn = &options },
@@ -186,7 +196,14 @@ pub fn App(comptime Host: type) type {
                         event.handled = true;
                     },
                     .key => |e| if (!event.handled and e.action == .down) {
-                        if (e.code == .f6 and !e.mod.command() and !e.mod.alt() and !e.mod.control()) {
+                        if (palette_open and e.code == .escape and !e.mod.command() and !e.mod.alt() and !e.mod.control()) {
+                            if (palette_pending != null) palette_message = "Command cancelled";
+                            closePalette();
+                            event.handled = true;
+                        } else if (e.code == .p and e.mod.command() and e.mod.shift() and !e.mod.alt() and !e.mod.control() and !previous_choice_prompt) {
+                            if (palette_open) closePalette() else openPalette();
+                            event.handled = true;
+                        } else if (e.code == .f6 and !e.mod.command() and !e.mod.alt() and !e.mod.control()) {
                             if (!previous_choice_prompt) focus.advance(e.mod.shift());
                             move_focus = true;
                             event.handled = true;
@@ -229,6 +246,7 @@ pub fn App(comptime Host: type) type {
                 }
             }
             if (intent) |requested| Host.request(requested) else readDialog();
+            if (Host.takePicker()) |kind| pick(kind, window);
             if (Host.smoke()) {
                 frames += 1;
                 try smokeFrame(window);
@@ -254,8 +272,36 @@ pub fn App(comptime Host: type) type {
                     focus.advance(false);
                     focus.togglePanel();
                     move_focus = true;
+                    const model = Host.model(dvui.currentWindow().arena());
+                    for (model.tree) |row| {
+                        if (std.mem.eql(u8, row.name, "examples")) {
+                            Host.treeToggle(row.id);
+                            return;
+                        }
+                    }
+                    return error.SmokeExplorerMissingDirectory;
                 },
-                2 => Host.request(.close),
+                2 => {
+                    const model = Host.model(dvui.currentWindow().arena());
+                    const original = model.active orelse return error.SmokeMissingDocument;
+                    for (model.tree) |row| {
+                        if (!std.mem.eql(u8, row.name, "نص.zig")) continue;
+                        Host.treeOpen(row.id);
+                        const opened = Host.model(dvui.currentWindow().arena());
+                        if (opened.active == null or opened.active == original or opened.status == null or !std.mem.eql(u8, opened.status.?.encoding, "UTF-8"))
+                            return error.SmokeExplorerDidNotOpenDocument;
+                        Host.request(.{ .document = opened.active.? });
+                        if (Host.hasPrompt()) return error.SmokeCleanClosePrompted;
+                        const select_all = Host.paletteEntries(dvui.currentWindow().arena(), "Select All");
+                        if (select_all.len != 1 or Host.paletteRun(select_all[0].command.registration) != null)
+                            return error.SmokePaletteDispatchFailed;
+                        if (Host.model(dvui.currentWindow().arena()).status.?.selected_bytes == 0)
+                            return error.SmokeStatusDidNotObserveSelection;
+                        Host.request(.{ .document = original });
+                        return;
+                    }
+                    return error.SmokeExplorerMissingFile;
+                },
                 3 => {
                     if (!Host.hasPrompt() or hidden) return error.SmokeDirtyCloseDidNotPrompt;
                     Host.confirm(.cancel);
@@ -341,13 +387,15 @@ pub fn App(comptime Host: type) type {
             previous_choice_prompt = prompted;
             anchors = .initFill(null);
             drawExplorer(model, window, layout.explorer);
-            try drawEditor(model, window, layout.editor, !prompted);
+            try drawEditor(model, window, layout.editor, !prompted and !palette_open);
             if (layout.panel) |rect| drawPanel(model, rect);
             drawStatus(model, layout.status);
             if (model.prompt) {
                 drawPrompt();
             } else if (model.recovery_prompt) |message| {
                 drawRecoveryPrompt(message);
+            } else if (palette_open) {
+                drawPalette();
             } else if (move_focus) {
                 if (anchors.get(focus.region)) |id| dvui.focusWidget(id, null, null);
                 move_focus = false;
@@ -364,13 +412,59 @@ pub fn App(comptime Host: type) type {
             heading("Explorer");
             if (model.workspace) |name| label(short(name, 32));
             if (anchorButton(@src(), .explorer, "Open Folder…", 0)) pick(.folder, window);
-            if (model.files.len != 0) {
+            if (model.files.len != 0 or model.tree.len != 0) {
                 var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both });
                 defer scroll.deinit();
+                if (model.files.len != 0) explorerLabel(@src(), "Open Documents", 0, 0);
                 for (model.files) |file| {
-                    const name = format("{s}{s}", .{ short(file.name, 34), if (file.dirty) " •" else "" });
-                    if (dvui.button(@src(), name, .{}, .{ .id_extra = @intCast(file.id), .expand = .horizontal, .tab_index = 1 })) {
+                    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = @intCast(file.id), .expand = .horizontal });
+                    defer row.deinit();
+                    const name = file.name;
+                    const doc_label = format("{s}{s}{s}", .{ name, if (model.active == file.id) ", active" else "", if (file.dirty) ", unsaved" else "" });
+                    if (namedButton(@src(), format("{s}{s}", .{ short(name, 17), if (file.dirty) " •" else "" }), .{ .expand = .horizontal, .tab_index = 1, .label = .{ .text = doc_label }, .color_fill = if (model.active == file.id) color(0xaed2ff) else null })) {
                         Host.activate(file.id);
+                        focus.region = .editor;
+                        move_focus = true;
+                    }
+                    if (dvui.button(@src(), "×", .{}, .{ .tab_index = 1, .label = .{ .text = format("Close {s}", .{name}) } })) Host.request(.{ .document = file.id });
+                }
+                if (model.tree.len != 0) explorerLabel(@src(), "Workspace Files", 0, 0);
+                for (model.tree) |row| {
+                    if (row.id != 0) {
+                        const op = switch (row.kind) {
+                            .folder => if (row.expanded) "Collapse" else "Expand",
+                            .file => "Open",
+                            .blocked => "Unavailable",
+                        };
+                        const depth = @min(row.depth, 7);
+                        if (row.kind == .blocked) {
+                            explorerLabel(@src(), format("{s} (blocked)", .{short(row.name, 27)}), depth, row.id);
+                        } else if (namedButton(@src(), format("{s}{s}", .{ if (row.kind == .folder) (if (row.expanded) "− " else "+ ") else "", short(row.name, 27) }), .{
+                            .id_extra = row.id,
+                            .expand = .horizontal,
+                            .tab_index = 1,
+                            .margin = .{ .x = @as(f32, @floatFromInt(depth)) * 10 },
+                            .label = .{ .text = format("{s} {s}", .{ op, row.name }) },
+                        })) {
+                            if (row.kind == .folder) {
+                                Host.treeToggle(row.id);
+                            } else {
+                                Host.treeOpen(row.id);
+                                focus.region = .editor;
+                                move_focus = true;
+                            }
+                            dvui.refresh(null, @src(), null);
+                        }
+                    }
+                    if (row.expanded) {
+                        const depth = if (row.id == 0) 0 else @min(row.depth + 1, 7);
+                        switch (row.state) {
+                            .loading => explorerLabel(@src(), "Loading…", depth, row.id),
+                            .ready => if (row.empty) explorerLabel(@src(), "Empty folder", depth, row.id),
+                            .failed => explorerLabel(@src(), "Unable to read folder", depth, row.id),
+                            .limited => explorerLabel(@src(), "Workspace display limit reached", depth, row.id),
+                            .idle => {},
+                        }
                     }
                 }
             }
@@ -381,9 +475,10 @@ pub fn App(comptime Host: type) type {
             defer box.deinit();
             var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
             if (anchorButton(@src(), .editor, "Open File…", 2)) pick(.file, window);
+            if (dvui.button(@src(), "Commands…", .{}, .{ .tab_index = 2, .label = .{ .text = "Command Palette" } })) openPalette();
             for (model.files) |doc| {
                 if (model.active == doc.id) {
-                    label(short(doc.name, 64));
+                    shapedLabel(@src(), short(doc.name, 64), .{ .color_text = color(0xe0e7f0) });
                     break;
                 }
             }
@@ -399,8 +494,11 @@ pub fn App(comptime Host: type) type {
             var box = regionBox(@src(), "Output", rect, 0x202733);
             defer box.deinit();
             heading("Output");
-            if (anchorButton(@src(), .panel, "Clear Messages", 3)) Host.clearMessage();
-            if (model.message) |message| label(message);
+            if (anchorButton(@src(), .panel, "Clear Messages", 3)) {
+                Host.clearMessage();
+                palette_message = null;
+            }
+            if (model.message orelse palette_message) |message| label(message);
             if (model.recoveries.len != 0) {
                 var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both });
                 defer scroll.deinit();
@@ -421,8 +519,94 @@ pub fn App(comptime Host: type) type {
                 dvui.refresh(null, @src(), null);
             }
             if (model.message) |message| {
-                label(message);
+                label(short(message, 94));
+            } else if (model.status) |status| {
+                const selection_note = if (status.selected_bytes == 0) "" else format(" · {d} bytes selected", .{status.selected_bytes});
+                label(format("Ln {d}, byte {d} · {s} · {s}{s}{s}", .{
+                    status.line, status.byte_column, status.encoding, status.endings, selection_note,
+                    if (status.dirty) " · Unsaved" else "",
+                }));
             } else label(if (model.workspace == null) "No workspace open" else "Ready");
+        }
+
+        fn openPalette() void {
+            @memset(&palette_query, 0);
+            palette_selection = 0;
+            palette_focus = true;
+            palette_open = true;
+            palette_message = null;
+        }
+
+        fn closePalette() void {
+            palette_open = false;
+            palette_pending = null;
+            move_focus = true;
+        }
+
+        fn drawPalette() void {
+            var modal = dvui.floatingWindow(@src(), .{ .modal = true, .stay_above_parent_window = true }, .{
+                .min_size_content = .{ .w = 390, .h = 305 },
+                .label = .{ .text = "Command Palette" },
+            });
+            defer modal.deinit();
+            dvui.labelNoFmt(@src(), "Command Palette", .{}, .{ .font = .theme(.heading) });
+            if (palette_pending) |*pending| {
+                dvui.labelNoFmt(@src(), "Running command…", .{}, .{});
+                if (dvui.button(@src(), "Cancel", .{}, .{})) {
+                    palette_message = "Command cancelled";
+                } else if (pending.presented) {
+                    palette_message = Host.paletteRun(pending.command) orelse "Command completed";
+                } else {
+                    pending.presented = true;
+                    dvui.refresh(null, @src(), null);
+                    return;
+                }
+                closePalette();
+                dvui.refresh(null, @src(), null);
+                return;
+            }
+            var step: i2 = 0;
+            for (dvui.events()) |*event| {
+                if (event.handled or event.evt != .key or event.evt.key.action == .up) continue;
+                switch (event.evt.key.code) {
+                    .up => step = -1,
+                    .down => step = 1,
+                    else => continue,
+                }
+                event.handled = true;
+            }
+            var query = dvui.textEntry(@src(), .{ .text = .{ .buffer = &palette_query }, .placeholder = "Search commands" }, .{
+                .expand = .horizontal,
+                .tab_index = 0,
+                .label = .{ .text = "Search commands" },
+            });
+            if (palette_focus) {
+                dvui.focusWidget(query.data().id, modal.data().id, null);
+                palette_focus = false;
+            }
+            const results = Host.paletteEntries(dvui.currentWindow().arena(), query.textGet());
+            if (query.text_changed) palette_selection = 0;
+            const enter = query.enter_pressed;
+            query.deinit();
+            if (results.len == 0) {
+                dvui.labelNoFmt(@src(), "No matching commands", .{}, .{});
+                return;
+            }
+            palette_selection = @min(if (step < 0) palette_selection -| 1 else palette_selection + @intFromBool(step > 0), results.len - 1);
+            if (enter and results[palette_selection].disabled == null) palette_pending = .{ .command = results[palette_selection].command.registration };
+            const first = palette_selection / 7 * 7;
+            for (results[first..@min(first + 7, results.len)], first..) |entry, index| {
+                if (entry.disabled) |reason| {
+                    dvui.labelNoFmt(@src(), format("{s} — {s}", .{ entry.command.title, reason }), .{}, .{ .id_extra = index });
+                } else if (dvui.button(@src(), entry.command.title, .{}, .{
+                    .id_extra = index,
+                    .expand = .horizontal,
+                    .tab_index = 1,
+                    .background = true,
+                    .color_fill = if (index == palette_selection) color(0xaed2ff) else null,
+                })) palette_pending = .{ .command = entry.command.registration };
+            }
+            if (palette_pending != null) dvui.refresh(null, @src(), null);
         }
 
         fn drawPrompt() void {
@@ -451,7 +635,7 @@ pub fn App(comptime Host: type) type {
 
         fn anchorButton(src: std.builtin.SourceLocation, region: ui.Region, caption: []const u8, index: u16) bool {
             var button: dvui.ButtonWidget = undefined;
-            button.init(src, .{}, .{ .tab_index = index, .label = .{ .text = caption } });
+            button.init(src, .{}, .{ .tab_index = index, .label = .{ .text = caption }, .padding = if (region == .status) .all(3) else null, .margin = if (region == .status) .all(2) else null });
             defer button.deinit();
             anchors.set(region, button.data().id);
             button.processEvents();
@@ -484,6 +668,39 @@ fn regionBox(src: std.builtin.SourceLocation, title: []const u8, rect: ui.Rect, 
 
 fn label(text: []const u8) void {
     dvui.labelNoFmt(@src(), text, .{}, .{ .color_text = color(0xe0e7f0) });
+}
+
+fn explorerLabel(src: std.builtin.SourceLocation, text: []const u8, depth: u8, id: usize) void {
+    shapedLabel(src, text, .{ .id_extra = id, .color_text = color(0x28374c), .margin = .{ .x = @as(f32, @floatFromInt(depth)) * 10 } });
+}
+
+fn namedButton(src: std.builtin.SourceLocation, text: []const u8, opts: dvui.Options) bool {
+    if (!shaping.needsShaping(text)) return dvui.button(src, text, .{}, opts);
+    var button: dvui.ButtonWidget = undefined;
+    button.init(src, .{}, opts);
+    defer button.deinit();
+    button.processEvents();
+    button.drawBackground();
+    shapedLabel(@src(), text, .{ .gravity_y = 0.5, .role = .none, .color_text = color(0x182230) });
+    button.drawFocus();
+    return button.clicked();
+}
+
+fn shapedLabel(src: std.builtin.SourceLocation, text: []const u8, opts: dvui.Options) void {
+    const scale = dvui.parentGet().screenRectScale(.{}).s;
+    if (scale <= 0 or !shaping.needsShaping(text)) return dvui.labelNoFmt(src, text, .{}, opts);
+    const line = shaping.Line.init(text, opts.fontGet().size * scale) catch return dvui.labelNoFmt(src, text, .{}, opts);
+    defer line.deinit();
+    var overlay = dvui.overlay(src, opts.override(.{
+        .min_size_content = .{ .w = (line.width + 4) / scale, .h = @ceil((line.ascent + line.descent) / scale) },
+        .role = opts.role orelse .label,
+        .label = .{ .text = text },
+    }));
+    defer overlay.deinit();
+    const rect = overlay.data().contentRectScale();
+    const old = dvui.clip(rect.r);
+    defer dvui.clipSet(old);
+    line.draw(rect, opts.color(.text).color) catch {};
 }
 
 fn heading(text: []const u8) void {

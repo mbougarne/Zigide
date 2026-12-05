@@ -1,5 +1,6 @@
 //! UI-independent typed command dispatch and registration ownership.
 pub const Registry = @import("registry.zig").Registry;
+pub const Listed = @import("registry.zig").Listed;
 pub const Handler = @import("registry.zig").Handler;
 pub const Registration = @import("registry.zig").Registration;
 pub const Arguments = @import("registry.zig").Arguments;

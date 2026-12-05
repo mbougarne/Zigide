@@ -5,6 +5,7 @@ const dvui = @import("dvui");
 const ui = @import("ui");
 const actions = ui.editor;
 const c = dvui.backend.c;
+const shaping = @import("shaping.zig");
 
 const fallback_family = "Zigide Japanese Fallback";
 const fallback_path = "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc";
@@ -55,6 +56,7 @@ const Text = struct {
     bytes: []const u8,
     font: dvui.Font,
     tabs: []const Tab = &.{},
+    shaped: ?shaping.Line = null,
 
     const Tab = struct { original: usize, rendered: usize, width: usize };
 
@@ -100,6 +102,16 @@ const Text = struct {
             extra += tab.width - 1;
         }
         return offset + extra;
+    }
+
+    fn width(self: Text, scale: f32) f32 {
+        if (self.shaped) |line| return (line.width + 4) / scale;
+        return self.font.textSize(self.bytes).w;
+    }
+
+    fn caret(self: Text, byte: usize, scale: f32) f32 {
+        if (self.shaped) |line| return (line.caret(byte) + 2) / scale;
+        return self.font.textSize(self.bytes[0..byte]).w;
     }
 };
 
@@ -180,11 +192,15 @@ pub fn draw(
     const visible = ui.shell.visibleLines(line_count, state.scroll.viewport.y, state.scroll.viewport.h, line_height);
     const snapshot = Host.viewportFrame(current.id, visible, state.column, arena) orelse return wd.id;
     const rendered = try arena.alloc(Text, snapshot.lines.len);
+    var prepared: usize = 0;
+    defer for (rendered[0..prepared]) |row| if (row.shaped) |line| line.deinit();
     var virtual_width: f32 = state.scroll.viewport.w;
     var can_page = false;
     for (snapshot.lines, rendered) |line, *out| {
         out.* = try Text.prepare(arena, line.text, fontFor(font, line.text), tab_size);
-        virtual_width = @max(virtual_width, out.font.textSize(out.bytes).w + 12);
+        if (clip.s > 0 and shaping.needsShaping(out.bytes)) out.shaped = shaping.Line.source(out.bytes, font.size * clip.s) catch null;
+        prepared += 1;
+        virtual_width = @max(virtual_width, out.width(clip.s) + 12);
         can_page = can_page or line.clipped;
     }
     state.scroll.virtual_size.w = virtual_width;
@@ -193,7 +209,7 @@ pub fn draw(
         const line = snapshot.lines[row];
         if (current.caret >= line.start and current.caret <= line.end) {
             const at = rendered[row].rendered(current.caret - line.start);
-            const x = rendered[row].font.textSize(rendered[row].bytes[0..at]).w;
+            const x = rendered[row].caret(at, clip.s);
             if (x < state.scroll.viewport.x) {
                 state.scroll.scrollToOffset(.horizontal, x);
             } else if (x + 8 > state.scroll.viewport.x + state.scroll.viewport.w) {
@@ -468,6 +484,7 @@ fn hit(state: *State, clip: dvui.RectScale, snapshot: ui.viewport.Snapshot, rows
     const index = @min(absolute -| snapshot.first, rows.len - 1);
     const line = snapshot.lines[index];
     const row = rows[index];
+    if (row.shaped) |shaped| return line.start + row.original(shaped.hit((local.x + state.scroll.viewport.x) * clip.s - 2));
     var offset: usize = 0;
     _ = row.font.textSizeEx(row.bytes, .{ .max_width = @max(0, local.x + state.scroll.viewport.x), .end_idx = &offset, .end_metric = .nearest });
     return line.start + row.original(@min(offset, row.bytes.len));
@@ -506,7 +523,7 @@ fn paint(
         const rect: dvui.Rect = .{
             .x = -state.scroll.viewport.x,
             .y = @as(f32, @floatFromInt(index)) * height - state.scroll.viewport.y,
-            .w = @max(1, row.font.textSize(row.bytes).w + 12),
+            .w = @max(1, row.width(clip.s) + 12),
             .h = height,
         };
         const scale: dvui.RectScale = .{ .r = clip.rectToPhysical(rect), .s = clip.s };
@@ -550,22 +567,33 @@ fn paint(
         const from = row.rendered(std.math.clamp(selection_start, line.start, line.end) - line.start);
         const to = row.rendered(std.math.clamp(selection_end, line.start, line.end) - line.start);
         if (!line.clipped and index + 1 < line_count and selection_start <= line.end and selection_end > line.end) {
-            const newline: dvui.Rect = .{ .x = rect.x + row.font.textSize(row.bytes).w, .y = rect.y, .w = row.font.textSize(" ").w, .h = height };
+            const newline: dvui.Rect = .{ .x = rect.x + row.caret(row.bytes.len, clip.s), .y = rect.y, .w = row.font.textSize(" ").w, .h = height };
             clip.rectToPhysical(newline).fill(.square, .{ .color = .{ .color = selection_color } });
         }
-        try dvui.renderText(.{
-            .font = row.font,
-            .text = rendered,
-            .rs = scale,
-            .color = .{ .r = 224, .g = 231, .b = 240, .a = 255 },
-            .sel_start = if (from < to) from else null,
-            .sel_end = if (from < to) to else null,
-            .sel_color = selection_color,
-            .ak_opts = if (run) |node| .{ .node_id = node.data().id, .node_parent_id = wd.id, .controlling_widget_id = wd.id, .line = index, .byte_offset = byte_offset } else null,
-        });
+        const ak_options: ?AX.TextRunOptions = if (run) |node| .{ .node_id = node.data().id, .node_parent_id = wd.id, .controlling_widget_id = wd.id, .line = index, .byte_offset = byte_offset } else null;
+        const foreground: dvui.Color = .{ .r = 224, .g = 231, .b = 240, .a = 255 };
+        if (row.shaped) |shaped| {
+            for (try shaped.boxes(win.arena(), from, to)) |span| {
+                const selected_rect: dvui.Rect.Physical = .{ .x = scale.r.x + span.left + 2, .y = scale.r.y, .w = span.right - span.left, .h = scale.r.h };
+                selected_rect.fill(.square, .{ .color = .{ .color = selection_color } });
+            }
+            try shaped.draw(scale, foreground);
+            if (ak_options) |opts| try shapedAccessibility(shaped, rendered, opts, scale.r);
+        } else {
+            try dvui.renderText(.{
+                .font = row.font,
+                .text = rendered,
+                .rs = scale,
+                .color = foreground,
+                .sel_start = if (from < to) from else null,
+                .sel_end = if (from < to) to else null,
+                .sel_color = selection_color,
+                .ak_opts = ak_options,
+            });
+        }
         if (current.line == index and current.caret >= line.start and current.caret <= line.end) {
             const offset = row.rendered(current.caret - line.start);
-            const x = rect.x + row.font.textSize(row.bytes[0..offset]).w;
+            const x = rect.x + row.caret(offset, clip.s);
             const caret: dvui.Rect = .{ .x = x, .y = rect.y, .w = 1.5, .h = height };
             const on_screen = clip.rectToPhysical(caret);
             const caret_color: dvui.Color = if (focused) .{ .r = 135, .g = 191, .b = 255, .a = 255 } else .{ .r = 123, .g = 133, .b = 147, .a = 255 };
@@ -597,5 +625,23 @@ fn paint(
     }
     if (focused and win.textInputRequested() == null) {
         dvui.wantTextInput(clip.r.toNatural());
+    }
+}
+
+fn shapedAccessibility(line: shaping.Line, text: []const u8, options: dvui.AccessKit.TextRunOptions, rect: dvui.Rect.Physical) !void {
+    const win = dvui.currentWindow();
+    var positions: std.MultiArrayList(dvui.AccessKit.CharPositionInfo) = .empty;
+    var chars = (try std.unicode.Utf8View.init(text)).iterator();
+    var units: c_long = 0;
+    var x = line.caretUnit(0) + 2;
+    while (chars.nextCodepointSlice()) |chr| {
+        units += if (chr.len == 4) @as(c_long, 2) else 1;
+        const next = if (chr[0] == '\n') x else line.caretUnit(units) + 2;
+        try positions.append(win.arena(), .{ .l = @intCast(chr.len), .x = @min(x, next), .w = @abs(next - x) });
+        x = next;
+    }
+    win.accesskit.textRunPopulate(text, options, &positions, rect);
+    if (line.caret(0) > line.caret(line.text.len)) {
+        if (win.accesskit.nodes.get(options.node_id)) |node| dvui.AccessKit.nodeSetTextDirection(node, dvui.AccessKit.TextDirection.right_to_left);
     }
 }
