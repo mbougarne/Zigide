@@ -28,6 +28,14 @@ pub const SearchResult = struct {
     incomplete: bool,
 };
 
+pub const SearchOptions = struct {
+    exclusions: []const u8 = "",
+    progress: ?struct {
+        context: *anyopaque,
+        publish: *const fn (*anyopaque, []const Location) void,
+    } = null,
+};
+
 pub fn validQuery(query: []const u8) bool {
     return query.len != 0 and query.len <= max_query and std.unicode.utf8ValidateSlice(query) and
         std.mem.indexOfAny(u8, query, "\r\n\x00") == null;
@@ -67,6 +75,9 @@ const Walker = struct {
     entries_left: usize = 4096,
     bytes_left: usize = 32 * 1024 * 1024,
     incomplete: bool = false,
+    excludes: []const []const u8 = &.{},
+    progress: @FieldType(SearchOptions, "progress") = null,
+    changed: usize = 0,
 
     fn visit(self: *Walker, relative: []const u8, depth: usize) !void {
         if (depth == 24) {
@@ -90,6 +101,7 @@ const Walker = struct {
             if (!validRelative(entry.name) or std.mem.indexOfScalar(u8, entry.name, '/') != null or hidden(entry.name) or entry.kind == .blocked) continue;
             const path = if (relative.len == 0) try scratch.dupe(u8, entry.name) else try std.fs.path.join(scratch, &.{ relative, entry.name });
             defer scratch.free(path);
+            if (self.excluded(path)) continue;
             if (entry.kind == .folder) {
                 try self.visit(path, depth + 1);
             } else if (self.mode == .filenames) {
@@ -109,10 +121,23 @@ const Walker = struct {
                     break;
                 }
                 self.bytes_left -= file.bytes.len;
-                try self.matchFile(path, file.bytes);
+                try self.matchFile(path, file.bytes, file.stamp);
             }
         }
         self.incomplete = true;
+    }
+
+    fn excluded(self: *const Walker, path: []const u8) bool {
+        for (self.excludes) |rule| {
+            if (std.mem.eql(u8, path, rule) or (path.len > rule.len and std.mem.startsWith(u8, path, rule) and path[rule.len] == '/')) return true;
+        }
+        return false;
+    }
+
+    fn publish(self: *Walker) void {
+        const progress = self.progress orelse return;
+        self.changed += 1;
+        if (self.changed == 1 or self.changed % 16 == 0) progress.publish(progress.context, self.results.items);
     }
 
     fn matchName(self: *Walker, path: []const u8, basename: []const u8) !void {
@@ -130,6 +155,7 @@ const Walker = struct {
         if (self.results.items.len < max_results) {
             entry.path = try self.frame.dupe(u8, path);
             try self.results.append(self.frame, entry);
+            self.publish();
             return;
         }
         self.incomplete = true;
@@ -139,12 +165,14 @@ const Walker = struct {
         }
         if (order({}, entry, self.results.items[weakest])) {
             entry.path = try self.frame.dupe(u8, path);
-            self.frame.free(self.results.items[weakest].path);
+            // A published batch can still reference the previous path in the
+            // job's arena until the application admits a replacement.
             self.results.items[weakest] = entry;
+            self.publish();
         }
     }
 
-    fn matchFile(self: *Walker, path: []const u8, bytes: []const u8) !void {
+    fn matchFile(self: *Walker, path: []const u8, bytes: []const u8, stamp: ports.FileStamp) !void {
         var owned_path: ?[]const u8 = null;
         var row: usize = 1;
         var offset: usize = 0;
@@ -163,7 +191,8 @@ const Walker = struct {
                 const at = std.mem.indexOfPos(u8, line, start, self.query) orelse break;
                 if (owned_path == null) owned_path = try self.frame.dupe(u8, path);
                 const preview = line[at .. at + clippedLen(line[at..], 160)];
-                try self.results.append(self.frame, .{ .path = owned_path.?, .line = row, .column = at + 1, .preview = try self.frame.dupe(u8, preview), .match = self.query });
+                try self.results.append(self.frame, .{ .path = owned_path.?, .line = row, .column = at + 1, .preview = try self.frame.dupe(u8, preview), .match = self.query, .stamp = stamp });
+                self.publish();
                 start = at + self.query.len;
             }
         }
@@ -172,8 +201,23 @@ const Walker = struct {
 
 /// The result lends the query and owns copies of its paths and previews in a.
 pub fn search(a: std.mem.Allocator, tree: ports.WorkspaceTree, root: []const u8, query: []const u8, mode: SearchMode, cancel: foundation.cancellation.Token) !SearchResult {
+    return searchWithOptions(a, tree, root, query, mode, cancel, .{});
+}
+
+pub fn searchWithOptions(a: std.mem.Allocator, tree: ports.WorkspaceTree, root: []const u8, query: []const u8, mode: SearchMode, cancel: foundation.cancellation.Token, options: SearchOptions) !SearchResult {
     if (!validQuery(query)) return error.InvalidQuery;
-    var walker: Walker = .{ .frame = a, .tree = tree, .root = root, .query = query, .mode = mode, .cancel = cancel };
+    if (options.exclusions.len > 8192) return error.InvalidSearchExclusions;
+    var rules: [64][]const u8 = undefined;
+    var count: usize = 0;
+    var lines = std.mem.splitScalar(u8, options.exclusions, '\n');
+    while (lines.next()) |line| {
+        const rule = std.mem.trim(u8, line, " \t\r");
+        if (rule.len == 0 or rule[0] == '#') continue;
+        if (!validRelative(rule) or count == rules.len) return error.InvalidSearchExclusions;
+        rules[count] = rule;
+        count += 1;
+    }
+    var walker: Walker = .{ .frame = a, .tree = tree, .root = root, .query = query, .mode = mode, .cancel = cancel, .excludes = rules[0..count], .progress = options.progress };
     try walker.visit("", 0);
     std.mem.sort(Location, walker.results.items, {}, order);
     return .{ .locations = walker.results.items, .incomplete = walker.incomplete };
@@ -185,6 +229,10 @@ fn order(_: void, lhs: Location, rhs: Location) bool {
     if (path != .eq) return path == .lt;
     if (lhs.line != rhs.line) return lhs.line < rhs.line;
     return lhs.column < rhs.column;
+}
+
+pub fn sortLocations(locations: []Location) void {
+    std.mem.sort(Location, locations, {}, order);
 }
 
 fn clippedLen(text: []const u8, limit: usize) usize {
@@ -217,7 +265,7 @@ pub fn navigate(session: *workspace.Session, id: workspace.DocumentId, location:
     const view = try session.view(id);
     if (location.stamp) |stamp| {
         const saved = (try session.baseStamp(id)) orelse return error.StaleLocation;
-        if (view.dirty or !stamp.eql(saved)) return error.StaleLocation;
+        if ((view.dirty and location.severity != null) or !stamp.eql(saved)) return error.StaleLocation;
     }
     if (location.line == 0 or location.column == 0) return error.InvalidLocation;
     const row = try view.model.lineRange(location.line - 1);
@@ -285,7 +333,7 @@ test "literal Arabic matches preserve byte columns across mixed line endings" {
         fn close(_: *anyopaque) void {}
         fn read(_: *anyopaque, a: std.mem.Allocator, _: []const u8, path: []const u8) !ports.FileData {
             if (!std.mem.eql(u8, path, "نص.zig")) return error.UnexpectedFile;
-            return .{ .allocator = a, .bytes = try a.dupe(u8, "first\r\nα أهلًا\r// أهلًا\n"), .stamp = undefined };
+            return .{ .allocator = a, .bytes = try a.dupe(u8, "first\r\nα أهلًا\r// أهلًا\n"), .stamp = .{ .inode = 1, .size = 0, .mtime = 0, .ctime = 0, .mode = 0 } };
         }
     };
     var scope: foundation.cancellation.Source = .{};
@@ -373,6 +421,21 @@ test "filename search ranks Arabic names and relative paths without reading cont
     try std.testing.expectEqual(@as(usize, 1), path.locations.len);
     try std.testing.expectEqualStrings("src/نص.zig", path.locations[0].path);
     try std.testing.expectEqual(@as(usize, 0), fake.content_reads);
+    fake = .{};
+    const observed = struct {
+        fn publish(raw: *anyopaque, locations: []const Location) void {
+            const count: *usize = @ptrCast(@alignCast(raw));
+            count.* += locations.len;
+        }
+    };
+    var partial: usize = 0;
+    const filtered = try searchWithOptions(arena.allocator(), tree, "/work", "نص", .filenames, cancellation.token(), .{
+        .exclusions = "# ignored paths\nsrc\n",
+        .progress = .{ .context = &partial, .publish = observed.publish },
+    });
+    try std.testing.expectEqual(@as(usize, 3), filtered.locations.len);
+    try std.testing.expectEqual(@as(usize, 1), partial);
+    try std.testing.expectError(error.InvalidSearchExclusions, searchWithOptions(arena.allocator(), tree, "/work", "نص", .filenames, cancellation.token(), .{ .exclusions = "../outside" }));
     _ = cancellation.cancel();
     try std.testing.expectError(error.Cancelled, search(arena.allocator(), tree, "/work", "نص", .filenames, cancellation.token()));
 }

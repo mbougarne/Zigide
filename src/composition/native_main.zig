@@ -23,6 +23,9 @@ const Failure = enum {
     edit,
     explorer,
     stale_location,
+    watch,
+    watch_root,
+    reload,
     fn message(self: Failure) []const u8 {
         return switch (self) {
             .configuration => "Check the Zigide settings files in Application Support.",
@@ -34,6 +37,9 @@ const Failure = enum {
             .edit => "The edit could not be applied. Check the document or clipboard size.",
             .explorer => "The path could not be opened inside this workspace. Check permissions and symbolic links.",
             .stale_location => "This location changed. Run the search or build again.",
+            .watch => "File watching is unavailable. Reopen the workspace to retry.",
+            .watch_root => "The workspace folder moved or was removed. Open its new location.",
+            .reload => "The disk file could not be reloaded. The editor still has its contents.",
         };
     }
 };
@@ -67,6 +73,9 @@ const State = struct {
     pending_picker: ?shell.Pick = null,
     pending_workbench: ?shell.WorkAction = null,
     workbench: Workbench,
+    watch: adapters.macos_watch.Watch,
+    rescan_at: ?i96 = null,
+    observe_documents: ?usize = null,
 
     fn init(self: *State, init_data: std.process.Init, test_mode: bool) !void {
         self.* = .{
@@ -78,6 +87,7 @@ const State = struct {
             .config_files = .{ .io = init_data.io, .max_bytes = Configuration.json.max_bytes },
             .smoke = test_mode,
             .workbench = Workbench.init(init_data.gpa, init_data.io, init_data.environ_map),
+            .watch = .{ .allocator = init_data.gpa },
         };
         errdefer self.workbench.deinit();
         self.context = application.Context.init(self.allocator, .{ .clock = self.clock.clock(), .log_sink = self.logs.sink(), .ui = self.queue.port() });
@@ -127,6 +137,18 @@ const State = struct {
             fn canClose(_: *anyopaque) bool {
                 return state.workspace.session.active != null and state.pending == null;
             }
+            fn reload(raw: *anyopaque, _: application.CommandArguments, _: foundation.cancellation.Token) !void {
+                const self_ptr: *State = @ptrCast(@alignCast(raw));
+                const id = self_ptr.workspace.session.active orelse return error.DocumentClosed;
+                Host.request(.{ .reload = @intFromEnum(id) });
+            }
+            fn canReload(raw: *anyopaque) bool {
+                const self_ptr: *State = @ptrCast(@alignCast(raw));
+                if (self_ptr.pending != null) return false;
+                const session = &self_ptr.workspace.session;
+                const view = session.view(session.active orelse return false) catch return false;
+                return view.external_changed;
+            }
             fn find(raw: *anyopaque, _: application.CommandArguments, _: foundation.cancellation.Token) !void {
                 const self_ptr: *State = @ptrCast(@alignCast(raw));
                 self_ptr.pending_workbench = .find;
@@ -143,6 +165,7 @@ const State = struct {
         _ = try self.context.commands.register("zigide.file.open", .{ .context = self, .title = "Open File…", .call = Nav.openFile });
         _ = try self.context.commands.register("zigide.folder.open", .{ .context = self, .title = "Open Folder…", .call = Nav.openFolder });
         _ = try self.context.commands.register("zigide.file.close", .{ .context = self, .title = "Close Active Document", .call = Nav.closeDocument, .enabled = Nav.canClose });
+        _ = try self.context.commands.register("zigide.file.reload", .{ .context = self, .title = "Reload From Disk…", .call = Nav.reload, .enabled = Nav.canReload });
         _ = try self.context.commands.register("zigide.workspace.find", .{ .context = self, .title = "Find in Workspace", .call = Nav.find, .enabled = Nav.hasWorkspace });
         _ = try self.context.commands.register("zigide.workspace.build", .{ .context = self, .title = "Run Zig Build", .call = Nav.build, .enabled = Nav.hasWorkspace });
     }
@@ -171,6 +194,7 @@ const State = struct {
     }
 
     fn deinit(self: *State) void {
+        self.watch.stop();
         self.workbench.deinit();
         self.editor.dispose();
         self.explorer.deinit();
@@ -211,6 +235,12 @@ const State = struct {
             self.pending = null;
             return;
         }
+        if (pending == .reload) {
+            self.pending = null;
+            self.workspace.reloadTreeFile(self.tree_files.port(), @enumFromInt(pending.reload), true) catch return self.setFailure(.reload);
+            self.message = null;
+            return;
+        }
         if (pending == .document) {
             const id: application.DocumentId = @enumFromInt(pending.document);
             if (choice == .save) self.workspace.saveFile(id, null) catch return self.setFailure(.save);
@@ -235,6 +265,9 @@ const State = struct {
         };
         self.pending = null;
         self.queue.invalidate();
+        self.watch.stop();
+        self.rescan_at = null;
+        self.observe_documents = null;
         self.workbench.reset(self.workspace.session.generation);
         self.explorer.reset(null) catch unreachable;
         self.clearWorkspaceSettings();
@@ -242,6 +275,7 @@ const State = struct {
             .close => self.just_closed = true,
             .quit => self.context.shutdown(self.deadline()) catch self.setFailure(.lifecycle),
             .document => unreachable,
+            .reload => unreachable,
         }
     }
 
@@ -260,6 +294,43 @@ const State = struct {
         errdefer self.allocator.free(new_settings);
         try self.configuration.setWorkspacePath(new_settings);
         self.workspace_settings = new_settings;
+        self.rescan_at = null;
+        self.observe_documents = null;
+        if (!self.smoke) self.watch.start(root) catch self.setFailure(.watch);
+    }
+
+    fn reconcile(self: *State, now: i96) void {
+        const session = &self.workspace.session;
+        const root = session.root orelse return;
+        const changes = self.watch.take();
+        if (changes.root_changed) {
+            self.watch.stop();
+            self.setFailure(.watch_root);
+        }
+        if (changes.tree or changes.rescan) {
+            if (self.rescan_at == null) self.rescan_at = now + 120 * std.time.ns_per_ms;
+        }
+        if (changes.contents or changes.rescan) self.observe_documents = 0;
+        if (!changes.empty()) self.workbench.invalidateSearch();
+        if (self.rescan_at) |at| {
+            if (now >= at and !self.explorer.loading()) {
+                self.rescan_at = null;
+                self.explorer.refresh() catch self.setFailure(.watch);
+            }
+        }
+        var index = self.observe_documents orelse return;
+        for (0..16) |_| {
+            const id = session.documentIdAt(index) orelse {
+                self.observe_documents = null;
+                return;
+            };
+            index += 1;
+            const view = session.view(id) catch continue;
+            const relative = application.work_loop.relativePath(root.path, view.resource) orelse continue;
+            const stamp = self.tree_files.stamp(root.path, relative) catch null;
+            self.workspace.observeExternal(id, stamp) catch self.setFailure(.watch);
+        }
+        self.observe_documents = index;
     }
 
     fn clearWorkspaceSettings(self: *State) void {
@@ -321,6 +392,7 @@ const Host = struct {
         state.explorer.tick();
         state.workbench.tick(&state.tree_files, if (state.workspace.session.root) |root| root.path else null);
         const now = state.clock.clock().monotonic();
+        state.reconcile(now.ns);
         state.configuration.poll(now) catch state.setFailure(.configuration);
         state.editor.tab_size = @intCast(state.configuration.settings.get(.tab_size).value.integer);
         state.editor.insert_spaces = state.configuration.settings.get(.insert_spaces).value.boolean;
@@ -343,6 +415,7 @@ const Host = struct {
         state.editor.cancel();
         closeInspection();
         state.pending = intent;
+        if (intent == .reload) return;
         if (intent == .document) {
             const view = state.workspace.session.view(@enumFromInt(intent.document)) catch {
                 state.pending = null;
@@ -512,7 +585,7 @@ const Host = struct {
 
     pub fn goTo(location: application.work_loop.Location) bool {
         const root = state.workspace.session.root orelse return false;
-        if (location.severity != null) {
+        if (location.severity != null or location.stamp != null) {
             const stamp = state.tree_files.stamp(root.path, location.path) catch return navigationFailed();
             if (!stamp.eql(location.stamp orelse return navigationFailed())) return navigationFailed();
         }
@@ -541,7 +614,7 @@ const Host = struct {
             .message = if (state.message) |status| status.message() else null,
             .status = state.status.document,
             .tree = state.explorer.rows(arena) catch &.{},
-            .matches = work.searchResults(),
+            .matches = work.searchResults(arena),
             .search_result_mode = work.last_search_mode,
             .search_status = work.searchStatus(),
             .search_running = work.query_job != null,
@@ -553,6 +626,7 @@ const Host = struct {
             .stderr = if (current_build) work.build.stderr.slice() else "",
             .output_truncated = current_build and (work.build.stdout.dropped != 0 or work.build.stderr.dropped != 0),
             .prompt = state.pending != null,
+            .reload_prompt = if (state.pending) |intent| intent == .reload else false,
             .recovery_prompt = if (state.inspection) |inspection| switch (inspection.status) {
                 .unchanged => "Open the recovered changes as an unsaved document.",
                 .diverged => "The file on disk changed. Restore into an unsaved buffer to keep both versions.",
@@ -565,7 +639,7 @@ const Host = struct {
         for (items, 0..) |*item, index| {
             const id = session.documentIdAt(index).?;
             const view = session.view(id) catch unreachable;
-            item.* = .{ .id = @intFromEnum(id), .name = std.fs.path.basename(view.resource), .dirty = view.dirty };
+            item.* = .{ .id = @intFromEnum(id), .name = std.fs.path.basename(view.resource), .dirty = view.dirty, .external = view.external_changed };
         }
         result.files = items;
         if (state.catalogue) |catalogue| {

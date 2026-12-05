@@ -2672,6 +2672,53 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "e9544b6d-f43b-4dae-b4ed-b48699ca66a6",
+      "timestamp": "2026-12-05T20:13:32Z",
+      "kind": "workspace-search-and-file-watching",
+      "summary": "Complete bounded search and reconcile external file changes in the native workbench",
+      "intentTags": ["Zig", "macOS", "Arabic", "workspace-search", "file-watching"],
+      "conversation": "conversations/2026-12-05-20-13-32-e9544b6d-f43b-4dae-b4ed-b48699ca66a6.md",
+      "research": "researches/2026-12-05-20-13-32-e9544b6d-f43b-4dae-b4ed-b48699ca66a6.md",
+      "commands": "commands/2026-12-05-20-13-32-e9544b6d-f43b-4dae-b4ed-b48699ca66a6.md",
+      "artifacts": ["src/adapters/macos_watch.zig", "src/application/work_loop.zig", "src/composition/workbench.zig", "tickets/workspace-search-and-file-watching.md"],
+      "decisions": [
+        "Reconcile FSEvents invalidation hints through scoped workspace reads",
+        "Admit search snapshots only for the active search operation and workspace"
+      ],
+      "verification": [
+        "Signed macOS app verified Arabic filename search and live create, rename, and delete",
+        "External edits preserve editor bytes until confirmed reload",
+        "Repository tests and native shaping passed",
+        "Full keyboard and spoken VoiceOver search navigation remain open"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
+    },
+    {
+      "id": "03b7d773-c82f-4fa0-9d81-eb553feb7d8d",
+      "timestamp": "2026-12-05T20:20:16Z",
+      "kind": "workbench-readiness",
+      "summary": "Assess product readiness against the actual backlog and release-like journey",
+      "intentTags": ["workbench", "design", "roadmap", "acceptance"],
+      "conversation": "conversations/2026-12-05-20-20-16-03b7d773-c82f-4fa0-9d81-eb553feb7d8d.md",
+      "research": "researches/2026-12-05-20-20-16-03b7d773-c82f-4fa0-9d81-eb553feb7d8d.md",
+      "commands": "commands/2026-12-05-20-20-16-03b7d773-c82f-4fa0-9d81-eb553feb7d8d.md",
+      "artifacts": ["tickets/backlog.md", "tests/dependable_editor/README.md"],
+      "decisions": [
+        "Use a continuous project journey to assess readiness of the everyday workbench"
+      ],
+      "verification": [
+        "Baseline counted 88 Done among 216 tickets",
+        "Dependable Editor release-like qualification remains blocked"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }

@@ -21,6 +21,7 @@ pub const Change = union(enum) {
     active: struct { previous: ?DocumentId, current: ?DocumentId },
     dirty: struct { document: DocumentId, dirty: bool },
     selection: struct { document: DocumentId, selection: text.Selection },
+    external: DocumentId,
 };
 pub const Changes = foundation.events.Event(Change);
 pub const WorkKind = enum { load, analyze, save, discover };
@@ -343,6 +344,7 @@ pub const Session = struct {
         doc.external_changed = true;
         doc.history.boundary();
         self.refreshDirty(doc);
+        self.changes.dispatch(.{ .external = id });
     }
     pub fn openWorkspace(self: *Session, resource: Resource, policy: ?ClosePolicy) !void {
         try self.enter();

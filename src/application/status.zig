@@ -8,6 +8,7 @@ pub const Document = struct {
     encoding: []const u8,
     endings: []const u8,
     dirty: bool,
+    external: bool,
 };
 
 pub const Status = struct {
@@ -37,6 +38,7 @@ pub const Status = struct {
             .active => self.refresh(),
             .dirty => |change| if (change.document == self.session.active) self.refresh(),
             .selection => |change| if (change.document == self.session.active) self.refresh(),
+            .external => |document| if (document == self.session.active) self.refresh(),
         }
     }
 
@@ -59,6 +61,7 @@ pub const Status = struct {
                 .mixed => "Mixed endings",
             },
             .dirty = view.dirty,
+            .external = view.external_changed,
         };
     }
 };
@@ -84,6 +87,11 @@ test "status consumes activation, Arabic selections, edits and closure events" {
     try std.testing.expect(status.document.?.dirty);
     _ = try session.undo(id);
     try std.testing.expect(!status.document.?.dirty);
+    try session.edit(id, &.{.{ .start = 0, .end = 2, .inserted = "نَص" }});
+    try session.externalChange(id);
+    try std.testing.expect(status.document.?.external);
+    try session.reload(id, "أ\r\n", .{ .inode = 1, .size = 4, .mtime = 0, .ctime = 0, .mode = 0 }, true);
+    try std.testing.expect(!status.document.?.external);
     try session.closeWorkspace(.workspace_close, null);
     try std.testing.expect(status.document == null);
     try std.testing.expect(status.subscription == null);

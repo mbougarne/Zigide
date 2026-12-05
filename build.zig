@@ -37,6 +37,11 @@ pub fn build(b: *std.Build) void {
             module.addImport(import_name, modules.get(import_name).?);
         }
     }
+    if (target.result.os.tag == .macos) {
+        const adapters = modules.get("adapters").?;
+        adapters.linkFramework("CoreServices", .{});
+        adapters.linkFramework("CoreFoundation", .{});
+    }
 
     const native_step = b.step("native-shell", "Build the macOS DVUI app (enable with -Dnative-shell)");
     const native_smoke = b.step("native-shell-smoke", "Run the offscreen native shell lifecycle smoke test");

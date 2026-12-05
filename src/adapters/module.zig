@@ -23,10 +23,12 @@ test {
 pub const LocalResources = @import("local_resources.zig").LocalResources;
 pub const LocalTree = @import("local_tree.zig").LocalTree;
 pub const LocalBuild = @import("local_build.zig");
+pub const macos_watch = if (@import("builtin").os.tag == .macos) @import("macos_watch.zig") else void;
 test {
     _ = @import("local_resources.zig");
     _ = @import("local_tree.zig");
     _ = LocalBuild;
+    _ = macos_watch;
 }
 
 pub const LocalFiles = @import("safe_files.zig").LocalFiles;
