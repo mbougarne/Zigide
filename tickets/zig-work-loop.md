@@ -7,14 +7,20 @@
 
 ## ZIT-107: Build the Zig Work-Loop Sample Project
 
-- **Status:** Planned
+- **Status:** In Progress
 - **Priority:** P0
 - **Estimate:** 1-2 days
 - **Dependencies:** ZIT-043
 - **Description:** Create a deterministic Zig fixture with multiple files, references, diagnostics, formatting cases, build success, and build failure states.
 - **Acceptance criteria:**
   - [ ] The fixture covers every Milestone 2 feature without network access.
-  - [ ] Expected results are documented and versioned with the pinned Zig/ZLS assumptions.
+  - [x] Expected results are documented and versioned with the pinned Zig/ZLS assumptions.
+
+The [offline sample](../tests/fixtures/zig-work-loop/README.md) starts the
+work loop with cross-file references, Arabic source and filenames, a format
+case, and deterministic green and failing Zig builds. The full feature
+matrix is still pending the [Dependable Editor journey](dependable-editor.md#zit-043-verify-the-end-to-end-editing-journey)
+and Milestone 2 integrations.
 
 ## ZIT-108: Verify the End-to-End Zig Work Loop
 
