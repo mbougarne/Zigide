@@ -7,7 +7,7 @@
 
 ## ZIT-123: Configure and Identify the ZLS Executable
 
-- **Status:** Planned
+- **Status:** In Progress
 - **Priority:** P0
 - **Estimate:** 1-2 days
 - **Dependencies:** ZIT-073, ZIT-117
@@ -15,6 +15,14 @@
 - **Acceptance criteria:**
   - [ ] Missing, invalid, unsupported, and executable failures produce actionable status.
   - [ ] Exact ZLS identity is available to logs and diagnostics safely.
+
+The first slice provides `zigide zigide.zls.inspect [absolute-zls-path]`.
+Without an explicit path it looks in absolute PATH entries. The command
+rejects executables resolved inside the invoking workspace. It reports
+the canonical binary and checks `--version` outside the workspace, with
+an empty environment and a three-second deadline. The opt-in real ZLS
+handshake uses the same version probe. Native workbench status remains
+open for the lifecycle integration.
 
 ## ZIT-124: Implement the LSP Client State Machine
 

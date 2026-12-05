@@ -62,12 +62,9 @@ const Fixture = struct {
 pub fn main(init: std.process.Init) !void {
     const allocator = init.gpa;
     const io = init.io;
-    const version = try std.process.run(allocator, io, .{ .argv = &.{ options.zls, "--version" }, .stdout_limit = .limited(4096), .stderr_limit = .limited(4096) });
-    defer allocator.free(version.stdout);
-    defer allocator.free(version.stderr);
-    if (version.term != .exited or version.term.exited != 0) return error.VersionProbeFailed;
-    const zls_version = std.mem.trim(u8, version.stdout, "\r\n ");
-    if (!std.mem.eql(u8, zls_version, "0.16.0")) return error.UnsupportedZlsVersion;
+    const configured = if (std.mem.eql(u8, options.zls, "zls")) null else options.zls;
+    const identity = try adapters.ZlsExecutable.inspect(allocator, io, configured, init.environ_map.get("PATH") orelse "", null);
+    defer identity.deinit(allocator);
 
     var random: [16]u8 = undefined;
     io.random(&random);
@@ -92,12 +89,12 @@ pub fn main(init: std.process.Init) !void {
     defer allocator.free(root_uri);
     var fixture: Fixture = .{ .root_uri = root_uri };
     var diagnostics: transport.Diagnostics = .{};
-    const result = transport.run(allocator, io, .{ .argv = &.{ options.zls, "--config-path", "zls.json", "--log-file", "zls.log", "--enable-stderr-logs" }, .cwd = .{ .dir = workspace }, .timeout = .fromSeconds(15), .diagnostics = &diagnostics }, &fixture, Fixture.exchange) catch |err| {
+    const result = transport.run(allocator, io, .{ .argv = &.{ identity.executable, "--config-path", "zls.json", "--log-file", "zls.log", "--enable-stderr-logs" }, .cwd = .{ .dir = workspace }, .timeout = .fromSeconds(15), .diagnostics = &diagnostics }, &fixture, Fixture.exchange) catch |err| {
         std.debug.print("ZLS stderr ({d} bytes): {s}\nRetained workspace: {s}\n", .{ diagnostics.bytes, diagnostics.prefix[0..diagnostics.len], root });
         return err;
     };
     success = true;
     if (result.term != .exited or result.term.exited != 0) return error.UncleanServerExit;
-    std.debug.print("ZLS spike PASS: Zig {s}; ZLS {s}; initialize/initialized/shutdown/exit; exit 0; pending 0; stderr {d} bytes\n", .{ @import("builtin").zig_version_string, zls_version, result.stderr_bytes });
-    std.debug.print("Workspace: temporary {s} (main.zig, build.zig, zls.json; removed after run)\nCommand: {s} --config-path zls.json --log-file zls.log --enable-stderr-logs\nZig executable: {s}\n", .{ root, options.zls, options.zig });
+    std.debug.print("ZLS spike PASS: Zig {s}; ZLS {s}; initialize/initialized/shutdown/exit; exit 0; pending 0; stderr {d} bytes\n", .{ @import("builtin").zig_version_string, identity.version, result.stderr_bytes });
+    std.debug.print("Workspace: temporary {s} (main.zig, build.zig, zls.json; removed after run)\nCommand: {f} --config-path zls.json --log-file zls.log --enable-stderr-logs\nZig executable: {s}\n", .{ root, std.zig.fmtString(identity.executable), options.zig });
 }
