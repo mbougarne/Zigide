@@ -23,6 +23,7 @@ const Failure = enum {
     edit,
     explorer,
     stale_location,
+    build_save,
     watch,
     watch_root,
     reload,
@@ -37,6 +38,7 @@ const Failure = enum {
             .edit => "The edit could not be applied. Check the document or clipboard size.",
             .explorer => "The path could not be opened inside this workspace. Check permissions and symbolic links.",
             .stale_location => "This location changed. Run the search or build again.",
+            .build_save => "Build stopped before launch. Resolve the file save error and try again.",
             .watch => "File watching is unavailable. Reopen the workspace to retry.",
             .watch_root => "The workspace folder moved or was removed. Open its new location.",
             .reload => "The disk file could not be reloaded. The editor still has its contents.",
@@ -571,12 +573,31 @@ const Host = struct {
     pub fn beginBuild() void {
         const root = state.workspace.session.root orelse return;
         state.message = null;
-        state.workbench.beginBuild(root.path);
+        const dirty = workspaceEdits(root.path, false) catch unreachable;
+        state.workbench.beginBuild(root.path, dirty != 0);
     }
 
-    pub fn confirmBuild(approved: bool) void {
+    pub fn confirmBuild(choice: shell.BuildChoice) void {
         const root = state.workspace.session.root orelse return;
-        state.workbench.confirmBuild(root.path, approved);
+        if (!state.workbench.approval) return;
+        if (choice == .save) _ = workspaceEdits(root.path, true) catch {
+            state.workbench.confirmBuild(root.path, false);
+            return state.setFailure(.build_save);
+        };
+        state.workbench.confirmBuild(root.path, choice != .cancel);
+    }
+
+    fn workspaceEdits(root: []const u8, save: bool) !usize {
+        const session = &state.workspace.session;
+        var dirty: usize = 0;
+        var index: usize = 0;
+        while (session.documentIdAt(index)) |id| : (index += 1) {
+            const view = session.view(id) catch continue;
+            if (!view.dirty or application.work_loop.relativePath(root, view.resource) == null) continue;
+            dirty += 1;
+            if (save) try state.workspace.saveFile(id, null);
+        }
+        return dirty;
     }
 
     pub fn cancelBuild() void {
@@ -621,7 +642,11 @@ const Host = struct {
             .problems = if (current_build and work.build.state == .finished) work.problems else &.{},
             .build_status = work.buildStatus(arena),
             .build_running = current_build and work.build.state == .running,
-            .build_approval = if (work.approval) work.executable else null,
+            .build_approval = if (work.approval) .{
+                .executable = work.executable.?,
+                .trust_required = work.trusted != session.generation,
+                .unsaved = workspaceEdits(session.root.?.path, false) catch unreachable,
+            } else null,
             .stdout = if (current_build) work.build.stdout.slice() else "",
             .stderr = if (current_build) work.build.stderr.slice() else "",
             .output_truncated = current_build and (work.build.stdout.dropped != 0 or work.build.stderr.dropped != 0),

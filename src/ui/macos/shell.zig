@@ -18,12 +18,18 @@ pub const panic = dvui.App.panic;
 pub const logFn = dvui.App.logFn;
 pub const Intent = union(enum) { close, quit, document: u64, reload: u64 };
 pub const Choice = enum { cancel, save, discard };
+pub const BuildChoice = enum { cancel, saved, save };
 pub const Pick = enum { folder, file };
 pub const WorkAction = enum { find, build };
 const Panel = enum { search, problems, output };
 pub const File = struct { id: u64, name: []const u8, dirty: bool, external: bool = false };
 pub const Cursor = editor_ui.Cursor;
 pub const RecoveryFile = struct { index: usize, name: []const u8 };
+const BuildApproval = struct {
+    executable: []const u8,
+    trust_required: bool,
+    unsaved: usize,
+};
 pub const Model = struct {
     workspace: ?[]const u8 = null,
     workspace_path: ?[]const u8 = null,
@@ -46,7 +52,7 @@ pub const Model = struct {
     problems: []const ui_mod.work_loop.Location = &.{},
     build_status: []const u8 = "",
     build_running: bool = false,
-    build_approval: ?[]const u8 = null,
+    build_approval: ?BuildApproval = null,
     stdout: []const u8 = "",
     stderr: []const u8 = "",
     output_truncated: bool = false,
@@ -115,6 +121,8 @@ pub fn App(comptime Host: type) type {
         var search_query: [ui_mod.work_loop.max_query]u8 = @splat(0);
         var search_mode: ui_mod.work_loop.SearchMode = .text;
         var focus_search = false;
+        var focus_problem = false;
+        var build_prompt_visible = false;
 
         pub const definition: dvui.App = .{
             .config = .{ .startFn = &options },
@@ -218,6 +226,14 @@ pub fn App(comptime Host: type) type {
                         if (palette_open and e.code == .escape and !e.mod.command() and !e.mod.alt() and !e.mod.control()) {
                             if (palette_pending != null) palette_message = "Command cancelled";
                             closePalette();
+                            event.handled = true;
+                        } else if (build_prompt_visible and e.code == .escape and !e.mod.command() and !e.mod.alt() and !e.mod.control()) {
+                            Host.confirmBuild(.cancel);
+                            event.handled = true;
+                        } else if (!previous_choice_prompt and !palette_open and e.mod.command() and !e.mod.alt() and !e.mod.control() and e.mod.shift() and e.code == .m) {
+                            showPanel(.problems);
+                            focus_problem = true;
+                            move_focus = true;
                             event.handled = true;
                         } else if (!previous_choice_prompt and !palette_open and e.mod.command() and !e.mod.alt() and !e.mod.control() and
                             ((e.code == .f and e.mod.shift()) or (e.code == .b and !e.mod.shift())))
@@ -432,8 +448,8 @@ pub fn App(comptime Host: type) type {
                 drawPrompt();
             } else if (model.recovery_prompt) |message| {
                 drawRecoveryPrompt(message);
-            } else if (model.build_approval) |exe| {
-                drawBuildApproval(exe, model.workspace_path.?);
+            } else if (model.build_approval) |approval| {
+                drawBuildApproval(approval, model.workspace_path.?);
             } else if (palette_open) {
                 drawPalette();
             } else if (move_focus) {
@@ -444,6 +460,8 @@ pub fn App(comptime Host: type) type {
                     if (anchors.get(region) == id) focus.region = region;
                 }
             }
+            build_prompt_visible = model.build_approval != null;
+            focus_problem = false;
         }
 
         fn drawExplorer(model: Model, window: *c.SDL_Window, rect: ui.Rect) void {
@@ -518,7 +536,7 @@ pub fn App(comptime Host: type) type {
             if (dvui.button(@src(), "Commands…", .{}, .{ .tab_index = 2, .label = .{ .text = "Command Palette" } })) openPalette();
             if (model.workspace != null) {
                 if (dvui.button(@src(), "Search…", .{}, .{ .tab_index = 2 })) Host.workAction(.find);
-                if (dvui.button(@src(), "Build", .{}, .{ .tab_index = 2, .label = .{ .text = "Run Zig Build" } })) Host.workAction(.build);
+                if (dvui.button(@src(), "Build ⌘B", .{}, .{ .tab_index = 2, .label = .{ .text = "Run Zig Build, Command B" } })) Host.workAction(.build);
             }
             if (model.status) |status| {
                 if (status.external and dvui.button(@src(), "Reload…", .{}, .{ .tab_index = 2, .label = .{ .text = "Reload From Disk" } }))
@@ -563,8 +581,18 @@ pub fn App(comptime Host: type) type {
             defer body.deinit();
             if (panel != .search and model.workspace != null) {
                 var build = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
-                label(model.build_status);
+                var status_data: dvui.WidgetData = undefined;
+                dvui.labelNoFmt(@src(), model.build_status, .{}, .{ .color_text = color(0xe0e7f0), .data_out = &status_data, .role = .status });
+                if (status_data.accesskit_node()) |node| {
+                    dvui.AccessKit.nodeSetLive(node, dvui.AccessKit.Live.polite);
+                    dvui.AccessKit.nodeSetLiveAtomic(node);
+                }
                 if (model.build_running and dvui.button(@src(), "Cancel Build", .{}, .{ .tab_index = 3 })) Host.cancelBuild();
+                if (panel == .output and model.problems.len != 0 and dvui.button(@src(), "Show Problems", .{}, .{ .tab_index = 3 })) {
+                    showPanel(.problems);
+                    focus_problem = true;
+                    move_focus = true;
+                }
                 build.deinit();
             }
             switch (panel) {
@@ -623,6 +651,7 @@ pub fn App(comptime Host: type) type {
             if (locations.len == 0) return;
             var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both });
             defer scroll.deinit();
+            var focus_first = panel == .problems and focus_problem;
             for (locations, 0..) |location, i| {
                 const prefix = if (location.severity) |severity| switch (severity) {
                     .error_level => "Error: ",
@@ -635,12 +664,17 @@ pub fn App(comptime Host: type) type {
                     shapedLabel(@src(), caption, .{ .id_extra = i, .color_text = color(0x28374c) });
                     continue;
                 }
-                if (namedButton(@src(), caption, .{ .id_extra = i, .expand = .horizontal, .tab_index = 3, .label = .{ .text = name } })) {
+                var data: dvui.WidgetData = undefined;
+                if (namedButton(@src(), caption, .{ .id_extra = i, .expand = .horizontal, .tab_index = 3, .label = .{ .text = name }, .data_out = &data })) {
                     if (Host.goTo(location)) {
                         editor.reveal = true;
                         focus.region = .editor;
                         move_focus = true;
                     }
+                }
+                if (focus_first) {
+                    anchors.set(.panel, data.id);
+                    focus_first = false;
                 }
             }
         }
@@ -829,21 +863,34 @@ pub fn App(comptime Host: type) type {
             if (dvui.button(@src(), "Restore to Editor", .{}, .{ .tab_index = 2 })) Host.resolveRecovery(.save);
         }
 
-        fn drawBuildApproval(exe: []const u8, root: []const u8) void {
+        fn drawBuildApproval(approval: BuildApproval, root: []const u8) void {
+            const title = if (approval.trust_required) "Confirm Workspace Build" else "Unsaved Workspace Files";
             var modal = dvui.floatingWindow(@src(), .{ .modal = true, .stay_above_parent_window = true }, .{
-                .min_size_content = .{ .w = 510, .h = 170 },
-                .label = .{ .text = "Confirm Workspace Build" },
+                .min_size_content = .{ .w = 510, .h = if (approval.trust_required) 170 else 108 },
+                .label = .{ .text = title },
             });
             defer modal.deinit();
-            dvui.labelNoFmt(@src(), "Run this workspace's build.zig?", .{}, .{ .font = .theme(.heading) });
-            dvui.labelNoFmt(@src(), format("Executable  {s}", .{exe}), .{}, .{});
-            shapedLabel(@src(), format("Working directory  {s}", .{root}), .{});
-            dvui.labelNoFmt(@src(), "Arguments  build -j2", .{}, .{});
-            dvui.labelNoFmt(@src(), "The build can run workspace code with your account. It uses saved files.", .{}, .{});
+            dvui.labelNoFmt(@src(), title, .{}, .{ .font = .theme(.heading) });
+            if (approval.trust_required) {
+                shapedLabel(@src(), format("Executable  {s}", .{approval.executable}), .{});
+                shapedLabel(@src(), format("Working directory  {s}", .{root}), .{});
+                dvui.labelNoFmt(@src(), "Arguments  build -j2", .{}, .{});
+                dvui.labelNoFmt(@src(), "The build can run workspace code with your account.", .{}, .{});
+            }
+            if (approval.unsaved != 0) {
+                const message = if (approval.unsaved == 1) "One workspace file has unsaved edits." else format("{d} workspace files have unsaved edits.", .{approval.unsaved});
+                dvui.labelNoFmt(@src(), message, .{}, .{});
+            }
             var buttons = dvui.box(@src(), .{ .dir = .horizontal }, .{});
             defer buttons.deinit();
-            if (dvui.button(@src(), "Cancel", .{}, .{ .tab_index = 0 })) Host.confirmBuild(false);
-            if (dvui.button(@src(), "Run Zig Build", .{}, .{ .tab_index = 1 })) Host.confirmBuild(true);
+            var cancel_data: dvui.WidgetData = undefined;
+            if (dvui.button(@src(), "Cancel", .{}, .{ .tab_index = 1, .data_out = &cancel_data })) Host.confirmBuild(.cancel);
+            if (dvui.button(@src(), if (approval.unsaved == 0) "Run Zig Build" else "Build Saved Files", .{}, .{ .tab_index = 2 })) Host.confirmBuild(.saved);
+            if (approval.unsaved != 0 and dvui.button(@src(), "Save and Build", .{}, .{ .tab_index = 3 })) Host.confirmBuild(.save);
+            if (!build_prompt_visible or dvui.focusedSubwindowId() != modal.data().id) {
+                dvui.focusSubwindow(modal.data().id, null);
+                dvui.focusWidget(cancel_data.id, modal.data().id, null);
+            }
         }
 
         fn anchorButton(src: std.builtin.SourceLocation, region: ui.Region, caption: []const u8, index: u16) bool {

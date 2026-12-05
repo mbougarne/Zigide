@@ -7,14 +7,20 @@
 
 ## ZIT-116: Define Task Definitions and First-Run Trust
 
-- **Status:** Planned
+- **Status:** Done
 - **Priority:** P0
 - **Estimate:** 2-3 days
 - **Dependencies:** ZIT-016, ZIT-052
 - **Description:** Define executable, arguments, working directory, environment allowlist, and a first-run confirmation showing what will execute.
 - **Acceptance criteria:**
-  - [ ] Opening a workspace never auto-runs a task.
-  - [ ] Trust decisions identify the exact executable and working directory.
+  - [x] Opening a workspace never auto-runs a task.
+  - [x] Trust decisions identify the exact executable and working directory.
+
+The built-in task uses the resolved Zig executable and a fixed argument
+list and environment allowlist. The first-run prompt displays the
+executable, arguments, and workspace root. Trust lasts until the workspace
+changes or closes. The native device check confirmed that opening a
+workspace or canceling first-run confirmation starts no task.
 
 ## ZIT-117: Implement Safe Child-Process Spawn
 
@@ -84,6 +90,14 @@ The signed macOS app showed a deliberate compiler error in `src/نص.zig`
 in Build Output, then opened the matching line and byte column from
 Problems. Restoring the source and rebuilding showed success and cleared
 the diagnostic count. Cancel Build stopped a separate long-running fixture.
+
+Command-B offers **Save and Build** or **Build Saved Files** when workspace
+files have unsaved edits. A save error stops the requested build. Command-Shift-M
+opens Problems and focuses the first navigable result. The signed app passed
+the Arabic edit, failed build, diagnostic navigation, in-editor repair, and
+successful rebuild with the keyboard and with VoiceOver enabled. The VoiceOver
+pass used its activation command for the build choice and diagnostic. The
+spoken output was not independently captured.
 
 ## ZIT-122: Stress-Test Task Execution
 

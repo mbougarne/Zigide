@@ -2719,6 +2719,31 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "5c7cdda9-a02a-404c-93b4-d9dc6b601b47",
+      "timestamp": "2026-12-05T20:49:47Z",
+      "kind": "task-and-process-service",
+      "summary": "Clarify save choices and verify the Arabic compiler repair loop with keyboard and VoiceOver",
+      "intentTags": ["Zig", "macOS", "Arabic", "build", "VoiceOver"],
+      "conversation": "conversations/2026-12-05-20-49-47-5c7cdda9-a02a-404c-93b4-d9dc6b601b47.md",
+      "research": "researches/2026-12-05-20-49-47-5c7cdda9-a02a-404c-93b4-d9dc6b601b47.md",
+      "commands": "commands/2026-12-05-20-49-47-5c7cdda9-a02a-404c-93b4-d9dc6b601b47.md",
+      "artifacts": ["src/composition/native_main.zig", "src/composition/workbench.zig", "src/ui/macos/shell.zig", "tests/fixtures/zig-work-loop/README.md"],
+      "decisions": [
+        "Keep first-run trust and offer explicit workspace save choices before launching",
+        "Focus the first navigable diagnostic from the Problems shortcut"
+      ],
+      "verification": [
+        "Signed Mac keyboard and VoiceOver passes edited, built, opened the Arabic diagnostic, repaired and rebuilt",
+        "Exact saved bytes and the two programs' Arabic output matched",
+        "Original VoiceOver setting restored and verified off",
+        "Native shaping and shell smoke passed"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }
