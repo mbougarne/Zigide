@@ -139,7 +139,21 @@ pub fn build(b: *std.Build) void {
     // public-module smoke test cannot silently omit behavioral tests.
     const foundation_tests = b.addTest(.{ .root_module = modules.get("foundation").? });
     const run_foundation_tests = b.addRunArtifact(foundation_tests);
-    const adapter_tests = b.addTest(.{ .root_module = modules.get("adapters").? });
+    const task_child = b.addExecutable(.{
+        .name = "task-child",
+        .root_module = b.createModule(.{ .root_source_file = b.path("tests/fixtures/task-process/child.zig"), .target = target, .optimize = optimize, .link_libc = true }),
+    });
+    const task_options = b.addOptions();
+    task_options.addOptionPath("task_child", task_child.getEmittedBin());
+    const adapter_test_module = b.createModule(.{ .root_source_file = b.path("src/adapters/module.zig"), .target = target, .optimize = optimize });
+    adapter_test_module.addImport("foundation", modules.get("foundation").?);
+    adapter_test_module.addImport("ports", modules.get("ports").?);
+    if (target.result.os.tag == .macos) {
+        adapter_test_module.linkFramework("CoreServices", .{});
+        adapter_test_module.linkFramework("CoreFoundation", .{});
+    }
+    adapter_test_module.addOptions("task_test_options", task_options);
+    const adapter_tests = b.addTest(.{ .root_module = adapter_test_module });
     const run_adapter_tests = b.addRunArtifact(adapter_tests);
 
     const text_tests = b.addTest(.{ .root_module = modules.get("text").? });

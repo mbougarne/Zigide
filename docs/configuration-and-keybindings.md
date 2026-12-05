@@ -22,6 +22,10 @@ admitting results from the new one.
 | `editor.insertSpaces` | Boolean | `true` | `true`, `false` | User, workspace |
 | `editor.fontSize` | Integer | `14` | `8`–`72` | User |
 | `editor.wordWrap` | Boolean | `false` | `true`, `false` | User, workspace |
+| `tasks.buildTimeoutSeconds` | Integer | `120` | `0`–`3600`, with `0` disabling the deadline | User, workspace |
+
+The build deadline applies to the next run. Cancel Build remains available
+for tasks without a deadline.
 
 Settings use flat, case-sensitive keys. JSON syntax, root shape, and file limits
 are checked before admitting a layer. A well-formed object can still contain

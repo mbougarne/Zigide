@@ -283,12 +283,14 @@ pub fn navigate(session: *workspace.Session, id: workspace.DocumentId, location:
 
 /// Terminal control sequences are data to the build log, never rendered as
 /// instructions. Keep logical UTF-8 text, tabs and line separators.
-pub fn displayOutput(a: std.mem.Allocator, raw: []const u8) ![]const u8 {
+pub fn displayBuildLine(a: std.mem.Allocator, input: []const u8) ![]const u8 {
+    const raw = input[0..clippedLen(input, 400)];
     var output: std.ArrayList(u8) = .empty;
+    errdefer output.deinit(a);
     var index: usize = 0;
     while (index < raw.len) {
         const byte = raw[index];
-        if (byte < 0x20 and byte != '\n' and byte != '\t') {
+        if ((byte < 0x20 and byte != '\n' and byte != '\t') or byte == 0x7f) {
             index += 1;
             continue;
         }
@@ -301,7 +303,19 @@ pub fn displayOutput(a: std.mem.Allocator, raw: []const u8) ![]const u8 {
             index += count;
         }
     }
-    return output.items;
+    if (input.len > raw.len) try output.appendSlice(a, " …");
+    return output.toOwnedSlice(a);
+}
+
+test "build log clips long lines on a UTF-8 boundary and visibly replaces invalid bytes" {
+    const a = std.testing.allocator;
+    const raw = [_]u8{'x'} ** 399 ++ "نص";
+    const long = try displayBuildLine(a, raw);
+    defer a.free(long);
+    try std.testing.expectEqualStrings([_]u8{'x'} ** 399 ++ " …", long);
+    const invalid = try displayBuildLine(a, "م\xff\x00\x1b\x7f");
+    defer a.free(invalid);
+    try std.testing.expectEqualStrings("م�", invalid);
 }
 
 test "compiler locations preserve Arabic paths and colons and reject paths outside the root" {

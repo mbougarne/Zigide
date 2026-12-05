@@ -29,6 +29,7 @@ const BuildApproval = struct {
     executable: []const u8,
     trust_required: bool,
     unsaved: usize,
+    timeout_seconds: u16,
 };
 pub const Model = struct {
     workspace: ?[]const u8 = null,
@@ -53,8 +54,7 @@ pub const Model = struct {
     build_status: []const u8 = "",
     build_running: bool = false,
     build_approval: ?BuildApproval = null,
-    stdout: []const u8 = "",
-    stderr: []const u8 = "",
+    build_lines: []const ui_mod.TaskOutput.Line = &.{},
     output_truncated: bool = false,
 };
 
@@ -689,12 +689,20 @@ pub fn App(comptime Host: type) type {
                 }
                 messages.deinit();
             }
-            if (model.stdout.len != 0 or model.stderr.len != 0) {
+            if (model.build_lines.len != 0 or model.output_truncated) {
                 var logs = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .color_fill = color(0x171d26) });
                 defer logs.deinit();
-                drawLog(@src(), "Standard output", model.stdout);
-                drawLog(@src(), "Standard error", model.stderr);
-                if (model.output_truncated) label("Some build output exceeded the capture limit.");
+                var previous: ?ui_mod.TaskOutput.Stream = null;
+                for (model.build_lines, 0..) |line, index| {
+                    if (previous != line.stream) {
+                        const title = if (line.stream == .stdout) "Standard output" else "Standard error";
+                        shapedLabel(@src(), title, .{ .id_extra = index, .color_text = color(0xaed2ff) });
+                        previous = line.stream;
+                    }
+                    const text = ui_mod.work_loop.displayBuildLine(dvui.currentWindow().arena(), line.bytes) catch break;
+                    shapedLabel(@src(), text, .{ .id_extra = index, .font = .theme(.mono), .color_text = color(0xe0e7f0) });
+                }
+                if (model.output_truncated) label("Some build output was omitted.");
             }
             if (model.recoveries.len != 0) {
                 var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both });
@@ -704,21 +712,6 @@ pub fn App(comptime Host: type) type {
                         Host.inspectRecovery(record.index);
                     }
                 }
-            }
-        }
-
-        fn drawLog(src: std.builtin.SourceLocation, title: []const u8, raw: []const u8) void {
-            if (raw.len == 0) return;
-            shapedLabel(src, title, .{ .id_extra = 0, .color_text = color(0xaed2ff) });
-            var lines = std.mem.splitScalar(u8, raw, '\n');
-            var index: usize = 0;
-            while (lines.next()) |line| : (index += 1) {
-                if (index == 80) {
-                    label("More lines in this build stream were omitted.");
-                    break;
-                }
-                const printable = ui_mod.work_loop.displayOutput(dvui.currentWindow().arena(), line[0..@min(line.len, 400)]) catch break;
-                shapedLabel(src, printable, .{ .id_extra = index + 1, .font = .theme(.mono), .color_text = color(0xe0e7f0) });
             }
         }
 
@@ -875,6 +868,8 @@ pub fn App(comptime Host: type) type {
                 shapedLabel(@src(), format("Executable  {s}", .{approval.executable}), .{});
                 shapedLabel(@src(), format("Working directory  {s}", .{root}), .{});
                 dvui.labelNoFmt(@src(), "Arguments  build -j2", .{}, .{});
+                const timeout = if (approval.timeout_seconds == 0) "No build timeout" else format("Timeout  {d} seconds", .{approval.timeout_seconds});
+                dvui.labelNoFmt(@src(), timeout, .{}, .{});
                 dvui.labelNoFmt(@src(), "The build can run workspace code with your account.", .{}, .{});
             }
             if (approval.unsaved != 0) {

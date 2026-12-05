@@ -30,6 +30,11 @@ pub const Process = struct {
     terminate: *const fn (*anyopaque, ProcessId) Error!void,
 };
 
+pub const TaskOutput = struct {
+    pub const Stream = enum { stdout, stderr };
+    pub const Line = struct { stream: Stream, bytes: []const u8 };
+};
+
 /// Queued callbacks borrow their context until run or discarded by their owner.
 /// Adapters marshal work to the application thread. Cancellation suppresses it.
 pub const Task = struct {
