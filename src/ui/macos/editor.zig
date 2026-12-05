@@ -1,0 +1,601 @@
+//! DVUI editor surface. SDL text editing events are preedit, while text input
+//! events are committed text. Both use the same focused application editor.
+const std = @import("std");
+const dvui = @import("dvui");
+const ui = @import("ui");
+const actions = ui.editor;
+const c = dvui.backend.c;
+
+const fallback_family = "Zigide Japanese Fallback";
+const fallback_path = "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc";
+
+pub fn loadFallback(window: *dvui.Window, io: std.Io) !void {
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, fallback_path, window.gpa, .limited(16 * 1024 * 1024));
+    errdefer window.gpa.free(bytes);
+    try window.addFont(fallback_family, bytes, window.gpa);
+}
+
+fn fontFor(font: dvui.Font, text: []const u8) dvui.Font {
+    // Keep normal source lines in the code font. Use a single face per row
+    // so width, click targets, and accessibility bounds share the same runs.
+    const scalars = std.unicode.Utf8View.init(text) catch return font;
+    var iterator = scalars.iterator();
+    while (iterator.nextCodepoint()) |point| {
+        if (point < 0x2e80 or point > 0x9fff) continue;
+        const candidate = font.withFamily(fallback_family);
+        if (candidate.findSource() != null) return candidate;
+        break;
+    }
+    return font;
+}
+
+pub const Cursor = struct {
+    id: u64,
+    version: u64,
+    anchor: usize,
+    caret: usize,
+    line: usize,
+    column: usize,
+};
+
+pub const State = struct {
+    scroll: dvui.ScrollInfo = .{ .vertical = .given, .horizontal = .given },
+    column: usize = 0,
+    pointer: ?dvui.Point.Physical = null,
+    accessibility: std.ArrayList(usize) = .empty,
+    ax_cursor: ?Cursor = null,
+    tracking: ?u64 = null,
+
+    pub fn deinit(self: *State, allocator: std.mem.Allocator) void {
+        self.accessibility.deinit(allocator);
+    }
+};
+
+const Text = struct {
+    bytes: []const u8,
+    font: dvui.Font,
+    tabs: []const Tab = &.{},
+
+    const Tab = struct { original: usize, rendered: usize, width: usize };
+
+    fn prepare(arena: std.mem.Allocator, bytes: []const u8, font: dvui.Font, tab_size: usize) !Text {
+        if (std.mem.indexOfScalar(u8, bytes, '\t') == null) return .{ .bytes = bytes, .font = font };
+        var out: std.ArrayList(u8) = .empty;
+        var tabs: std.ArrayList(Tab) = .empty;
+        var left: f32 = 0;
+        var start: usize = 0;
+        const space = @max(1, font.textSize(" ").w);
+        const tab_width = space * @as(f32, @floatFromInt(tab_size));
+        while (std.mem.indexOfScalarPos(u8, bytes, start, '\t')) |index| {
+            const plain = bytes[start..index];
+            left += font.textSize(plain).w;
+            try out.appendSlice(arena, plain);
+            const count: usize = @intFromFloat(@max(1, @ceil((tab_width - @mod(left, tab_width)) / space)));
+            try tabs.append(arena, .{ .original = index, .rendered = out.items.len, .width = count });
+            try out.appendNTimes(arena, ' ', count);
+            left += @as(f32, @floatFromInt(count)) * space;
+            start = index + 1;
+        }
+        try out.appendSlice(arena, bytes[start..]);
+        return .{ .bytes = out.items, .font = font, .tabs = tabs.items };
+    }
+
+    fn original(self: Text, display_offset: usize) usize {
+        var extra: usize = 0;
+        for (self.tabs) |tab| {
+            if (display_offset < tab.rendered) break;
+            if (display_offset < tab.rendered + tab.width) {
+                const right_half = display_offset - tab.rendered >= (tab.width + 1) / 2;
+                return tab.original + @intFromBool(right_half);
+            }
+            extra += tab.width - 1;
+        }
+        return display_offset - extra;
+    }
+
+    fn rendered(self: Text, offset: usize) usize {
+        var extra: usize = 0;
+        for (self.tabs) |tab| {
+            if (offset <= tab.original) break;
+            extra += tab.width - 1;
+        }
+        return offset + extra;
+    }
+};
+
+pub fn clipboard(window: *dvui.Window) ui.Clipboard {
+    return .{ .context = window, .read = readClipboard, .write = writeClipboard };
+}
+
+fn readClipboard(_: *anyopaque, allocator: std.mem.Allocator, limit: usize) ![]u8 {
+    const ptr = c.SDL_GetClipboardText();
+    if (ptr == null) return error.ClipboardUnavailable;
+    defer c.SDL_free(ptr);
+    var length: usize = 0;
+    while (length <= limit and ptr[length] != 0) : (length += 1) {}
+    if (length > limit) return error.EditorPayloadTooLarge;
+    if (!std.unicode.utf8ValidateSlice(ptr[0..length])) return error.InvalidUtf8;
+    return allocator.dupe(u8, ptr[0..length]);
+}
+
+fn writeClipboard(raw: *anyopaque, bytes: []const u8) !void {
+    if (std.mem.indexOfScalar(u8, bytes, 0) != null) return error.InvalidClipboardText;
+    const window: *dvui.Window = @ptrCast(@alignCast(raw));
+    const value = try window.gpa.dupeZ(u8, bytes);
+    defer window.gpa.free(value);
+    if (!c.SDL_SetClipboardText(value.ptr)) return error.ClipboardUnavailable;
+}
+
+pub fn draw(
+    comptime Host: type,
+    state: *State,
+    initial: Cursor,
+    line_count: usize,
+    font: dvui.Font,
+    tab_size: usize,
+    allow_input: bool,
+) !dvui.Id {
+    if (state.tracking != initial.id) {
+        state.scroll.viewport = .{};
+        state.column = 0;
+        state.tracking = initial.id;
+    }
+    const fallback = font.withFamily(fallback_family);
+    const fallback_height = if (fallback.findSource() != null) fallback.lineHeight() else 0;
+    const line_height = @max(1, @ceil(font.lineHeight()), @ceil(fallback_height));
+    state.scroll.virtual_size.h = @as(f32, @floatFromInt(line_count)) * line_height;
+    var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &state.scroll }, .{
+        .expand = .both,
+        .color_fill = .{ .color = .{ .r = 22, .g = 29, .b = 39, .a = 255 } },
+    });
+    defer scroll.deinit();
+    const clip = scroll.scroll.?.data().contentRectScale();
+    var surface = dvui.overlay(@src(), .{
+        .id_extra = @intCast(initial.id),
+        .rect = .{ .x = state.scroll.viewport.x, .y = state.scroll.viewport.y, .w = state.scroll.viewport.w, .h = state.scroll.viewport.h },
+        .label = .{ .text = "Source editor" },
+        .role = .multiline_text_input,
+    });
+    defer surface.deinit();
+    const wd = surface.data();
+    dvui.tabIndexSet(wd.id, 3, clip.r);
+    defer Host.finishEditorEvents();
+    const focused = allow_input and dvui.focusedWidgetId() == wd.id;
+    if (!focused) Host.cancelMark();
+    const follow = allow_input and handleKeyboard(Host, state, wd, initial, focused);
+    var current = Host.cursor() orelse return wd.id;
+    if (follow) {
+        const y = line_height * @as(f32, @floatFromInt(current.line));
+        if (y < state.scroll.viewport.y) {
+            state.scroll.scrollToOffset(.vertical, y);
+        } else if (y + line_height > state.scroll.viewport.y + state.scroll.viewport.h) {
+            state.scroll.scrollToOffset(.vertical, y + line_height - state.scroll.viewport.h);
+        }
+        if (current.column < state.column or current.column - state.column >= ui.viewport.max_line_bytes) {
+            state.column = current.column / page_step * page_step;
+            state.scroll.viewport.x = 0;
+        }
+    }
+    const arena = dvui.currentWindow().arena();
+    const visible = ui.shell.visibleLines(line_count, state.scroll.viewport.y, state.scroll.viewport.h, line_height);
+    const snapshot = Host.viewportFrame(current.id, visible, state.column, arena) orelse return wd.id;
+    const rendered = try arena.alloc(Text, snapshot.lines.len);
+    var virtual_width: f32 = state.scroll.viewport.w;
+    var can_page = false;
+    for (snapshot.lines, rendered) |line, *out| {
+        out.* = try Text.prepare(arena, line.text, fontFor(font, line.text), tab_size);
+        virtual_width = @max(virtual_width, out.font.textSize(out.bytes).w + 12);
+        can_page = can_page or line.clipped;
+    }
+    state.scroll.virtual_size.w = virtual_width;
+    if (follow and current.line >= snapshot.first and current.line - snapshot.first < rendered.len) {
+        const row = current.line - snapshot.first;
+        const line = snapshot.lines[row];
+        if (current.caret >= line.start and current.caret <= line.end) {
+            const at = rendered[row].rendered(current.caret - line.start);
+            const x = rendered[row].font.textSize(rendered[row].bytes[0..at]).w;
+            if (x < state.scroll.viewport.x) {
+                state.scroll.scrollToOffset(.horizontal, x);
+            } else if (x + 8 > state.scroll.viewport.x + state.scroll.viewport.w) {
+                state.scroll.scrollToOffset(.horizontal, x + 8 - state.scroll.viewport.w);
+            }
+        }
+    }
+    const pointer_focused = allow_input and handlePointer(Host, state, wd, clip, snapshot, rendered, line_height, current);
+    current = Host.cursor() orelse return wd.id;
+
+    try paint(Host, state, wd, clip, snapshot, rendered, font, line_height, current, focused or pointer_focused, line_count);
+    if (can_page or state.column != 0) pageButtons(state, clip, can_page);
+    return wd.id;
+}
+
+const page_step = ui.viewport.max_line_bytes / 2;
+
+fn pageButtons(state: *State, clip: dvui.RectScale, can_page: bool) void {
+    const screen = dvui.windowRectScale().rectFromPhysical(clip.r);
+    var floating: dvui.FloatingWidget = undefined;
+    floating.init(@src(), .{}, .{ .rect = .{ .x = screen.x, .y = screen.y + screen.h - 34, .w = @min(242, screen.w), .h = 30 } });
+    defer floating.deinit();
+    var buttons = dvui.box(@src(), .{ .dir = .horizontal }, .{});
+    defer buttons.deinit();
+    if (state.column != 0 and dvui.button(@src(), "Earlier columns", .{}, .{})) {
+        state.column -|= page_step;
+        state.scroll.viewport.x = 0;
+    }
+    if (can_page and dvui.button(@src(), "Later columns", .{}, .{})) {
+        state.column +|= page_step;
+        state.scroll.viewport.x = 0;
+    }
+}
+
+fn handleKeyboard(comptime Host: type, state: *State, wd: *dvui.WidgetData, cursor: Cursor, focused: bool) bool {
+    var follow = false;
+    var consumed_printable = false;
+    for (dvui.events()) |*event| {
+        const targeted = event.evt == .text and event.target_widgetId == wd.id;
+        if ((!focused and !targeted) or !dvui.eventMatchSimple(event, wd)) continue;
+        switch (event.evt) {
+            .key => |key| {
+                if (key.action == .up) continue;
+                consumed_printable = false;
+                if (Host.markedText().len != 0) {
+                    if (key.code == .escape) Host.cancelMark();
+                    // Navigation and confirmation belong to the input method.
+                    event.handle(@src(), wd);
+                    continue;
+                }
+                if (shortcut(Host, key)) {
+                    // Cocoa orders a printable key before its text event. A
+                    // binding that accepts the key owns that stroke.
+                    consumed_printable = !key.mod.command() and !key.mod.control() and isPrintable(key.code);
+                    event.handle(@src(), wd);
+                    follow = true;
+                } else if (actionFor(key)) |action| {
+                    Host.command(action);
+                    event.handle(@src(), wd);
+                    follow = true;
+                }
+            },
+            .text => |text| {
+                switch (text.action) {
+                    .value => |value| {
+                        if (value.selected) {
+                            Host.changeMark(value.txt);
+                        } else if (!consumed_printable and (value.txt.len != 0 or targeted)) {
+                            Host.commitText(value.txt);
+                        }
+                        consumed_printable = false;
+                    },
+                    .selection => |selection| {
+                        if (state.ax_cursor) |old| {
+                            const values = state.accessibility.items;
+                            if (old.id == cursor.id and old.version == cursor.version and values.len != 0) {
+                                const anchor = values[@min(selection.start, values.len - 1)];
+                                const active = values[@min(selection.end, values.len - 1)];
+                                Host.select(old, anchor, active);
+                            }
+                        }
+                    },
+                }
+                event.handle(@src(), wd);
+                follow = true;
+            },
+            else => {},
+        }
+    }
+    return follow;
+}
+
+fn isPrintable(key: dvui.enums.Key) bool {
+    return switch (key) {
+        .a,
+        .b,
+        .c,
+        .d,
+        .e,
+        .f,
+        .g,
+        .h,
+        .i,
+        .j,
+        .k,
+        .l,
+        .m,
+        .n,
+        .o,
+        .p,
+        .q,
+        .r,
+        .s,
+        .t,
+        .u,
+        .v,
+        .w,
+        .x,
+        .y,
+        .z,
+        .zero,
+        .one,
+        .two,
+        .three,
+        .four,
+        .five,
+        .six,
+        .seven,
+        .eight,
+        .nine,
+        .space,
+        .comma,
+        .period,
+        .slash,
+        .backslash,
+        .minus,
+        .equal,
+        .semicolon,
+        .apostrophe,
+        .left_bracket,
+        .right_bracket,
+        .grave,
+        => true,
+        else => false,
+    };
+}
+
+fn shortcut(comptime Host: type, key: dvui.Event.Key) bool {
+    const bindings = ui.keybindings;
+    const name = switch (key.code) {
+        .zero => "0",
+        .one => "1",
+        .two => "2",
+        .three => "3",
+        .four => "4",
+        .five => "5",
+        .six => "6",
+        .seven => "7",
+        .eight => "8",
+        .nine => "9",
+        .page_up => "pageup",
+        .page_down => "pagedown",
+        .left_bracket => "leftbracket",
+        .right_bracket => "rightbracket",
+        .apostrophe => "quote",
+        .grave => "backtick",
+        .kp_enter => "enter",
+        else => @tagName(key.code),
+    };
+    const key_value = std.meta.stringToEnum(bindings.Key, name) orelse return false;
+    var modifiers: std.EnumSet(bindings.Modifier) = .initEmpty();
+    if (key.mod.control()) modifiers.insert(.ctrl);
+    if (key.mod.alt()) modifiers.insert(.alt);
+    if (key.mod.shift()) modifiers.insert(.shift);
+    if (key.mod.command()) modifiers.insert(.cmd);
+    return Host.shortcut(.{ .key = key_value, .modifiers = modifiers });
+}
+
+fn actionFor(key: dvui.Event.Key) ?actions.Action {
+    const extend = key.mod.shift();
+    if (key.mod.command()) return switch (key.code) {
+        .a => .select_all,
+        .c => .copy,
+        .v => .paste,
+        .x => .cut,
+        .s => .save,
+        .z => if (extend) .redo else .undo,
+        .left => if (extend) .select_line_start else .line_start,
+        .right => if (extend) .select_line_end else .line_end,
+        .up => if (extend) .select_document_start else .document_start,
+        .down => if (extend) .select_document_end else .document_end,
+        else => null,
+    };
+    if (key.mod.control() or key.mod.alt()) return null;
+    return switch (key.code) {
+        .enter, .kp_enter => .newline,
+        .tab => if (extend) null else .tab,
+        .backspace => .backspace,
+        .delete => .delete,
+        .left => if (extend) .select_left else .left,
+        .right => if (extend) .select_right else .right,
+        .up => if (extend) .select_up else .up,
+        .down => if (extend) .select_down else .down,
+        .home => if (extend) .select_line_start else .line_start,
+        .end => if (extend) .select_line_end else .line_end,
+        else => null,
+    };
+}
+
+fn handlePointer(
+    comptime Host: type,
+    state: *State,
+    wd: *dvui.WidgetData,
+    clip: dvui.RectScale,
+    snapshot: ui.viewport.Snapshot,
+    rows: []const Text,
+    line_height: f32,
+    cursor: Cursor,
+) bool {
+    var took_focus = false;
+    for (dvui.events()) |*event| {
+        if (event.evt != .mouse or !dvui.eventMatch(event, .{ .id = wd.id, .r = clip.r })) continue;
+        const mouse = event.evt.mouse;
+        switch (mouse.action) {
+            .focus => {
+                dvui.focusWidget(wd.id, null, event.num);
+                took_focus = true;
+                event.handle(@src(), wd);
+            },
+            .press => if (mouse.button == .left) {
+                dvui.captureMouse(wd, event.num);
+                state.pointer = mouse.p;
+                const offset = hit(state, clip, snapshot, rows, line_height, mouse.p) orelse continue;
+                Host.select(cursor, if (mouse.mod.shift()) cursor.anchor else offset, offset);
+                event.handle(@src(), wd);
+            },
+            .motion => if (dvui.captured(wd.id)) {
+                state.pointer = mouse.p;
+                event.handle(@src(), wd);
+            },
+            .release => if (mouse.button == .left and dvui.captured(wd.id)) {
+                if (hit(state, clip, snapshot, rows, line_height, mouse.p)) |offset| {
+                    const updated = Host.cursor() orelse cursor;
+                    Host.select(updated, updated.anchor, offset);
+                }
+                state.pointer = null;
+                dvui.captureMouse(null, event.num);
+                event.handle(@src(), wd);
+            },
+            .position => dvui.cursorSet(.ibeam),
+            else => {},
+        }
+    }
+    if (state.pointer) |point| {
+        if (dvui.captured(wd.id)) {
+            if (hit(state, clip, snapshot, rows, line_height, point)) |offset| {
+                const updated = Host.cursor() orelse cursor;
+                if (updated.caret != offset) Host.select(updated, updated.anchor, offset);
+            }
+            const scroll_extent = state.scroll.virtual_size.h * clip.s;
+            dvui.scrollDrag(.{ .mouse_pt = point, .screen_rect = .{ .x = clip.r.x, .y = clip.r.y - state.scroll.viewport.y * clip.s, .w = clip.r.w, .h = scroll_extent } });
+        } else state.pointer = null;
+    }
+    return took_focus;
+}
+
+fn hit(state: *State, clip: dvui.RectScale, snapshot: ui.viewport.Snapshot, rows: []const Text, height: f32, point: dvui.Point.Physical) ?usize {
+    if (rows.len == 0) return null;
+    const local = clip.pointFromPhysical(point);
+    const y = std.math.clamp(local.y, 0, @max(0, state.scroll.viewport.h - 0.5));
+    const absolute: usize = @intFromFloat(@max(0, state.scroll.viewport.y + y) / height);
+    const index = @min(absolute -| snapshot.first, rows.len - 1);
+    const line = snapshot.lines[index];
+    const row = rows[index];
+    var offset: usize = 0;
+    _ = row.font.textSizeEx(row.bytes, .{ .max_width = @max(0, local.x + state.scroll.viewport.x), .end_idx = &offset, .end_metric = .nearest });
+    return line.start + row.original(@min(offset, row.bytes.len));
+}
+
+fn paint(
+    comptime Host: type,
+    state: *State,
+    wd: *dvui.WidgetData,
+    clip: dvui.RectScale,
+    snapshot: ui.viewport.Snapshot,
+    rows: []const Text,
+    font: dvui.Font,
+    height: f32,
+    current: Cursor,
+    focused: bool,
+    line_count: usize,
+) !void {
+    const win = dvui.currentWindow();
+    const ak = wd.accesskit_node();
+    const previous_parent = win.accesskit.text_run_parent;
+    if (ak != null) win.accesskit.text_run_parent = wd.id;
+    defer win.accesskit.text_run_parent = previous_parent;
+    const AX = dvui.AccessKit;
+    var value: std.ArrayList(u8) = .empty;
+    var ax_anchor: ?AX.TextPosition = null;
+    var ax_focus: ?AX.TextPosition = null;
+    var complete = snapshot.first == 0 and rows.len == line_count and state.column == 0;
+    const selection_start = @min(current.anchor, current.caret);
+    const selection_end = @max(current.anchor, current.caret);
+    const selection_color: dvui.Color = if (focused) .{ .r = 49, .g = 94, .b = 169, .a = 255 } else .{ .r = 67, .g = 78, .b = 96, .a = 255 };
+    state.accessibility.clearRetainingCapacity();
+    state.ax_cursor = null;
+    for (snapshot.lines, rows, snapshot.first..) |line, row, index| {
+        complete = complete and !line.clipped;
+        const rect: dvui.Rect = .{
+            .x = -state.scroll.viewport.x,
+            .y = @as(f32, @floatFromInt(index)) * height - state.scroll.viewport.y,
+            .w = @max(1, row.font.textSize(row.bytes).w + 12),
+            .h = height,
+        };
+        const scale: dvui.RectScale = .{ .r = clip.rectToPhysical(rect), .s = clip.s };
+        var run: ?*dvui.OverlayWidget = null;
+        if (ak != null) run = dvui.overlay(@src(), .{ .rect = rect, .id_extra = index, .role = .text_run });
+        defer if (run) |node| node.deinit();
+        const byte_offset = value.items.len;
+        const rendered = if (index + 1 != line_count) try std.mem.concat(win.arena(), u8, &.{ row.bytes, "\n" }) else row.bytes;
+        if (run) |node| {
+            if (rendered.len == 0) win.accesskit.textRunCreateEmpty(node.data().id, wd.id, index, scale.r);
+            if (current.anchor >= line.start and current.anchor <= line.end) {
+                const index_value = try std.unicode.utf8CountCodepoints(row.bytes[0..row.rendered(current.anchor - line.start)]);
+                ax_anchor = .{ .node = node.data().id.asU64(), .character_index = index_value };
+            }
+            if (current.caret >= line.start and current.caret <= line.end) {
+                const index_value = try std.unicode.utf8CountCodepoints(row.bytes[0..row.rendered(current.caret - line.start)]);
+                ax_focus = .{ .node = node.data().id.asU64(), .character_index = index_value };
+            }
+            try value.appendSlice(win.arena(), rendered);
+            try state.accessibility.ensureUnusedCapacity(win.gpa, rendered.len);
+            var tab_index: usize = 0;
+            var extra: usize = 0;
+            var origin: usize = 0;
+            for (rendered, 0..) |byte, offset| {
+                if (tab_index < row.tabs.len) {
+                    const tab = row.tabs[tab_index];
+                    if (offset == tab.rendered + tab.width) {
+                        extra += tab.width - 1;
+                        tab_index += 1;
+                    }
+                }
+                if (tab_index < row.tabs.len and offset >= row.tabs[tab_index].rendered) {
+                    const tab = row.tabs[tab_index];
+                    origin = tab.original + @intFromBool(offset - tab.rendered >= (tab.width + 1) / 2);
+                } else if (byte & 0xc0 != 0x80) {
+                    origin = offset - extra;
+                }
+                state.accessibility.appendAssumeCapacity(line.start + origin);
+            }
+        }
+        const from = row.rendered(std.math.clamp(selection_start, line.start, line.end) - line.start);
+        const to = row.rendered(std.math.clamp(selection_end, line.start, line.end) - line.start);
+        if (!line.clipped and index + 1 < line_count and selection_start <= line.end and selection_end > line.end) {
+            const newline: dvui.Rect = .{ .x = rect.x + row.font.textSize(row.bytes).w, .y = rect.y, .w = row.font.textSize(" ").w, .h = height };
+            clip.rectToPhysical(newline).fill(.square, .{ .color = .{ .color = selection_color } });
+        }
+        try dvui.renderText(.{
+            .font = row.font,
+            .text = rendered,
+            .rs = scale,
+            .color = .{ .r = 224, .g = 231, .b = 240, .a = 255 },
+            .sel_start = if (from < to) from else null,
+            .sel_end = if (from < to) to else null,
+            .sel_color = selection_color,
+            .ak_opts = if (run) |node| .{ .node_id = node.data().id, .node_parent_id = wd.id, .controlling_widget_id = wd.id, .line = index, .byte_offset = byte_offset } else null,
+        });
+        if (current.line == index and current.caret >= line.start and current.caret <= line.end) {
+            const offset = row.rendered(current.caret - line.start);
+            const x = rect.x + row.font.textSize(row.bytes[0..offset]).w;
+            const caret: dvui.Rect = .{ .x = x, .y = rect.y, .w = 1.5, .h = height };
+            const on_screen = clip.rectToPhysical(caret);
+            const caret_color: dvui.Color = if (focused) .{ .r = 135, .g = 191, .b = 255, .a = 255 } else .{ .r = 123, .g = 133, .b = 147, .a = 255 };
+            on_screen.fill(.square, .{ .color = .{ .color = caret_color } });
+            if (!focused) continue;
+            dvui.wantTextInput(on_screen.toNatural());
+            const mark = Host.markedText();
+            if (mark.len != 0) {
+                const marked_font = fontFor(font, mark);
+                var mark_rect = caret;
+                mark_rect.w = @max(2, marked_font.textSize(mark).w + 4);
+                const mark_screen = clip.rectToPhysical(mark_rect);
+                mark_screen.fill(.square, .{ .color = .{ .color = .{ .r = 38, .g = 62, .b = 95, .a = 255 } } });
+                try dvui.renderText(.{ .font = marked_font, .text = mark, .rs = .{ .r = mark_screen, .s = clip.s }, .color = .white });
+            }
+        }
+    }
+    if (ak) |node| {
+        AX.nodeAddAction(node, AX.Action.focus);
+        AX.nodeAddAction(node, AX.Action.set_text_selection);
+        if (complete) AX.nodeAddAction(node, AX.Action.set_value);
+        if (Host.markedText().len != 0) AX.nodeSetDescription(node, "Text composition in progress");
+        if (value.items.len == 0) AX.nodeSetValue(node, "") else AX.nodeSetValueWithLength(node, value.items.ptr, value.items.len);
+        if (ax_focus) |focus| AX.nodeSetTextSelection(node, .{ .anchor = ax_anchor orelse focus, .focus = focus });
+        if (snapshot.lines.len != 0) {
+            try state.accessibility.append(win.gpa, snapshot.lines[snapshot.lines.len - 1].end);
+            state.ax_cursor = current;
+        }
+    }
+    if (focused and win.textInputRequested() == null) {
+        dvui.wantTextInput(clip.r.toNatural());
+    }
+}

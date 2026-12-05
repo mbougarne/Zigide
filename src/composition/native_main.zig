@@ -11,6 +11,7 @@ pub const std_options: std.Options = .{ .logFn = shell.logFn };
 
 const Configuration = application.configuration;
 const Recovery = application.recovery;
+const Editor = application.editor;
 const Failure = enum {
     configuration,
     resources,
@@ -18,6 +19,7 @@ const Failure = enum {
     save,
     lifecycle,
     dialog,
+    edit,
     fn message(self: Failure) []const u8 {
         return switch (self) {
             .configuration => "Check the Zigide settings files in Application Support.",
@@ -26,6 +28,7 @@ const Failure = enum {
             .save => "The document could not be saved. Review file conflicts or permissions.",
             .lifecycle => "Zigide could not complete the shutdown.",
             .dialog => "The file picker could not open. Close it and try again.",
+            .edit => "The edit could not be applied. Check the document or clipboard size.",
         };
     }
 };
@@ -41,6 +44,7 @@ const State = struct {
     context: application.Context = undefined,
     workspace: application.Workspace = undefined,
     configuration: Configuration.Configuration = undefined,
+    editor: Editor.Editor = undefined,
     workspace_settings: ?[]const u8 = null,
     recovery_store: ?adapters.LocalRecovery = null,
     recovery: ?Recovery.Recovery = null,
@@ -82,6 +86,9 @@ const State = struct {
         }
         self.configuration = Configuration.Configuration.init(self.allocator, paths, self.config_files.port());
         errdefer self.configuration.deinit();
+        self.editor = .{ .allocator = self.allocator, .workspace = &self.workspace, .registry = &self.context.commands };
+        try self.editor.register();
+        errdefer self.editor.dispose();
         try self.context.start(&.{});
     }
 
@@ -109,6 +116,7 @@ const State = struct {
     }
 
     fn deinit(self: *State) void {
+        self.editor.dispose();
         // If the window adapter failed, keep published recovery files while
         // unwinding the process and releasing the in-memory workspace.
         self.workspace.recovery = null;
@@ -173,6 +181,7 @@ const State = struct {
         const cwd = try std.process.currentPathAlloc(self.clock.io, self.allocator);
         defer self.allocator.free(cwd);
         try self.workspace.open(cwd, path, null);
+        self.editor.cancel();
         self.queue.invalidate();
         self.clearWorkspaceSettings();
         const root = self.workspace.session.root.?.path;
@@ -238,6 +247,8 @@ const Host = struct {
         state.queue.drain();
         const now = state.clock.clock().monotonic();
         state.configuration.poll(now) catch state.setFailure(.configuration);
+        state.editor.tab_size = @intCast(state.configuration.settings.get(.tab_size).value.integer);
+        state.editor.insert_spaces = state.configuration.settings.get(.insert_spaces).value.boolean;
         for (std.enums.values(Configuration.Resource)) |resource| {
             const view = state.configuration.file(resource);
             if (view.read_error != null or view.diagnostics.len != 0) {
@@ -254,6 +265,7 @@ const Host = struct {
 
     pub fn request(intent: shell.Intent) void {
         if (state.pending != null) return;
+        state.editor.cancel();
         closeInspection();
         state.pending = intent;
         var index: usize = 0;
@@ -340,6 +352,7 @@ const Host = struct {
     }
 
     pub fn activate(id: u64) void {
+        state.editor.cancel();
         state.workspace.session.activate(@enumFromInt(id)) catch state.setFailure(.resources);
     }
 
@@ -349,6 +362,7 @@ const Host = struct {
             .workspace = if (session.root) |root| std.fs.path.basename(root.path) else null,
             .active = if (session.active) |id| @intFromEnum(id) else null,
             .font_size = @floatFromInt(state.configuration.settings.get(.font_size).value.integer),
+            .tab_size = state.editor.tab_size,
             .message = if (state.message) |status| status.message() else null,
             .prompt = state.pending != null,
             .recovery_prompt = if (state.inspection) |inspection| switch (inspection.status) {
@@ -376,17 +390,65 @@ const Host = struct {
             }
             result.recoveries = recovery_items[0..count];
         }
-        if (session.active) |id| {
-            const view = session.view(id) catch return result;
-            const max = @min(8192, view.model.len());
-            const bytes = arena.alloc(u8, max) catch return result;
-            for (0..@min(max + 1, 4)) |offset| {
-                const end = max - offset;
-                view.model.read(.{ .start = 0, .end = end }, bytes[0..end]) catch continue;
-                result.preview = bytes[0..end];
-                break;
-            }
-        }
+        if (session.active) |id| result.line_count = (session.view(id) catch return result).model.lineCount();
         return result;
+    }
+
+    pub fn viewportFrame(id: u64, visible: ui.VisibleLines, column: usize, arena: std.mem.Allocator) ?application.viewport.Snapshot {
+        const session = &state.workspace.session;
+        const active = session.active orelse return null;
+        if (@intFromEnum(active) != id) return null;
+        const view = session.view(active) catch return null;
+        return application.viewport.captureColumns(arena, view, visible.first, visible.count, column) catch null;
+    }
+
+    pub fn cursor() ?shell.Cursor {
+        const session = &state.workspace.session;
+        const view = session.view(session.active orelse return null) catch return null;
+        const position = view.model.position(view.selection.active) catch return null;
+        return .{ .id = @intFromEnum(view.id), .version = view.model.version, .anchor = view.selection.anchor, .caret = view.selection.active, .line = position.line, .column = position.column };
+    }
+
+    pub fn command(action: Editor.Action) void {
+        state.editor.dispatch(action, .none) catch state.setFailure(if (action == .save) .save else .edit);
+    }
+
+    pub fn shortcut(stroke: Configuration.keybindings.Stroke) bool {
+        var cancellation: foundation.cancellation.Source = .{};
+        const result = state.configuration.press(&state.context.commands, stroke, state.clock.clock().monotonic(), cancellation.token()) catch {
+            state.setFailure(.edit);
+            return true;
+        };
+        return result != .unmatched;
+    }
+
+    pub fn select(document: shell.Cursor, anchor: usize, caret_value: usize) void {
+        state.editor.select(@enumFromInt(document.id), document.version, anchor, caret_value) catch state.setFailure(.edit);
+    }
+
+    pub fn markedText() []const u8 {
+        const session = &state.workspace.session;
+        const view = session.view(session.active orelse return "") catch return "";
+        return if (state.editor.currentMark(view)) |mark| mark.text else "";
+    }
+
+    pub fn changeMark(value: []const u8) void {
+        state.editor.updateMark(value) catch state.setFailure(.edit);
+    }
+
+    pub fn cancelMark() void {
+        state.editor.cancel();
+    }
+
+    pub fn finishEditorEvents() void {
+        state.editor.finishEventBatch();
+    }
+
+    pub fn commitText(value: []const u8) void {
+        state.editor.dispatch(.insert, .{ .text = value }) catch state.setFailure(.edit);
+    }
+
+    pub fn clipboard(value: @FieldType(Editor.Editor, "clipboard")) void {
+        state.editor.clipboard = value;
     }
 };

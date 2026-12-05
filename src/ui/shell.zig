@@ -4,6 +4,22 @@ const ports = @import("ports");
 pub const Region = enum { explorer, editor, panel, status };
 pub const minimum_width = 640;
 pub const minimum_height = 400;
+const overscan = 3;
+
+pub const VisibleLines = struct {
+    first: usize,
+    count: usize,
+};
+
+pub fn visibleLines(total: usize, scroll_y: f32, height: f32, line_height: f32) VisibleLines {
+    if (total == 0 or height <= 0 or line_height <= 0) return .{ .first = 0, .count = 0 };
+    const extent = @as(f64, @floatFromInt(total)) * line_height;
+    const start = std.math.clamp(@as(f64, scroll_y), 0, @max(0, extent - height));
+    const first = @as(usize, @intFromFloat(@floor(start / line_height))) -| overscan;
+    const end_float = @ceil((start + height) / line_height);
+    const end = if (end_float >= @as(f64, @floatFromInt(total))) total else @as(usize, @intFromFloat(end_float));
+    return .{ .first = first, .count = @min(total, end +| overscan) - first };
+}
 
 pub const Rect = struct { x: f32 = 0, y: f32 = 0, w: f32, h: f32 };
 pub const Layout = struct {
@@ -136,6 +152,13 @@ test "focus cycles both ways and restores the editor when output is hidden" {
     try std.testing.expectEqual(.editor, focus.region);
     focus.advance(true);
     try std.testing.expectEqual(.explorer, focus.region);
+}
+
+test "viewport window is independent of document size and clamps to either edge" {
+    try std.testing.expectEqual(VisibleLines{ .first = 0, .count = 8 }, visibleLines(100_000, -12, 100, 20));
+    try std.testing.expectEqual(VisibleLines{ .first = 4997, .count = 12 }, visibleLines(100_000, 100_010, 100, 20));
+    try std.testing.expectEqual(VisibleLines{ .first = 99_992, .count = 8 }, visibleLines(100_000, 2_000_000, 100, 20));
+    try std.testing.expectEqual(VisibleLines{ .first = 0, .count = 1 }, visibleLines(1, 80, 100, 20));
 }
 
 test "workers post to the application thread and closed or invalidated work is skipped" {

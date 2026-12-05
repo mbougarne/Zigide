@@ -21,3 +21,14 @@ test {
 
 pub const WorkspacePrompt = @import("workspace").lifecycle.Prompt;
 pub const WorkspaceDecision = @import("workspace").lifecycle.Decision;
+
+pub const viewport = @import("viewport.zig");
+
+test {
+    _ = viewport;
+}
+
+pub const editor = @import("editor.zig");
+test {
+    _ = editor;
+}
