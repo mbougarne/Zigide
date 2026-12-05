@@ -75,6 +75,8 @@ const State = struct {
     pending_picker: ?shell.Pick = null,
     pending_workbench: ?shell.WorkAction = null,
     workbench: Workbench,
+    lsp: adapters.LspClient,
+    selected_zls: ?[]u8 = null,
     watch: adapters.macos_watch.Watch,
     rescan_at: ?i96 = null,
     observe_documents: ?usize = null,
@@ -89,9 +91,11 @@ const State = struct {
             .config_files = .{ .io = init_data.io, .max_bytes = Configuration.json.max_bytes },
             .smoke = test_mode,
             .workbench = Workbench.init(init_data.gpa, init_data.io, init_data.environ_map),
+            .lsp = adapters.LspClient.init(init_data.gpa, init_data.io),
             .watch = .{ .allocator = init_data.gpa },
         };
         errdefer self.workbench.deinit();
+        errdefer self.lsp.deinit();
         self.context = application.Context.init(self.allocator, .{ .clock = self.clock.clock(), .log_sink = self.logs.sink(), .ui = self.queue.port() });
         errdefer self.context.deinit();
         self.workspace = application.Workspace.init(self.allocator, self.resources.port());
@@ -159,6 +163,10 @@ const State = struct {
                 const self_ptr: *State = @ptrCast(@alignCast(raw));
                 self_ptr.pending_workbench = .build;
             }
+            fn language(raw: *anyopaque, _: application.CommandArguments, _: foundation.cancellation.Token) !void {
+                const self_ptr: *State = @ptrCast(@alignCast(raw));
+                self_ptr.pending_workbench = .language;
+            }
             fn hasWorkspace(raw: *anyopaque) bool {
                 const self_ptr: *State = @ptrCast(@alignCast(raw));
                 return self_ptr.workspace.session.root != null and self_ptr.pending == null and !self_ptr.workbench.approval;
@@ -170,6 +178,7 @@ const State = struct {
         _ = try self.context.commands.register("zigide.file.reload", .{ .context = self, .title = "Reload From Disk…", .call = Nav.reload, .enabled = Nav.canReload });
         _ = try self.context.commands.register("zigide.workspace.find", .{ .context = self, .title = "Find in Workspace", .call = Nav.find, .enabled = Nav.hasWorkspace });
         _ = try self.context.commands.register("zigide.workspace.build", .{ .context = self, .title = "Run Zig Build", .call = Nav.build, .enabled = Nav.hasWorkspace });
+        _ = try self.context.commands.register("zigide.language.show", .{ .context = self, .title = "Show Language Server", .call = Nav.language, .enabled = Nav.hasWorkspace });
     }
 
     fn openRecovery(self: *State, io: std.Io, arena: std.mem.Allocator, base: []const u8) !void {
@@ -198,6 +207,8 @@ const State = struct {
     fn deinit(self: *State) void {
         self.watch.stop();
         self.workbench.deinit();
+        self.lsp.deinit();
+        if (self.selected_zls) |path| self.allocator.free(path);
         self.editor.dispose();
         self.explorer.deinit();
         self.status.deinit();
@@ -271,6 +282,7 @@ const State = struct {
         self.rescan_at = null;
         self.observe_documents = null;
         self.workbench.reset(self.workspace.session.generation);
+        self.lsp.stop();
         self.explorer.reset(null) catch unreachable;
         self.clearWorkspaceSettings();
         switch (pending) {
@@ -285,7 +297,10 @@ const State = struct {
         const cwd = try std.process.currentPathAlloc(self.clock.io, self.allocator);
         defer self.allocator.free(cwd);
         try self.workspace.open(cwd, path, null);
-        if (self.workbench.generation != self.workspace.session.generation) self.workbench.reset(self.workspace.session.generation);
+        if (self.workbench.generation != self.workspace.session.generation) {
+            self.workbench.reset(self.workspace.session.generation);
+            self.lsp.stop();
+        }
         self.editor.cancel();
         self.queue.invalidate();
         self.clearWorkspaceSettings();
@@ -339,6 +354,37 @@ const State = struct {
         self.configuration.setWorkspacePath(null) catch return;
         if (self.workspace_settings) |path| self.allocator.free(path);
         self.workspace_settings = null;
+    }
+
+    fn syncLanguage(self: *State) !void {
+        if (self.lsp.phase != .ready) return;
+        const session = &self.workspace.session;
+        const root = session.root orelse return;
+        var present: [adapters.LspClient.max_documents]u64 = undefined;
+        var length: usize = 0;
+        var index: usize = 0;
+        while (length < present.len) : (index += 1) {
+            const id = session.documentIdAt(index) orelse break;
+            const view = session.view(id) catch continue;
+            if (application.work_loop.relativePath(root.path, view.resource) == null) continue;
+            if (!std.mem.endsWith(u8, view.resource, ".zig") and !std.mem.endsWith(u8, view.resource, ".zon")) continue;
+            if (view.model.len() > adapters.LspClient.max_document_bytes) continue;
+            self.lsp.observeDocument(@intFromEnum(id), view.resource, view.model.version);
+            present[length] = @intFromEnum(id);
+            length += 1;
+        }
+        try self.lsp.endSync(present[0..length]);
+        var synced: usize = 0;
+        for (present[0..length]) |id| {
+            const view = session.view(@enumFromInt(id)) catch continue;
+            if (!self.lsp.wantsDocument(id, view.resource, view.model.version, view.saved_version)) continue;
+            var snapshot = try view.model.snapshot(self.allocator);
+            defer snapshot.deinit();
+            const saved = if (self.lsp.wantsSavedText(id, view.saved_version)) try session.savedText(@enumFromInt(id)) else "";
+            try self.lsp.sync(.{ .id = id, .path = view.resource, .version = snapshot.version, .saved = view.saved_version, .bytes = snapshot.bytes, .saved_bytes = saved });
+            synced += 1;
+            if (synced == 2) break;
+        }
     }
 };
 
@@ -395,6 +441,8 @@ const Host = struct {
         state.workbench.tick(&state.tree_files, if (state.workspace.session.root) |root| root.path else null);
         const now = state.clock.clock().monotonic();
         state.reconcile(now.ns);
+        state.syncLanguage() catch |err| state.lsp.reportSyncFailure(err);
+        state.lsp.tick();
         state.configuration.poll(now) catch state.setFailure(.configuration);
         state.editor.tab_size = @intCast(state.configuration.settings.get(.tab_size).value.integer);
         state.editor.insert_spaces = state.configuration.settings.get(.insert_spaces).value.boolean;
@@ -438,7 +486,7 @@ const Host = struct {
     }
 
     pub fn stopped() bool {
-        return state.context.state == .stopped;
+        return state.context.state == .stopped and !state.lsp.busy();
     }
 
     pub fn hasPrompt() bool {
@@ -454,6 +502,12 @@ const Host = struct {
     pub fn open(kind: shell.Pick, path: []const u8) void {
         switch (kind) {
             .folder => state.openFolder(path) catch state.setFailure(.resources),
+            .zls => {
+                if (state.lsp.busy()) return;
+                const selected = state.allocator.dupe(u8, path) catch return state.setFailure(.resources);
+                if (state.selected_zls) |previous| state.allocator.free(previous);
+                state.selected_zls = selected;
+            },
             .file => {
                 var path_data: ?[]u8 = null;
                 defer if (path_data) |bytes| state.allocator.free(bytes);
@@ -550,6 +604,7 @@ const Host = struct {
         const id = switch (action) {
             .find => "zigide.workspace.find",
             .build => "zigide.workspace.build",
+            .language => "zigide.language.show",
         };
         state.context.commands.dispatch(id, .none, cancellation.token()) catch {};
     }
@@ -605,6 +660,43 @@ const Host = struct {
         state.workbench.build.cancel();
     }
 
+    pub fn startLanguage() void {
+        const root = state.workspace.session.root orelse return;
+        if (state.lsp.busy()) return;
+        const env = state.workbench.environment;
+        const path = std.fmt.allocPrint(state.allocator, "{s}:/opt/homebrew/bin:/usr/local/bin", .{env.get("PATH") orelse ""}) catch return state.setFailure(.resources);
+        defer state.allocator.free(path);
+        const found = adapters.LocalBuild.findZig(state.allocator, state.clock.io, env) catch null;
+        defer if (found) |zig| state.allocator.free(zig);
+        const zig = if (found) |executable| if (application.work_loop.relativePath(root.path, executable) == null) executable else null else null;
+        state.lsp.start(.{
+            .root = root.path,
+            .configured = state.selected_zls orelse env.get("ZIGIDE_ZLS"),
+            .path = path,
+            .zig = zig,
+            .home = env.get("HOME"),
+            .temporary = env.get("TMPDIR"),
+        }) catch |err| state.lsp.reportSyncFailure(err);
+    }
+
+    pub fn stopLanguage() void {
+        state.lsp.stop();
+    }
+
+    pub fn checkSymbols() void {
+        const id = state.workspace.session.active orelse return;
+        const view = state.workspace.session.view(id) catch return;
+        if (!state.lsp.hasCurrentDocument(@intFromEnum(id), view.resource, view.model.version)) return;
+        state.lsp.checkSymbols(@intFromEnum(id)) catch |err| switch (err) {
+            error.SymbolsUnavailable, error.ServerBackpressure => {},
+            else => state.lsp.reportSyncFailure(err),
+        };
+    }
+
+    pub fn cancelSymbols() void {
+        state.lsp.cancelProbe();
+    }
+
     pub fn goTo(location: application.work_loop.Location) bool {
         const root = state.workspace.session.root orelse return false;
         if (location.severity != null or location.stamp != null) {
@@ -651,6 +743,7 @@ const Host = struct {
             } else null,
             .build_lines = if (current_build) work.build.outputLines(arena) else &.{},
             .output_truncated = current_build and work.build.outputIncomplete(),
+            .language = languageModel(session.active, arena),
             .prompt = state.pending != null,
             .reload_prompt = if (state.pending) |intent| intent == .reload else false,
             .recovery_prompt = if (state.inspection) |inspection| switch (inspection.status) {
@@ -680,6 +773,35 @@ const Host = struct {
         }
         if (session.active) |id| result.line_count = (session.view(id) catch return result).model.lineCount();
         return result;
+    }
+
+    fn languageModel(active: ?application.DocumentId, arena: std.mem.Allocator) shell.LanguageModel {
+        const client = &state.lsp;
+        const counters = client.counters;
+        return .{
+            .status = client.status(),
+            .executable = if (client.executable) |path| path else state.selected_zls orelse state.workbench.environment.get("ZIGIDE_ZLS"),
+            .version = if (client.busy()) client.version else null,
+            .busy = client.busy(),
+            .can_stop = client.busy() and !client.stop_wanted,
+            .can_probe = if (active) |id| client.canProbe(@intFromEnum(id)) else false,
+            .probing = client.pending_probe != null,
+            .probe_status = switch (client.outcome) {
+                .idle => "",
+                .pending => "Waiting for document symbols…",
+                .symbols => |count| std.fmt.allocPrint(arena, "ZLS returned {d} document symbols", .{count}) catch "",
+                .cancelled => "Language request cancelled",
+                .timed_out => "Language request timed out",
+                .invalid_response => "Invalid document symbols from ZLS",
+                .server_error => "ZLS could not return document symbols",
+            },
+            .activity = if (counters.opened +| counters.changed +| counters.saved +| counters.closed +| counters.cancelled != 0)
+                std.fmt.allocPrint(arena, "Opened {d} · Changed {d} · Saved {d} · Closed {d} · Cancelled {d}", .{
+                    counters.opened, counters.changed, counters.saved, counters.closed, counters.cancelled,
+                }) catch ""
+            else
+                "",
+        };
     }
 
     pub fn viewportFrame(id: u64, visible: ui.VisibleLines, column: usize, arena: std.mem.Allocator) ?application.viewport.Snapshot {

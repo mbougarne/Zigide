@@ -101,8 +101,8 @@ pub const Build = struct {
             .stderr = .pipe,
         });
         errdefer self.deinit();
-        try nonblocking(self.child.?.stdout.?.handle);
-        try nonblocking(self.child.?.stderr.?.handle);
+        try setNonblocking(self.child.?.stdout.?.handle);
+        try setNonblocking(self.child.?.stderr.?.handle);
         self.stdout = .{};
         self.stderr = .{};
         self.line_count = 0;
@@ -113,14 +113,6 @@ pub const Build = struct {
         self.stopping = null;
         self.forced = false;
         self.deadline = if (timeout_ns) |duration| self.now() + duration else null;
-    }
-
-    fn nonblocking(fd: posix.fd_t) !void {
-        const flags = posix.system.fcntl(fd, posix.F.GETFL);
-        if (posix.errno(flags) != .SUCCESS) return error.BuildPipeSetupFailed;
-        const mask = @as(u32, @bitCast(posix.O{ .NONBLOCK = true }));
-        const result = posix.system.fcntl(fd, posix.F.SETFL, @as(c_int, @intCast(flags)) | @as(c_int, @intCast(mask)));
-        if (posix.errno(result) != .SUCCESS) return error.BuildPipeSetupFailed;
     }
 
     fn now(self: *const Build) i96 {
@@ -295,6 +287,14 @@ pub const Build = struct {
         }
     }
 };
+
+pub fn setNonblocking(fd: posix.fd_t) !void {
+    const flags = posix.system.fcntl(fd, posix.F.GETFL);
+    if (posix.errno(flags) != .SUCCESS) return error.PipeSetupFailed;
+    const mask = @as(u32, @bitCast(posix.O{ .NONBLOCK = true }));
+    const result = posix.system.fcntl(fd, posix.F.SETFL, @as(c_int, @intCast(flags)) | @as(c_int, @intCast(mask)));
+    if (posix.errno(result) != .SUCCESS) return error.PipeSetupFailed;
+}
 
 pub fn findZig(allocator: std.mem.Allocator, io: std.Io, parent: *const std.process.Environ.Map) ![]u8 {
     var paths = std.mem.tokenizeScalar(u8, parent.get("PATH") orelse "", ':');

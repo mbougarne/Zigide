@@ -48,5 +48,19 @@ For a formatting check, copy `format-input.txt` into a disposable
 indented line and preserves the value `42`. Creating, renaming, and deleting
 that disposable file also supplies file-watch events.
 
-The ZLS and file-watching portions of the journey have separate acceptance
-in ZIT-108 and its dependency tickets.
+## ZLS lifecycle on macOS
+
+In a disposable copy, open the **Language Server** panel. Choose ZLS 0.16.0
+or let Zigide discover it, then use **Start ZLS** and verify **ZLS ready**.
+Open the Arabic source and use **Check Document Symbols**. Append an unsaved
+declaration such as `pub const native_probe = "تزامن من Zig";` and check
+again. ZLS should report two symbols after seeing the edit. Save and close
+the file and check the activity counters. Select **Stop ZLS** and verify
+**ZLS stopped**.
+
+The headless real-ZLS check covers the same document flow, cancellation,
+deadline expiry, shutdown, and a single bounded restart.
+
+```sh
+zig build zls-spike -Dzls=/absolute/path/to/zls
+```

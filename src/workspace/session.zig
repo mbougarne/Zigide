@@ -261,6 +261,10 @@ pub const Session = struct {
     pub fn snapshot(self: *const Session, id: DocumentId, allocator: std.mem.Allocator) !text.Snapshot {
         return (self.find(id) orelse return error.DocumentClosed).model.snapshot(allocator);
     }
+    /// Valid until the next save, reload or close of this document.
+    pub fn savedText(self: *const Session, id: DocumentId) ![]const u8 {
+        return (self.find(id) orelse return error.DocumentClosed).saved.bytes;
+    }
     /// The acknowledgement must describe current bytes/version. A late save
     /// never clears later edits or an external-change notification.
     pub fn acknowledgeSave(self: *Session, work: Work, saved: *const text.Snapshot) !bool {

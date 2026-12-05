@@ -19,12 +19,23 @@ pub const logFn = dvui.App.logFn;
 pub const Intent = union(enum) { close, quit, document: u64, reload: u64 };
 pub const Choice = enum { cancel, save, discard };
 pub const BuildChoice = enum { cancel, saved, save };
-pub const Pick = enum { folder, file };
-pub const WorkAction = enum { find, build };
-const Panel = enum { search, problems, output };
+pub const Pick = enum { folder, file, zls };
+pub const WorkAction = enum { find, build, language };
+const Panel = enum { search, problems, output, language };
 pub const File = struct { id: u64, name: []const u8, dirty: bool, external: bool = false };
 pub const Cursor = editor_ui.Cursor;
 pub const RecoveryFile = struct { index: usize, name: []const u8 };
+pub const LanguageModel = struct {
+    status: []const u8 = "",
+    executable: ?[]const u8 = null,
+    version: ?[]const u8 = null,
+    activity: []const u8 = "",
+    probe_status: []const u8 = "",
+    busy: bool = false,
+    can_stop: bool = false,
+    can_probe: bool = false,
+    probing: bool = false,
+};
 const BuildApproval = struct {
     executable: []const u8,
     trust_required: bool,
@@ -56,6 +67,7 @@ pub const Model = struct {
     build_approval: ?BuildApproval = null,
     build_lines: []const ui_mod.TaskOutput.Line = &.{},
     output_truncated: bool = false,
+    language: LanguageModel = .{},
 };
 
 pub fn run(init: std.process.Init, smoke: bool) !u8 {
@@ -297,6 +309,7 @@ pub fn App(comptime Host: type) type {
                         showPanel(.output);
                         Host.beginBuild();
                     },
+                    .language => showPanel(.language),
                 }
             }
             if (Host.smoke()) {
@@ -405,7 +418,7 @@ pub fn App(comptime Host: type) type {
             if (pending) return;
             switch (kind) {
                 .folder => c.SDL_ShowOpenFolderDialog(selected, null, window, null, false),
-                .file => c.SDL_ShowOpenFileDialog(selected, null, window, null, 0, null, false),
+                .file, .zls => c.SDL_ShowOpenFileDialog(selected, null, window, null, 0, null, false),
             }
         }
 
@@ -440,7 +453,7 @@ pub fn App(comptime Host: type) type {
             anchors = .initFill(null);
             drawExplorer(model, window, layout.explorer);
             try drawEditor(model, window, layout.editor, !prompted and !palette_open);
-            if (layout.panel) |rect| drawPanel(model, rect);
+            if (layout.panel) |rect| drawPanel(model, window, rect);
             drawStatus(model, layout.status);
             if (model.reload_prompt) {
                 drawReloadPrompt();
@@ -556,13 +569,14 @@ pub fn App(comptime Host: type) type {
             } else label("Open a UTF-8 file to edit it.");
         }
 
-        fn drawPanel(model: Model, rect: ui.Rect) void {
+        fn drawPanel(model: Model, window: *c.SDL_Window, rect: ui.Rect) void {
             var box = regionBox(@src(), "Workspace Tools", rect, 0x202733);
             defer box.deinit();
             const captions: std.EnumArray(Panel, []const u8) = .init(.{
                 .search = "Search",
                 .problems = if (model.problems.len == 0) "Problems" else format("Problems ({d})", .{model.problems.len}),
                 .output = "Build Output",
+                .language = "Language Server",
             });
             var tabs = dvui.tabs(@src(), .{}, .{ .expand = .horizontal, .tab_index = 3, .label = .{ .text = "Workspace views" } });
             for (std.enums.values(Panel)) |target| {
@@ -579,7 +593,7 @@ pub fn App(comptime Host: type) type {
             tabs.deinit();
             var body = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .role = .tab_panel, .label = .{ .text = captions.get(panel) } });
             defer body.deinit();
-            if (panel != .search and model.workspace != null) {
+            if ((panel == .output or panel == .problems) and model.workspace != null) {
                 var build = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
                 var status_data: dvui.WidgetData = undefined;
                 dvui.labelNoFmt(@src(), model.build_status, .{}, .{ .color_text = color(0xe0e7f0), .data_out = &status_data, .role = .status });
@@ -599,7 +613,35 @@ pub fn App(comptime Host: type) type {
                 .search => drawSearch(model),
                 .problems => drawLocations(model.problems),
                 .output => drawOutput(model),
+                .language => drawLanguage(model, window),
             }
+        }
+
+        fn drawLanguage(model: Model, window: *c.SDL_Window) void {
+            if (model.workspace == null and !model.language.busy) {
+                label("Open a workspace to use ZLS.");
+                return;
+            }
+            const server = model.language;
+            var data: dvui.WidgetData = undefined;
+            dvui.labelNoFmt(@src(), server.status, .{}, .{ .color_text = color(0xe0e7f0), .role = .status, .data_out = &data });
+            if (data.accesskit_node()) |node| dvui.AccessKit.nodeSetLive(node, dvui.AccessKit.Live.polite);
+            if (server.executable) |path| {
+                const identity = if (server.version) |version| format("{s} · {s}", .{ version, path }) else path;
+                shapedLabel(@src(), short(identity, 100), .{ .color_text = color(0xe0e7f0), .label = .{ .text = identity } });
+            }
+            var controls = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
+            if (!server.busy) {
+                if (dvui.button(@src(), "Choose ZLS…", .{}, .{ .tab_index = 3 })) pick(.zls, window);
+                if (dvui.button(@src(), "Start ZLS", .{}, .{ .tab_index = 3 })) Host.startLanguage();
+            }
+            if (server.can_stop and dvui.button(@src(), "Stop ZLS", .{}, .{ .tab_index = 3 })) Host.stopLanguage();
+            if (server.can_probe and dvui.button(@src(), "Check Document Symbols", .{}, .{ .tab_index = 3 })) Host.checkSymbols();
+            if (server.probing and dvui.button(@src(), "Cancel Request", .{}, .{ .tab_index = 3 })) Host.cancelSymbols();
+            controls.deinit();
+            if (!server.busy and model.workspace != null) shapedLabel(@src(), "ZLS may run this workspace’s Zig build configuration.", .{ .color_text = color(0xe0e7f0) });
+            if (server.activity.len != 0) shapedLabel(@src(), server.activity, .{ .color_text = color(0xe0e7f0) });
+            if (server.probe_status.len != 0) shapedLabel(@src(), server.probe_status, .{ .color_text = color(0xe0e7f0) });
         }
 
         fn showPanel(target: Panel) void {

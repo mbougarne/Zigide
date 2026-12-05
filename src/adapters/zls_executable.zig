@@ -22,16 +22,20 @@ pub fn inspect(a: std.mem.Allocator, io: std.Io, configured: ?[]const u8, path: 
         probe.tick();
         if (probe.child != null) try std.Io.sleep(io, .fromMilliseconds(5), .awake);
     }
+    return .{ .executable = executable, .version = try verifiedVersion(&probe) };
+}
+
+pub fn verifiedVersion(probe: *const Build) ![]const u8 {
     switch (probe.completion.?) {
         .exited => |code| if (code != 0) return error.ZlsVersionProbeFailed,
         .timed_out => return error.ZlsVersionTimeout,
         else => return error.ZlsVersionProbeFailed,
     }
     if (probe.outputIncomplete()) return error.InvalidZlsVersion;
-    return .{ .executable = executable, .version = try identifyVersion(probe.stdout.slice()) };
+    return identifyVersion(probe.stdout.slice());
 }
 
-fn resolve(a: std.mem.Allocator, io: std.Io, configured: ?[]const u8, path: []const u8, workspace: ?[]const u8) ![:0]u8 {
+pub fn resolve(a: std.mem.Allocator, io: std.Io, configured: ?[]const u8, path: []const u8, workspace: ?[]const u8) ![:0]u8 {
     if (configured) |executable| {
         if (!std.fs.path.isAbsolute(executable)) return error.ExpectedAbsoluteZlsPath;
         return check(a, io, executable, workspace);
