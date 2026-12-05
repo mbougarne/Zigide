@@ -7,7 +7,7 @@
 
 ## ZIT-109: Implement Bounded Workspace Traversal
 
-- **Status:** Planned
+- **Status:** In Progress
 - **Priority:** P1
 - **Estimate:** 2-4 days
 - **Dependencies:** ZIT-052, ZIT-100, ZIT-101
@@ -16,9 +16,13 @@
   - [ ] Traversal avoids loops, paths outside policy, and unbounded directory accumulation.
   - [ ] Default exclusions and user exclusions are deterministic and tested.
 
+The work-loop traversal uses no-follow workspace handles, skips hidden
+entries and `zig-out`, and limits depth, entries and content reads.
+Configurable project exclusions remain open.
+
 ## ZIT-110: Implement Filename Search
 
-- **Status:** Planned
+- **Status:** In Progress
 - **Priority:** P1
 - **Estimate:** 2-3 days
 - **Dependencies:** ZIT-109
@@ -26,6 +30,14 @@
 - **Acceptance criteria:**
   - [ ] Results are stable, ranked by documented simple rules, and open the correct resource.
   - [ ] Empty, cancelled, inaccessible, and result-limit states are distinguishable.
+
+The **Names** search mode matches filenames and relative paths using the
+existing bounded background traversal. Exact basename matches rank first,
+followed by basename prefixes, basename substrings and relative path
+matches. Within each group results sort by path. ASCII case is ignored and
+non-ASCII characters such as Arabic match by their UTF-8 bytes. Unit tests
+cover Arabic names and paths, cancellation, blocked links, and ranking at
+the result limit. Native keyboard and accessibility checks remain open.
 
 ## ZIT-111: Implement Literal Workspace Text Search
 

@@ -485,10 +485,10 @@ const Host = struct {
         return result;
     }
 
-    pub fn find(query: []const u8) void {
+    pub fn find(query: []const u8, mode: application.work_loop.SearchMode) void {
         const root = state.workspace.session.root orelse return;
         state.message = null;
-        state.workbench.search(root.path, query);
+        state.workbench.search(root.path, query, mode);
     }
 
     pub fn cancelSearch() void {
@@ -517,7 +517,7 @@ const Host = struct {
             if (!stamp.eql(location.stamp orelse return navigationFailed())) return navigationFailed();
         }
         const id = state.workspace.openTreeFile(state.tree_files.port(), location.path) catch return navigationFailed();
-        application.work_loop.navigate(&state.workspace.session, id, location) catch return navigationFailed();
+        if (!location.filename) application.work_loop.navigate(&state.workspace.session, id, location) catch return navigationFailed();
         state.editor.cancel();
         state.message = null;
         return true;
@@ -542,6 +542,7 @@ const Host = struct {
             .status = state.status.document,
             .tree = state.explorer.rows(arena) catch &.{},
             .matches = work.searchResults(),
+            .search_result_mode = work.last_search_mode,
             .search_status = work.searchStatus(),
             .search_running = work.query_job != null,
             .problems = if (current_build and work.build.state == .finished) work.problems else &.{},

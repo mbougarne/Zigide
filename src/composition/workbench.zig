@@ -14,6 +14,7 @@ pub const Workbench = struct {
     generation: u64 = 0,
     query_job: ?*SearchJob = null,
     shown_search: ?*SearchJob = null,
+    last_search_mode: ?loop.SearchMode = null,
     search_failure: ?anyerror = null,
     build: adapters.LocalBuild.Build,
     build_generation: ?u64 = null,
@@ -48,6 +49,7 @@ pub const Workbench = struct {
         self.cancelSearch();
         if (self.shown_search) |result| result.destroy();
         self.shown_search = null;
+        self.last_search_mode = null;
         self.search_failure = null;
         self.build.cancel();
         self.build_generation = null;
@@ -58,10 +60,11 @@ pub const Workbench = struct {
         _ = self.diagnostics.reset(.free_all);
     }
 
-    pub fn search(self: *Workbench, root: []const u8, query: []const u8) void {
+    pub fn search(self: *Workbench, root: []const u8, query: []const u8, mode: loop.SearchMode) void {
         self.search_failure = null;
         if (self.query_job != null) return;
-        self.query_job = SearchJob.spawn(self.io, self.generation, root, query) catch |err| {
+        self.last_search_mode = mode;
+        self.query_job = SearchJob.spawn(self.io, self.generation, root, query, mode) catch |err| {
             self.search_failure = err;
             return;
         };
@@ -161,7 +164,7 @@ pub const Workbench = struct {
     }
 
     pub fn searchStatus(self: *const Workbench) []const u8 {
-        if (self.query_job != null) return "Searching saved files…";
+        if (self.query_job) |job| return if (job.mode == .filenames) "Searching filenames…" else "Searching saved files…";
         if (self.search_failure) |err| return switch (err) {
             error.Cancelled => "Search cancelled",
             error.InvalidQuery => "Enter a nonempty UTF-8 search on one line.",
@@ -202,18 +205,19 @@ const SearchJob = struct {
     io: std.Io,
     root: []const u8,
     query: []const u8,
+    mode: loop.SearchMode,
     generation: u64,
     cancel: foundation.cancellation.Source = .{},
     done: std.atomic.Value(bool) = .init(false),
     result: anyerror!loop.SearchResult = error.SearchNotStarted,
     thread: std.Thread,
 
-    fn spawn(io: std.Io, generation: u64, root: []const u8, query: []const u8) !*SearchJob {
+    fn spawn(io: std.Io, generation: u64, root: []const u8, query: []const u8, mode: loop.SearchMode) !*SearchJob {
         if (!loop.validQuery(query)) return error.InvalidQuery;
         const allocator = std.heap.page_allocator;
         const self = try allocator.create(SearchJob);
         errdefer allocator.destroy(self);
-        self.* = .{ .arena = .init(allocator), .io = io, .generation = generation, .root = undefined, .query = undefined, .thread = undefined };
+        self.* = .{ .arena = .init(allocator), .io = io, .generation = generation, .root = undefined, .query = undefined, .mode = mode, .thread = undefined };
         errdefer self.arena.deinit();
         self.root = try self.arena.allocator().dupe(u8, root);
         self.query = try self.arena.allocator().dupe(u8, query);
@@ -224,7 +228,7 @@ const SearchJob = struct {
     fn run(self: *SearchJob) void {
         var files: adapters.LocalFiles = .{ .io = self.io, .max_bytes = 256 * 1024 };
         var tree: adapters.LocalTree = .{ .io = self.io, .files = &files };
-        self.result = loop.search(self.arena.allocator(), tree.port(), self.root, self.query, self.cancel.token());
+        self.result = loop.search(self.arena.allocator(), tree.port(), self.root, self.query, self.mode, self.cancel.token());
         self.done.store(true, .release);
     }
 

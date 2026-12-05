@@ -7,6 +7,7 @@ const workspace = @import("workspace");
 
 pub const max_query = 256;
 pub const max_results = 100;
+pub const SearchMode = enum { text, filenames };
 
 pub const Location = struct {
     path: []const u8,
@@ -16,6 +17,8 @@ pub const Location = struct {
     match: []const u8 = "",
     stamp: ?ports.FileStamp = null,
     severity: ?Severity = null,
+    filename: bool = false,
+    rank: u2 = 0,
 
     pub const Severity = enum { error_level, warning, note };
 };
@@ -58,6 +61,7 @@ const Walker = struct {
     tree: ports.WorkspaceTree,
     root: []const u8,
     query: []const u8,
+    mode: SearchMode,
     cancel: foundation.cancellation.Token,
     results: std.ArrayList(Location) = .empty,
     entries_left: usize = 4096,
@@ -76,7 +80,7 @@ const Walker = struct {
             return;
         };
         defer dir.close(dir.context);
-        while (self.entries_left != 0 and self.bytes_left != 0 and self.results.items.len < max_results) {
+        while (self.entries_left != 0 and self.bytes_left != 0 and (self.mode == .filenames or self.results.items.len < max_results)) {
             try self.cancel.check();
             const entry = (dir.next(dir.context) catch {
                 self.incomplete = true;
@@ -88,6 +92,8 @@ const Walker = struct {
             defer scratch.free(path);
             if (entry.kind == .folder) {
                 try self.visit(path, depth + 1);
+            } else if (self.mode == .filenames) {
+                try self.matchName(path, entry.name);
             } else {
                 var file = self.tree.read(self.tree.context, scratch, self.root, path) catch |err| switch (err) {
                     error.InvalidUtf8 => continue,
@@ -107,6 +113,35 @@ const Walker = struct {
             }
         }
         self.incomplete = true;
+    }
+
+    fn matchName(self: *Walker, path: []const u8, basename: []const u8) !void {
+        const rank: u2 = if (std.ascii.eqlIgnoreCase(basename, self.query))
+            0
+        else if (std.ascii.startsWithIgnoreCase(basename, self.query))
+            1
+        else if (std.ascii.indexOfIgnoreCase(basename, self.query) != null)
+            2
+        else if (std.ascii.indexOfIgnoreCase(path, self.query) != null)
+            3
+        else
+            return;
+        var entry: Location = .{ .path = path, .line = 1, .column = 1, .preview = "", .filename = true, .rank = rank };
+        if (self.results.items.len < max_results) {
+            entry.path = try self.frame.dupe(u8, path);
+            try self.results.append(self.frame, entry);
+            return;
+        }
+        self.incomplete = true;
+        var weakest: usize = 0;
+        for (self.results.items[1..], 1..) |candidate, index| {
+            if (order({}, self.results.items[weakest], candidate)) weakest = index;
+        }
+        if (order({}, entry, self.results.items[weakest])) {
+            entry.path = try self.frame.dupe(u8, path);
+            self.frame.free(self.results.items[weakest].path);
+            self.results.items[weakest] = entry;
+        }
     }
 
     fn matchFile(self: *Walker, path: []const u8, bytes: []const u8) !void {
@@ -136,15 +171,16 @@ const Walker = struct {
 };
 
 /// The result lends the query and owns copies of its paths and previews in a.
-pub fn search(a: std.mem.Allocator, tree: ports.WorkspaceTree, root: []const u8, query: []const u8, cancel: foundation.cancellation.Token) !SearchResult {
+pub fn search(a: std.mem.Allocator, tree: ports.WorkspaceTree, root: []const u8, query: []const u8, mode: SearchMode, cancel: foundation.cancellation.Token) !SearchResult {
     if (!validQuery(query)) return error.InvalidQuery;
-    var walker: Walker = .{ .frame = a, .tree = tree, .root = root, .query = query, .cancel = cancel };
+    var walker: Walker = .{ .frame = a, .tree = tree, .root = root, .query = query, .mode = mode, .cancel = cancel };
     try walker.visit("", 0);
     std.mem.sort(Location, walker.results.items, {}, order);
     return .{ .locations = walker.results.items, .incomplete = walker.incomplete };
 }
 
 fn order(_: void, lhs: Location, rhs: Location) bool {
+    if (lhs.rank != rhs.rank) return lhs.rank < rhs.rank;
     const path = std.mem.order(u8, lhs.path, rhs.path);
     if (path != .eq) return path == .lt;
     if (lhs.line != rhs.line) return lhs.line < rhs.line;
@@ -256,7 +292,7 @@ test "literal Arabic matches preserve byte columns across mixed line endings" {
     var fixture: Fixture = .{};
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const result = try search(arena.allocator(), .{ .context = &fixture, .open = Fixture.open, .read = Fixture.read }, "/work", "أهلًا", scope.token());
+    const result = try search(arena.allocator(), .{ .context = &fixture, .open = Fixture.open, .read = Fixture.read }, "/work", "أهلًا", .text, scope.token());
     try std.testing.expectEqual(@as(usize, 2), result.locations.len);
     try std.testing.expectEqual(@as(usize, 2), result.locations[0].line);
     try std.testing.expectEqual(@as(usize, 4), result.locations[0].column);
@@ -287,4 +323,86 @@ test "Arabic navigation selects the exact UTF-8 range and refuses stale matches"
     try std.testing.expectError(error.StaleLocation, navigate(&session, id, middle));
     _ = try session.undo(id);
     try session.closeWorkspace(.workspace_close, null);
+}
+
+test "filename search ranks Arabic names and relative paths without reading content" {
+    const Fixture = struct {
+        root_reads: usize = 0,
+        child_reads: usize = 0,
+        content_reads: usize = 0,
+
+        fn open(raw: *anyopaque, _: std.mem.Allocator, _: []const u8, path: []const u8) !ports.Directory {
+            return .{ .context = raw, .next = if (path.len == 0) nextRoot else nextChild, .close = close };
+        }
+        fn nextRoot(raw: *anyopaque) !?ports.DirectoryEntry {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            defer self.root_reads += 1;
+            return switch (self.root_reads) {
+                0 => .{ .name = "عينة-نص.zig", .kind = .file },
+                1 => .{ .name = "نص-zig", .kind = .file },
+                2 => .{ .name = "نص", .kind = .file },
+                3 => .{ .name = "src", .kind = .folder },
+                4 => .{ .name = "نص-link", .kind = .blocked },
+                else => null,
+            };
+        }
+        fn nextChild(raw: *anyopaque) !?ports.DirectoryEntry {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            defer self.child_reads += 1;
+            return if (self.child_reads == 0) .{ .name = "نص.zig", .kind = .file } else null;
+        }
+        fn close(_: *anyopaque) void {}
+        fn read(raw: *anyopaque, _: std.mem.Allocator, _: []const u8, _: []const u8) !ports.FileData {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            self.content_reads += 1;
+            return error.UnexpectedRead;
+        }
+    };
+    var fake: Fixture = .{};
+    const tree: ports.WorkspaceTree = .{ .context = &fake, .open = Fixture.open, .read = Fixture.read };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var cancellation: foundation.cancellation.Source = .{};
+    const names = try search(arena.allocator(), tree, "/work", "نص", .filenames, cancellation.token());
+    try std.testing.expectEqual(@as(usize, 4), names.locations.len);
+    try std.testing.expectEqualStrings("نص", names.locations[0].path);
+    try std.testing.expectEqualStrings("src/نص.zig", names.locations[1].path);
+    try std.testing.expectEqualStrings("عينة-نص.zig", names.locations[3].path);
+    fake = .{};
+    const path = try search(arena.allocator(), tree, "/work", "SRC/نص.ZIG", .filenames, cancellation.token());
+    try std.testing.expectEqual(@as(usize, 1), path.locations.len);
+    try std.testing.expectEqualStrings("src/نص.zig", path.locations[0].path);
+    try std.testing.expectEqual(@as(usize, 0), fake.content_reads);
+    _ = cancellation.cancel();
+    try std.testing.expectError(error.Cancelled, search(arena.allocator(), tree, "/work", "نص", .filenames, cancellation.token()));
+}
+
+test "a late exact filename wins over weaker matches at the result limit" {
+    const Fixture = struct {
+        index: usize = 0,
+        buffer: [24]u8 = undefined,
+
+        fn open(raw: *anyopaque, _: std.mem.Allocator, _: []const u8, _: []const u8) !ports.Directory {
+            return .{ .context = raw, .next = next, .close = close };
+        }
+        fn next(raw: *anyopaque) !?ports.DirectoryEntry {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            defer self.index += 1;
+            if (self.index == max_results) return .{ .name = "نص", .kind = .file };
+            if (self.index > max_results) return null;
+            return .{ .name = try std.fmt.bufPrint(&self.buffer, "نص-{d}.zig", .{self.index}), .kind = .file };
+        }
+        fn close(_: *anyopaque) void {}
+        fn read(_: *anyopaque, _: std.mem.Allocator, _: []const u8, _: []const u8) !ports.FileData {
+            return error.UnexpectedRead;
+        }
+    };
+    var fixture: Fixture = .{};
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var scope: foundation.cancellation.Source = .{};
+    const result = try search(arena.allocator(), .{ .context = &fixture, .open = Fixture.open, .read = Fixture.read }, "/work", "نص", .filenames, scope.token());
+    try std.testing.expectEqual(@as(usize, max_results), result.locations.len);
+    try std.testing.expect(result.incomplete);
+    try std.testing.expectEqualStrings("نص", result.locations[0].path);
 }

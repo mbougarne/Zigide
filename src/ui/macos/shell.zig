@@ -39,6 +39,7 @@ pub const Model = struct {
     recoveries: []const RecoveryFile = &.{},
     recovery_prompt: ?[]const u8 = null,
     matches: []const ui_mod.work_loop.Location = &.{},
+    search_result_mode: ?ui_mod.work_loop.SearchMode = null,
     search_status: []const u8 = "",
     search_running: bool = false,
     problems: []const ui_mod.work_loop.Location = &.{},
@@ -111,6 +112,7 @@ pub fn App(comptime Host: type) type {
         var palette_message: ?[]const u8 = null;
         var panel: Panel = .output;
         var search_query: [ui_mod.work_loop.max_query]u8 = @splat(0);
+        var search_mode: ui_mod.work_loop.SearchMode = .text;
         var focus_search = false;
 
         pub const definition: dvui.App = .{
@@ -553,7 +555,10 @@ pub fn App(comptime Host: type) type {
 
         fn drawSearch(model: Model) void {
             var controls = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
-            var query = dvui.textEntry(@src(), .{ .text = .{ .buffer = &search_query }, .placeholder = "Search saved workspace files" }, .{
+            if (dvui.button(@src(), "Text", .{}, .{ .tab_index = 3, .color_fill = if (search_mode == .text) color(0xaed2ff) else null })) switchSearchMode(.text);
+            if (dvui.button(@src(), "Names", .{}, .{ .tab_index = 3, .color_fill = if (search_mode == .filenames) color(0xaed2ff) else null, .label = .{ .text = "Search filenames and paths" } })) switchSearchMode(.filenames);
+            const placeholder = if (search_mode == .filenames) "Search workspace filenames" else "Search saved workspace files";
+            var query = dvui.textEntry(@src(), .{ .text = .{ .buffer = &search_query }, .placeholder = placeholder }, .{
                 .label = .{ .text = "Find in workspace" },
                 .expand = .horizontal,
                 .tab_index = 3,
@@ -569,11 +574,20 @@ pub fn App(comptime Host: type) type {
             if (model.search_running) {
                 if (dvui.button(@src(), "Cancel Search", .{}, .{ .tab_index = 3 })) Host.cancelSearch();
             } else if (model.workspace != null) {
-                if (dvui.button(@src(), "Find", .{}, .{ .tab_index = 3 }) or submit) Host.find(text);
+                if (dvui.button(@src(), "Find", .{}, .{ .tab_index = 3 }) or submit) Host.find(text, search_mode);
             }
             controls.deinit();
-            label(model.search_status);
-            drawLocations(model.matches);
+            const another_mode = model.search_result_mode != null and model.search_result_mode != search_mode;
+            label(if (another_mode and !model.search_running) placeholder else model.search_status);
+            if (!another_mode) drawLocations(model.matches);
+        }
+
+        fn switchSearchMode(mode: ui_mod.work_loop.SearchMode) void {
+            if (search_mode == mode) return;
+            Host.cancelSearch();
+            search_mode = mode;
+            focus_search = true;
+            dvui.refresh(null, @src(), null);
         }
 
         fn drawProblems(model: Model) void {
@@ -594,8 +608,8 @@ pub fn App(comptime Host: type) type {
                     .warning => "Warning: ",
                     .note => "Note: ",
                 } else "";
-                const caption = format("{s}{s}:{d}:{d}  {s}", .{ prefix, short(location.path, 42), location.line, location.column, short(location.preview, 95) });
-                const name = format("Open {s}, line {d}, byte {d}, {s}{s}", .{ location.path, location.line, location.column, prefix, location.preview });
+                const caption = if (location.filename) short(location.path, 120) else format("{s}{s}:{d}:{d}  {s}", .{ prefix, short(location.path, 42), location.line, location.column, short(location.preview, 95) });
+                const name = if (location.filename) format("Open {s}", .{location.path}) else format("Open {s}, line {d}, byte {d}, {s}{s}", .{ location.path, location.line, location.column, prefix, location.preview });
                 if (location.severity != null and location.stamp == null) {
                     shapedLabel(@src(), caption, .{ .id_extra = i, .color_text = color(0x28374c) });
                     continue;
