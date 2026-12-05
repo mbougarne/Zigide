@@ -2621,6 +2621,31 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "240fd535-9c87-4f0d-bdae-1823652dc0aa",
+      "timestamp": "2026-12-05T17:28:35Z",
+      "kind": "explorer-command-palette-status",
+      "summary": "Implement the native workbench navigation phase and first Arabic editor support",
+      "intentTags": ["Zig", "Explorer", "command-palette", "event-driven-status", "Arabic", "RTL"],
+      "conversation": "conversations/2026-12-05-17-28-35-240fd535-9c87-4f0d-bdae-1823652dc0aa.md",
+      "research": "researches/2026-12-05-17-28-35-240fd535-9c87-4f0d-bdae-1823652dc0aa.md",
+      "commands": "commands/2026-12-05-17-28-35-240fd535-9c87-4f0d-bdae-1823652dc0aa.md",
+      "artifacts": ["src/application/explorer.zig", "src/application/palette.zig", "src/application/status.zig", "src/ui/macos/shaping.zig", "tickets/explorer-command-palette-and-status.md"],
+      "decisions": [
+        "Use bounded directory reads under a no-follow workspace boundary",
+        "Dispatch palette entries through current registration identities",
+        "Shape Arabic in Core Text while preserving logical UTF-8 edit offsets"
+      ],
+      "verification": [
+        "Signed device app exercised Explorer, palette, dirty close and Arabic input and save",
+        "Arabic file bytes and restored ABC keyboard layout were verified",
+        "Spoken VoiceOver and full mixed-direction keyboard qualification remain open"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }

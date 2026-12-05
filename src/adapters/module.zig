@@ -21,8 +21,10 @@ test {
 }
 
 pub const LocalResources = @import("local_resources.zig").LocalResources;
+pub const LocalTree = @import("local_tree.zig").LocalTree;
 test {
     _ = @import("local_resources.zig");
+    _ = @import("local_tree.zig");
 }
 
 pub const LocalFiles = @import("safe_files.zig").LocalFiles;

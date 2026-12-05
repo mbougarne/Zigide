@@ -1,0 +1,248 @@
+//! Core Text supplies visual layout for Arabic and mixed-direction editor rows.
+//! Positions returned to the editor remain offsets in the original UTF-8.
+const std = @import("std");
+const dvui = @import("dvui");
+
+const Ref = *const anyopaque;
+const Point = extern struct { x: f64, y: f64 };
+const Range = extern struct { location: c_long, length: c_long };
+const ParagraphSetting = extern struct { specifier: u32, size: usize, value: *const anyopaque };
+const BaseDirection = enum(i8) { natural = -1, left_to_right = 0 };
+const base_direction_specifier: u32 = 13;
+const utf8: u32 = 0x08000100;
+const rgba_premultiplied: u32 = (4 << 12) | 1;
+
+extern var kCTFontAttributeName: Ref;
+extern var kCTForegroundColorFromContextAttributeName: Ref;
+extern var kCTParagraphStyleAttributeName: Ref;
+extern var kCFBooleanTrue: Ref;
+// These Core Foundation callback tables are borrowed only by address.
+extern var kCFTypeDictionaryKeyCallBacks: u8;
+extern var kCFTypeDictionaryValueCallBacks: u8;
+extern fn CFStringCreateWithBytes(?Ref, [*]const u8, c_long, u32, u8) ?Ref;
+extern fn CFDictionaryCreate(?Ref, [*]const Ref, [*]const Ref, c_long, ?Ref, ?Ref) ?Ref;
+extern fn CFAttributedStringCreate(?Ref, Ref, Ref) ?Ref;
+extern fn CFArrayGetCount(Ref) c_long;
+extern fn CFArrayGetValueAtIndex(Ref, c_long) Ref;
+extern fn CFRelease(Ref) void;
+extern fn CTFontCreateWithName(Ref, f64, ?Ref) ?Ref;
+extern fn CTParagraphStyleCreate(*const ParagraphSetting, usize) ?Ref;
+extern fn CTLineCreateWithAttributedString(Ref) ?Ref;
+extern fn CTLineGetTypographicBounds(Ref, ?*f64, ?*f64, ?*f64) f64;
+extern fn CTLineGetGlyphRuns(Ref) Ref;
+extern fn CTLineGetOffsetForStringIndex(Ref, c_long, ?*f64) f64;
+extern fn CTLineGetStringIndexForPosition(Ref, Point) c_long;
+extern fn CTRunGetStringRange(Ref) Range;
+extern fn CTRunGetGlyphCount(Ref) c_long;
+extern fn CTRunGetPositions(Ref, Range, *Point) void;
+extern fn CTRunGetTypographicBounds(Ref, Range, ?*f64, ?*f64, ?*f64) f64;
+extern fn CTLineDraw(Ref, Ref) void;
+extern fn CGColorSpaceCreateDeviceRGB() ?Ref;
+extern fn CGColorSpaceRelease(Ref) void;
+extern fn CGBitmapContextCreate([*]u8, usize, usize, usize, usize, Ref, u32) ?Ref;
+extern fn CGContextRelease(Ref) void;
+extern fn CGContextSetRGBFillColor(Ref, f64, f64, f64, f64) void;
+extern fn CGContextSetTextPosition(Ref, f64, f64) void;
+
+pub fn needsShaping(text: []const u8) bool {
+    const utf = std.unicode.Utf8View.init(text) catch return false;
+    var it = utf.iterator();
+    while (it.nextCodepoint()) |point| switch (point) {
+        0x0590...0x08ff, 0xfb1d...0xfdff, 0xfe70...0xfefc, 0x1ee00...0x1eeff => return true,
+        else => {},
+    };
+    return false;
+}
+
+fn string(bytes: []const u8) !Ref {
+    return CFStringCreateWithBytes(null, bytes.ptr, @intCast(bytes.len), utf8, 0) orelse error.InvalidText;
+}
+
+pub const Line = struct {
+    ref: Ref,
+    text: []const u8,
+    size: f32,
+    width: f32,
+    ascent: f32,
+    descent: f32,
+    direction: BaseDirection,
+
+    pub fn init(text: []const u8, size: f32) !Line {
+        return create(text, size, .natural);
+    }
+
+    pub fn source(text: []const u8, size: f32) !Line {
+        // Zig's comment marker belongs before its body at the source margin.
+        const trimmed = std.mem.trimStart(u8, text, " \t");
+        return create(text, size, if (std.mem.startsWith(u8, trimmed, "//")) .left_to_right else .natural);
+    }
+
+    fn create(text: []const u8, size: f32, direction: BaseDirection) !Line {
+        const content = try string(text);
+        defer CFRelease(content);
+        const font_name = try string("Menlo");
+        defer CFRelease(font_name);
+        const font = CTFontCreateWithName(font_name, size, null) orelse return error.TextLayoutUnavailable;
+        defer CFRelease(font);
+        const paragraph = CTParagraphStyleCreate(&.{ .specifier = base_direction_specifier, .size = @sizeOf(BaseDirection), .value = &direction }, 1) orelse return error.TextLayoutUnavailable;
+        defer CFRelease(paragraph);
+        const keys = [_]Ref{ kCTFontAttributeName, kCTForegroundColorFromContextAttributeName, kCTParagraphStyleAttributeName };
+        const values = [_]Ref{ font, kCFBooleanTrue, paragraph };
+        const traits = CFDictionaryCreate(null, &keys, &values, keys.len, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks) orelse return error.TextLayoutUnavailable;
+        defer CFRelease(traits);
+        const attributed = CFAttributedStringCreate(null, content, traits) orelse return error.TextLayoutUnavailable;
+        defer CFRelease(attributed);
+        const line = CTLineCreateWithAttributedString(attributed) orelse return error.TextLayoutUnavailable;
+        var ascent: f64 = 0;
+        var descent: f64 = 0;
+        const width = CTLineGetTypographicBounds(line, &ascent, &descent, null);
+        return .{ .ref = line, .text = text, .size = size, .width = @floatCast(width), .ascent = @floatCast(ascent), .descent = @floatCast(descent), .direction = direction };
+    }
+
+    pub fn deinit(self: Line) void {
+        CFRelease(self.ref);
+    }
+
+    pub fn caret(self: Line, byte: usize) f32 {
+        return self.caretUnit(utf16Offset(self.text[0..byte]));
+    }
+
+    pub fn caretUnit(self: Line, index: c_long) f32 {
+        return @floatCast(CTLineGetOffsetForStringIndex(self.ref, index, null));
+    }
+
+    pub fn hit(self: Line, x: f32) usize {
+        const index = CTLineGetStringIndexForPosition(self.ref, .{ .x = x, .y = 0 });
+        if (index < 0) return if (@abs(x - self.caret(0)) < @abs(x - self.caret(self.text.len))) 0 else self.text.len;
+        return utf8Offset(self.text, index);
+    }
+
+    pub fn boxes(self: Line, arena: std.mem.Allocator, from: usize, to: usize) ![]const Span {
+        if (from >= to) return &.{};
+        const start = utf16Offset(self.text[0..from]);
+        const end = utf16Offset(self.text[0..to]);
+        var spans: std.ArrayList(Span) = .empty;
+        const runs = CTLineGetGlyphRuns(self.ref);
+        var index: c_long = 0;
+        while (index < CFArrayGetCount(runs)) : (index += 1) {
+            const run = CFArrayGetValueAtIndex(runs, index);
+            if (CTRunGetGlyphCount(run) == 0) continue;
+            const range = CTRunGetStringRange(run);
+            const left = @max(start, range.location);
+            const right = @min(end, range.location + range.length);
+            if (left >= right) continue;
+            var origin: Point = .{ .x = 0, .y = 0 };
+            CTRunGetPositions(run, .{ .location = 0, .length = 1 }, &origin);
+            const run_end = origin.x + CTRunGetTypographicBounds(run, .{ .location = 0, .length = 0 }, null, null, null);
+            const a = self.runCaret(left, origin.x, run_end);
+            const b = self.runCaret(right, origin.x, run_end);
+            try spans.append(arena, .{ .left = @floatCast(@min(a, b)), .right = @floatCast(@max(a, b)) });
+        }
+        return spans.items;
+    }
+
+    fn runCaret(self: Line, index: c_long, left: f64, right: f64) f64 {
+        var alternate: f64 = 0;
+        const primary = CTLineGetOffsetForStringIndex(self.ref, index, &alternate);
+        if (primary >= left - 0.5 and primary <= right + 0.5) return primary;
+        return std.math.clamp(alternate, left, right);
+    }
+
+    pub fn draw(self: Line, rs: dvui.RectScale, color: dvui.Color) !void {
+        const pad: f32 = 2;
+        const bounds: dvui.Rect.Physical = .{ .x = rs.r.x, .y = rs.r.y, .w = self.width + 2 * pad, .h = rs.r.h };
+        const clipped = bounds.intersect(dvui.clipGet());
+        if (clipped.empty()) return;
+        const region: dvui.Rect.Physical = .{
+            .x = @floor(clipped.x),
+            .y = @floor(clipped.y),
+            .w = @ceil(clipped.x + clipped.w) - @floor(clipped.x),
+            .h = @ceil(clipped.y + clipped.h) - @floor(clipped.y),
+        };
+        const width: u32 = @intFromFloat(region.w);
+        const height: u32 = @intFromFloat(region.h);
+        if (width > 8192 or height > 512) return error.TextRasterTooLarge;
+        const x = bounds.x - region.x;
+        const y = bounds.y - region.y;
+        var hash = std.hash.Wyhash.init(0x436f726554657874);
+        hash.update(self.text);
+        hash.update(std.mem.asBytes(&self.direction));
+        hash.update(std.mem.asBytes(&self.size));
+        hash.update(std.mem.asBytes(&width));
+        hash.update(std.mem.asBytes(&height));
+        hash.update(std.mem.asBytes(&x));
+        hash.update(std.mem.asBytes(&y));
+        hash.update(std.mem.asBytes(&bounds.h));
+        const cached = dvui.currentWindow().texture_cache.get(hash.final());
+        const texture = cached orelse blk: {
+            const win = dvui.currentWindow();
+            const pixels = try win.arena().alloc(dvui.Color.PMA, @as(usize, width) * height);
+            try self.raster(pixels, width, height, x + pad, region.h - y - (bounds.h + self.ascent - self.descent) / 2);
+            const tex = try dvui.Texture.create(pixels, .{ .width = width, .height = height });
+            win.texture_cache.add(win.gpa, hash.final(), tex) catch tex.destroyLater();
+            break :blk tex;
+        };
+        try dvui.renderTexture(texture, .{ .r = region, .s = rs.s }, .{ .colormod = color });
+    }
+
+    fn raster(self: Line, pixels: []dvui.Color.PMA, width: u32, height: u32, x: f32, y: f32) !void {
+        const bytes = std.mem.sliceAsBytes(pixels);
+        @memset(bytes, 0);
+        const colorspace = CGColorSpaceCreateDeviceRGB() orelse return error.TextRasterUnavailable;
+        defer CGColorSpaceRelease(colorspace);
+        const context = CGBitmapContextCreate(bytes.ptr, width, height, 8, @as(usize, width) * 4, colorspace, rgba_premultiplied) orelse return error.TextRasterUnavailable;
+        defer CGContextRelease(context);
+        CGContextSetRGBFillColor(context, 1, 1, 1, 1);
+        CGContextSetTextPosition(context, x, y);
+        CTLineDraw(self.ref, context);
+    }
+};
+
+pub const Span = struct { left: f32, right: f32 };
+
+fn utf16Offset(bytes: []const u8) c_long {
+    var index: c_long = 0;
+    var it = (std.unicode.Utf8View.init(bytes) catch return 0).iterator();
+    while (it.nextCodepoint()) |point| index += if (point > 0xffff) @as(c_long, 2) else 1;
+    return index;
+}
+
+fn utf8Offset(bytes: []const u8, index: c_long) usize {
+    var count: c_long = 0;
+    var offset: usize = 0;
+    var it = (std.unicode.Utf8View.init(bytes) catch return 0).iterator();
+    while (count < index) {
+        const part = it.nextCodepointSlice() orelse break;
+        const units: c_long = if (part.len == 4) 2 else 1;
+        if (count + units > index) break;
+        offset += part.len;
+        count += units;
+    }
+    return offset;
+}
+
+test "Arabic shapes right to left and mixed-script selection keeps UTF-8 offsets" {
+    try std.testing.expect(needsShaping("السَّلَام"));
+    try std.testing.expect(!needsShaping("source 日本語 😀"));
+    const rtl = try Line.init("سلام", 18);
+    defer rtl.deinit();
+    try std.testing.expect(rtl.width > 0);
+    try std.testing.expect(rtl.caret(0) > rtl.caret(rtl.text.len));
+    try std.testing.expectEqual(@as(usize, 0), rtl.hit(rtl.width + 5));
+    try std.testing.expectEqual(rtl.text.len, rtl.hit(-5));
+    const comment = try Line.source("// السَّلَام", 18);
+    defer comment.deinit();
+    try std.testing.expect(comment.caret(0) < comment.caret(1));
+    const value = "Zig 😀: السَّلَام ١٢٣ (test)";
+    const arabic_start = std.mem.indexOf(u8, value, "السَّلَام").?;
+    try std.testing.expectEqual(arabic_start, utf8Offset(value, utf16Offset(value[0..arabic_start])));
+    const mixed = try Line.init(value, 18);
+    defer mixed.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const boxes = try mixed.boxes(arena.allocator(), 0, value.len);
+    try std.testing.expect(boxes.len > 1);
+    var pixels: [300 * 32]dvui.Color.PMA = undefined;
+    try mixed.raster(&pixels, 300, 32, 2, 9);
+    try std.testing.expect(std.mem.indexOfNone(u8, std.mem.asBytes(&pixels), &.{0}) != null);
+}

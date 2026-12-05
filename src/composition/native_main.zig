@@ -20,6 +20,7 @@ const Failure = enum {
     lifecycle,
     dialog,
     edit,
+    explorer,
     fn message(self: Failure) []const u8 {
         return switch (self) {
             .configuration => "Check the Zigide settings files in Application Support.",
@@ -29,6 +30,7 @@ const Failure = enum {
             .lifecycle => "Zigide could not complete the shutdown.",
             .dialog => "The file picker could not open. Close it and try again.",
             .edit => "The edit could not be applied. Check the document or clipboard size.",
+            .explorer => "The path could not be opened inside this workspace. Check permissions and symbolic links.",
         };
     }
 };
@@ -38,6 +40,9 @@ const State = struct {
     clock: adapters.SystemClock,
     queue: ui.Queue,
     resources: adapters.LocalResources,
+    tree_files: adapters.LocalTree = undefined,
+    explorer: application.explorer.Explorer = undefined,
+    status: application.status.Status = undefined,
     files: adapters.LocalFiles,
     config_files: adapters.LocalFiles,
     logs: adapters.DiscardLog = .{},
@@ -56,6 +61,7 @@ const State = struct {
     just_closed: bool = false,
     smoke: bool = false,
     message: ?Failure = null,
+    pending_picker: ?shell.Pick = null,
 
     fn init(self: *State, init_data: std.process.Init, test_mode: bool) !void {
         self.* = .{
@@ -72,6 +78,10 @@ const State = struct {
         self.workspace = application.Workspace.init(self.allocator, self.resources.port());
         errdefer self.workspace.deinit();
         self.workspace.files = self.files.port();
+        self.tree_files = .{ .io = init_data.io, .files = &self.files };
+        self.explorer = application.explorer.Explorer.init(self.allocator, self.tree_files.port());
+        errdefer self.explorer.deinit();
+        self.status = .{ .session = &self.workspace.session };
         var paths: Configuration.Paths = .initFill(null);
         if (!test_mode) {
             if (init_data.environ_map.get("HOME")) |home| {
@@ -89,7 +99,31 @@ const State = struct {
         self.editor = .{ .allocator = self.allocator, .workspace = &self.workspace, .registry = &self.context.commands };
         try self.editor.register();
         errdefer self.editor.dispose();
+        try self.registerNavigation();
         try self.context.start(&.{});
+    }
+
+    fn registerNavigation(self: *State) !void {
+        const Nav = struct {
+            fn openFile(raw: *anyopaque, _: application.CommandArguments, _: foundation.cancellation.Token) !void {
+                const state_ptr: *State = @ptrCast(@alignCast(raw));
+                state_ptr.pending_picker = .file;
+            }
+            fn openFolder(raw: *anyopaque, _: application.CommandArguments, _: foundation.cancellation.Token) !void {
+                const state_ptr: *State = @ptrCast(@alignCast(raw));
+                state_ptr.pending_picker = .folder;
+            }
+            fn closeDocument(_: *anyopaque, _: application.CommandArguments, _: foundation.cancellation.Token) !void {
+                const active = state.workspace.session.active orelse return error.DocumentClosed;
+                Host.request(.{ .document = @intFromEnum(active) });
+            }
+            fn canClose(_: *anyopaque) bool {
+                return state.workspace.session.active != null and state.pending == null;
+            }
+        };
+        _ = try self.context.commands.register("zigide.file.open", .{ .context = self, .title = "Open File…", .call = Nav.openFile });
+        _ = try self.context.commands.register("zigide.folder.open", .{ .context = self, .title = "Open Folder…", .call = Nav.openFolder });
+        _ = try self.context.commands.register("zigide.file.close", .{ .context = self, .title = "Close Active Document", .call = Nav.closeDocument, .enabled = Nav.canClose });
     }
 
     fn openRecovery(self: *State, io: std.Io, arena: std.mem.Allocator, base: []const u8) !void {
@@ -117,6 +151,8 @@ const State = struct {
 
     fn deinit(self: *State) void {
         self.editor.dispose();
+        self.explorer.deinit();
+        self.status.deinit();
         // If the window adapter failed, keep published recovery files while
         // unwinding the process and releasing the in-memory workspace.
         self.workspace.recovery = null;
@@ -153,6 +189,13 @@ const State = struct {
             self.pending = null;
             return;
         }
+        if (pending == .document) {
+            const id: application.DocumentId = @enumFromInt(pending.document);
+            if (choice == .save) self.workspace.saveFile(id, null) catch return self.setFailure(.save);
+            self.workspace.closeDocument(id, .{ .context = self, .decide = discard }) catch return self.setFailure(.lifecycle);
+            self.pending = null;
+            return;
+        }
         if (choice == .save) {
             var i: usize = 0;
             while (self.workspace.session.documentIdAt(i)) |id| : (i += 1) {
@@ -170,10 +213,12 @@ const State = struct {
         };
         self.pending = null;
         self.queue.invalidate();
+        self.explorer.reset(null) catch unreachable;
         self.clearWorkspaceSettings();
         switch (pending) {
             .close => self.just_closed = true,
             .quit => self.context.shutdown(self.deadline()) catch self.setFailure(.lifecycle),
+            .document => unreachable,
         }
     }
 
@@ -185,6 +230,8 @@ const State = struct {
         self.queue.invalidate();
         self.clearWorkspaceSettings();
         const root = self.workspace.session.root.?.path;
+        try self.status.watch();
+        try self.explorer.reset(root);
         const new_settings = try std.fs.path.join(self.allocator, &.{ root, ".zigide-settings.json" });
         errdefer self.allocator.free(new_settings);
         try self.configuration.setWorkspacePath(new_settings);
@@ -227,6 +274,8 @@ fn runSmoke(init: std.process.Init) !u8 {
     const dir = try std.Io.Dir.openDirAbsolute(init.io, path, .{});
     defer dir.close(init.io);
     try dir.writeFile(init.io, .{ .sub_path = "fixture.zig", .data = "before\n" });
+    try dir.createDir(init.io, "examples", .default_dir);
+    try dir.writeFile(init.io, .{ .sub_path = "examples/نص.zig", .data = "// السَّلَام ١٢٣\n" });
     try state.openFolder(path);
     const id = try state.workspace.openFile("fixture.zig");
     try state.workspace.session.edit(id, &.{.{ .start = 0, .end = 6, .inserted = "after" }});
@@ -245,6 +294,7 @@ const Host = struct {
 
     pub fn tick(focus_lost: bool) void {
         state.queue.drain();
+        state.explorer.tick();
         const now = state.clock.clock().monotonic();
         state.configuration.poll(now) catch state.setFailure(.configuration);
         state.editor.tab_size = @intCast(state.configuration.settings.get(.tab_size).value.integer);
@@ -268,6 +318,14 @@ const Host = struct {
         state.editor.cancel();
         closeInspection();
         state.pending = intent;
+        if (intent == .document) {
+            const view = state.workspace.session.view(@enumFromInt(intent.document)) catch {
+                state.pending = null;
+                return;
+            };
+            if (!view.dirty) state.apply(.discard);
+            return;
+        }
         var index: usize = 0;
         while (state.workspace.session.documentIdAt(index)) |id| : (index += 1) {
             if ((state.workspace.session.view(id) catch continue).dirty) return;
@@ -356,6 +414,37 @@ const Host = struct {
         state.workspace.session.activate(@enumFromInt(id)) catch state.setFailure(.resources);
     }
 
+    pub fn treeToggle(id: usize) void {
+        state.explorer.toggle(id);
+    }
+
+    pub fn treeOpen(id: usize) void {
+        const relative = state.explorer.relativeFile(id) orelse return;
+        _ = state.workspace.openTreeFile(state.tree_files.port(), relative) catch return state.setFailure(.explorer);
+        state.editor.cancel();
+    }
+
+    pub fn paletteEntries(arena: std.mem.Allocator, query: []const u8) []const application.palette.Entry {
+        return application.palette.filter(arena, &state.context.commands, query) catch &.{};
+    }
+
+    pub fn paletteRun(command_id: application.palette.Command) ?[]const u8 {
+        var cancellation: foundation.cancellation.Source = .{};
+        command_id.dispatch(.none, cancellation.token()) catch |err| return switch (err) {
+            error.Cancelled => "Command cancelled",
+            error.UnknownCommand => "Command was removed",
+            error.DisabledCommand => "Command is unavailable in the current context",
+            else => "Command could not complete. Check the workspace and try again.",
+        };
+        return null;
+    }
+
+    pub fn takePicker() ?shell.Pick {
+        const result = state.pending_picker;
+        state.pending_picker = null;
+        return result;
+    }
+
     pub fn model(arena: std.mem.Allocator) shell.Model {
         const session = &state.workspace.session;
         var result: shell.Model = .{
@@ -364,6 +453,8 @@ const Host = struct {
             .font_size = @floatFromInt(state.configuration.settings.get(.font_size).value.integer),
             .tab_size = state.editor.tab_size,
             .message = if (state.message) |status| status.message() else null,
+            .status = state.status.document,
+            .tree = state.explorer.rows(arena) catch &.{},
             .prompt = state.pending != null,
             .recovery_prompt = if (state.inspection) |inspection| switch (inspection.status) {
                 .unchanged => "Open the recovered changes as an unsaved document.",

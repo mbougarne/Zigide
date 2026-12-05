@@ -41,6 +41,19 @@ pub const Action = enum {
     pub fn id(comptime self: Action) []const u8 {
         return "zigide.editor." ++ @tagName(self);
     }
+
+    fn title(self: Action) ?[]const u8 {
+        return switch (self) {
+            .save => "Save Document",
+            .undo => "Undo",
+            .redo => "Redo",
+            .select_all => "Select All",
+            .copy => "Copy Selection",
+            .cut => "Cut Selection",
+            .paste => "Paste Text",
+            else => null,
+        };
+    }
 };
 
 pub const Mark = struct {
@@ -80,6 +93,7 @@ pub const Editor = struct {
             };
             self.registrations.set(action, try self.registry.register(action.id(), .{
                 .context = self,
+                .title = action.title(),
                 .enabled = Handler.available,
                 .call = Handler.run,
                 .argument_kind = if (action == .insert) .text else .none,

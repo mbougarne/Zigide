@@ -40,6 +40,7 @@ pub fn build(b: *std.Build) void {
 
     const native_step = b.step("native-shell", "Build the macOS DVUI app (enable with -Dnative-shell)");
     const native_smoke = b.step("native-shell-smoke", "Run the offscreen native shell lifecycle smoke test");
+    const shaping_test = b.step("native-shaping-test", "Test macOS Arabic layout and rasterization");
     if (b.option(bool, "native-shell", "Enable the macOS DVUI build") orelse false) {
         if (target.result.os.tag != .macos or target.result.cpu.arch != .aarch64) @panic("The native shell targets macOS arm64");
         if (b.lazyDependency("dvui", .{
@@ -57,6 +58,8 @@ pub fn build(b: *std.Build) void {
             native.addImport("dvui", dvui.module("dvui_sdl3"));
             native.addCSourceFile(.{ .file = b.path("src/ui/macos/activation.m"), .flags = &.{ "-fobjc-arc", "-Wall", "-Wextra", "-Werror" } });
             native.linkFramework("Cocoa", .{});
+            native.linkFramework("CoreText", .{});
+            native.linkFramework("CoreGraphics", .{});
             native.linkSystemLibrary("objc", .{});
             const main = b.createModule(.{ .root_source_file = b.path("src/composition/native_main.zig"), .target = target, .optimize = optimize });
             for ([_][]const u8{ "application", "adapters", "foundation", "ui" }) |name| main.addImport(name, modules.get(name).?);
@@ -66,11 +69,19 @@ pub fn build(b: *std.Build) void {
             const run_smoke = b.addRunArtifact(exe);
             run_smoke.addArg("--smoke");
             native_smoke.dependOn(&run_smoke.step);
+            const shaping = b.createModule(.{ .root_source_file = b.path("src/ui/macos/shaping.zig"), .target = target, .optimize = optimize });
+            shaping.addImport("dvui", dvui.module("dvui_sdl3"));
+            shaping.linkFramework("CoreText", .{});
+            shaping.linkFramework("Cocoa", .{});
+            shaping.linkFramework("CoreFoundation", .{});
+            shaping.linkFramework("CoreGraphics", .{});
+            shaping_test.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shaping })).step);
         }
     } else {
         const disabled = b.addFail("Pass -Dnative-shell to enable the native shell build");
         native_step.dependOn(&disabled.step);
         native_smoke.dependOn(&disabled.step);
+        shaping_test.dependOn(&disabled.step);
     }
 
     const zigide = b.addExecutable(.{
