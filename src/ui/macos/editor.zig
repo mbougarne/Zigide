@@ -46,6 +46,7 @@ pub const State = struct {
     accessibility: std.ArrayList(usize) = .empty,
     ax_cursor: ?Cursor = null,
     tracking: ?u64 = null,
+    reveal: bool = false,
 
     pub fn deinit(self: *State, allocator: std.mem.Allocator) void {
         self.accessibility.deinit(allocator);
@@ -174,7 +175,9 @@ pub fn draw(
     defer Host.finishEditorEvents();
     const focused = allow_input and dvui.focusedWidgetId() == wd.id;
     if (!focused) Host.cancelMark();
-    const follow = allow_input and handleKeyboard(Host, state, wd, initial, focused);
+    const keyboard_follow = allow_input and handleKeyboard(Host, state, wd, initial, focused);
+    const follow = keyboard_follow or state.reveal;
+    state.reveal = false;
     var current = Host.cursor() orelse return wd.id;
     if (follow) {
         const y = line_height * @as(f32, @floatFromInt(current.line));

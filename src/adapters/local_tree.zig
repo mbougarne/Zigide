@@ -67,12 +67,25 @@ pub const LocalTree = struct {
 
     fn read(raw: *anyopaque, a: std.mem.Allocator, root: []const u8, relative: []const u8) !ports.FileData {
         const self: *LocalTree = @ptrCast(@alignCast(raw));
+        const parent = try self.fileParent(root, relative);
+        defer parent.dir.close(self.io);
+        return self.files.readAt(a, parent.dir, parent.leaf);
+    }
+
+    pub fn stamp(self: *LocalTree, root: []const u8, relative: []const u8) !ports.FileStamp {
+        const parent = try self.fileParent(root, relative);
+        defer parent.dir.close(self.io);
+        const info = try parent.dir.statFile(self.io, parent.leaf, .{ .follow_symlinks = false });
+        if (info.kind != .file) return error.NotFile;
+        return LocalFiles.stamp(info);
+    }
+
+    fn fileParent(self: *LocalTree, root: []const u8, relative: []const u8) !struct { dir: std.Io.Dir, leaf: []const u8 } {
         if (relative.len == 0 or std.fs.path.isAbsolute(relative) or relative[relative.len - 1] == '/') return error.InvalidPath;
         const leaf = std.fs.path.basename(relative);
         if (!validPart(leaf)) return error.InvalidPath;
         const dir = try self.folder(root, std.fs.path.dirname(relative) orelse "");
-        defer dir.close(self.io);
-        return self.files.readAt(a, dir, leaf);
+        return .{ .dir = dir, .leaf = leaf };
     }
 };
 
