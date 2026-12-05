@@ -5,7 +5,13 @@
     // Pinned toolchain per the Milestone 0 policy in docs/architecture/05-delivery-roadmap.md.
     // CI resolves its Zig version from this field; upgrades are deliberate reviewed changes.
     .minimum_zig_version = "0.16.0",
-    .dependencies = .{},
+    .dependencies = .{
+        .dvui = .{
+            .url = "https://github.com/david-vanderson/dvui/archive/475280a68b79aa1fae2be08c5726367b5e560943.tar.gz",
+            .hash = "dvui-0.5.0-dev-AQFJmT37AwF2P5ABWwg6ly8f-HangicVtNDRZSE4hZoC",
+            .lazy = true,
+        },
+    },
     .paths = .{
         "build.zig",
         "build.zig.zon",

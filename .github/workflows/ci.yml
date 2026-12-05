@@ -82,11 +82,14 @@ jobs:
         run: brew install sdl3 pkg-config
       - name: Pinned DVUI and AccessKit candidate build
         run: python3 tools/prepare_ui_native.py
+      - name: Native Zigide shell
+        run: zig build native-shell -Dnative-shell --system .zig-cache/ui-packages -fno-sys=accesskit -Doptimize=ReleaseSafe -j2 --summary all
       - name: Bundle all candidates
         run: |
           python3 tools/ui_spike.py bundle appkit
           python3 tools/ui_spike.py bundle webview
           python3 tools/ui_spike.py bundle dvui
+          python3 tools/ui_spike.py bundle shell
       - uses: actions/upload-artifact@v4
         with:
           retention-days: 7

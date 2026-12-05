@@ -4,3 +4,9 @@ comptime {
     _ = @import("application");
     _ = @import("ports");
 }
+
+pub const shell = @import("shell.zig");
+
+test {
+    _ = shell;
+}

@@ -19,18 +19,20 @@ CANDIDATES = ("appkit", "webview", "dvui")
 
 def bundle(candidate, input_fixture=False):
     suffix = "-input" if input_fixture else ""
-    destination = OUT / f"Zigide-{candidate}{suffix}.app"
-    executable = ROOT / "zig-out" / "bin" / ("ui-native" if candidate == "dvui" else "ui-spike")
+    native_shell = candidate == "shell"
+    destination = OUT / ("Zigide.app" if native_shell else f"Zigide-{candidate}{suffix}.app")
+    executable_name = "zigide-native" if native_shell else "ui-spike"
+    executable = ROOT / "zig-out" / "bin" / ("ui-native" if candidate == "dvui" else executable_name)
     if not executable.is_file():
         raise RuntimeError(f"Missing {executable}; build the candidate first")
     contents = destination / "Contents"
     (contents / "MacOS").mkdir(parents=True, exist_ok=True)
     (contents / "Resources").mkdir(exist_ok=True)
-    shutil.copy2(executable, contents / "MacOS" / "ui-spike")
+    shutil.copy2(executable, contents / "MacOS" / executable_name)
     # Include only the fixture-independent web surface, never a browser runtime.
     if candidate == "webview":
         shutil.copy2(ROOT / "src/ui/spike/web.html", contents / "Resources" / "web.html")
-    if candidate == "dvui":
+    if candidate in ("dvui", "shell"):
         frameworks = contents / "Frameworks"
         frameworks.mkdir(exist_ok=True)
         linked = subprocess.check_output(["otool", "-L", str(executable)], text=True)
@@ -41,7 +43,7 @@ def bundle(candidate, input_fixture=False):
         if library.exists():
             library.chmod(library.stat().st_mode | 0o200)
         shutil.copy2(sdl, library)
-        bundled_executable = contents / "MacOS/ui-spike"
+        bundled_executable = contents / "MacOS" / executable_name
         subprocess.run(["install_name_tool", "-change", sdl, "@executable_path/../Frameworks/" + library.name,
                         str(bundled_executable)], check=True)
         subprocess.run(["install_name_tool", "-id", "@rpath/" + library.name, str(library)], check=True)
@@ -66,17 +68,17 @@ def bundle(candidate, input_fixture=False):
         # Sign the modified library before sealing the enclosing app.
         subprocess.run(["codesign", "--force", "--sign", "-", str(library)], check=True)
     info = {
-        "CFBundleExecutable": "ui-spike",
-        "ZigideSpikeCandidate": candidate,
-        "ZigideSpikeInputFixture": input_fixture,
-        "CFBundleIdentifier": f"org.zigide.spike.{candidate}{suffix}",
-        "CFBundleName": f"Zigide {candidate}{suffix} spike",
+        "CFBundleExecutable": executable_name,
+        "CFBundleIdentifier": "org.zigide.editor" if native_shell else f"org.zigide.spike.{candidate}{suffix}",
+        "CFBundleName": "Zigide" if native_shell else f"Zigide {candidate}{suffix} spike",
         "CFBundlePackageType": "APPL",
         "CFBundleVersion": "1",
         "CFBundleShortVersionString": "0.0.0",
         "NSHighResolutionCapable": True,
         "LSMinimumSystemVersion": "14.0",
     }
+    if not native_shell:
+        info.update(ZigideSpikeCandidate=candidate, ZigideSpikeInputFixture=input_fixture)
     with (contents / "Info.plist").open("wb") as stream:
         plistlib.dump(info, stream)
     subprocess.run(["codesign", "--force", "--sign", "-", str(destination)], check=True)
@@ -152,7 +154,7 @@ def measure(candidate, app, repetitions):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("bundle", "measure", "launch"))
-    parser.add_argument("candidate", choices=CANDIDATES)
+    parser.add_argument("candidate", choices=(*CANDIDATES, "shell"))
     parser.add_argument("--input-fixture", action="store_true", help="32 shared lines for interactive input inspection only")
     parser.add_argument("--repetitions", type=int, default=5)
     args = parser.parse_args()
@@ -160,6 +162,8 @@ def main():
         parser.error("repetitions must be between 1 and 31")
     if args.input_fixture and args.action != "launch":
         parser.error("--input-fixture is only for interactive launches")
+    if args.candidate == "shell" and args.action != "bundle":
+        parser.error("shell supports bundle only")
     OUT.mkdir(parents=True, exist_ok=True)
     app = bundle(args.candidate, args.input_fixture)
     if args.action == "bundle":

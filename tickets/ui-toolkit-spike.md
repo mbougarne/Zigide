@@ -123,3 +123,19 @@ favored AppKit; Mourad subsequently selected DVUI as the accepted implementation
 direction. ZIT-041 remains blocked on qualification prerequisites. Production
 shell/editor feature tickets are still unimplemented. These gaps are not replaced
 by the architectural choice, synthetic events or CI success.
+
+## December 5 device checks
+
+On macOS arm64 27.0.1 the signed DVUI spike exposed Explorer, its file and
+search buttons, the editor text value, and Search Results through native
+accessibility before and after zoom. VoiceOver was switched on for traversal
+and verified off again afterward. The tool exposed the application controls
+while VoiceOver was on. Spoken announcements and the complete VoiceOver cursor
+order were not captured.
+
+The Japanese Kana input mode was selected through the on-device keyboard
+shortcut. The editor received Japanese characters. A Kana character still
+appeared in the editor after Escape, so marked-text cancellation remains
+unverified. The original ABC input source was restored and verified. The
+interactive comparison of AppKit and WebView and display-scale transitions
+remain outstanding. ZIT-038 through ZIT-041 retain their qualification status.

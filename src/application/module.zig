@@ -18,3 +18,6 @@ pub const recovery = @import("recovery.zig");
 test {
     _ = recovery;
 }
+
+pub const WorkspacePrompt = @import("workspace").lifecycle.Prompt;
+pub const WorkspaceDecision = @import("workspace").lifecycle.Decision;

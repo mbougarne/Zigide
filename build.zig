@@ -38,6 +38,41 @@ pub fn build(b: *std.Build) void {
         }
     }
 
+    const native_step = b.step("native-shell", "Build the macOS DVUI app (enable with -Dnative-shell)");
+    const native_smoke = b.step("native-shell-smoke", "Run the offscreen native shell lifecycle smoke test");
+    if (b.option(bool, "native-shell", "Enable the macOS DVUI build") orelse false) {
+        if (target.result.os.tag != .macos or target.result.cpu.arch != .aarch64) @panic("The native shell targets macOS arm64");
+        if (b.lazyDependency("dvui", .{
+            .target = target,
+            .optimize = optimize,
+            .backend = .sdl3,
+            .accesskit = .static,
+            .freetype = false,
+            .tvg = false,
+            .@"tiny-file-dialogs" = false,
+            .@"tree-sitter" = false,
+        })) |dvui| {
+            const native = b.createModule(.{ .root_source_file = b.path("src/ui/macos/shell.zig"), .target = target, .optimize = optimize, .link_libc = true });
+            native.addImport("ui", modules.get("ui").?);
+            native.addImport("dvui", dvui.module("dvui_sdl3"));
+            native.addCSourceFile(.{ .file = b.path("src/ui/macos/activation.m"), .flags = &.{ "-fobjc-arc", "-Wall", "-Wextra", "-Werror" } });
+            native.linkFramework("Cocoa", .{});
+            native.linkSystemLibrary("objc", .{});
+            const main = b.createModule(.{ .root_source_file = b.path("src/composition/native_main.zig"), .target = target, .optimize = optimize });
+            for ([_][]const u8{ "application", "adapters", "foundation", "ui" }) |name| main.addImport(name, modules.get(name).?);
+            main.addImport("native_shell", native);
+            const exe = b.addExecutable(.{ .name = "zigide-native", .root_module = main });
+            native_step.dependOn(&b.addInstallArtifact(exe, .{}).step);
+            const run_smoke = b.addRunArtifact(exe);
+            run_smoke.addArg("--smoke");
+            native_smoke.dependOn(&run_smoke.step);
+        }
+    } else {
+        const disabled = b.addFail("Pass -Dnative-shell to enable the native shell build");
+        native_step.dependOn(&disabled.step);
+        native_smoke.dependOn(&disabled.step);
+    }
+
     const zigide = b.addExecutable(.{
         .name = "zigide",
         .root_module = modules.get("composition").?,
@@ -82,6 +117,7 @@ pub fn build(b: *std.Build) void {
     }
     const unit_tests = b.addTest(.{ .root_module = unit_module });
     const run_unit_tests = b.addRunArtifact(unit_tests);
+    const run_shell_tests = b.addRunArtifact(b.addTest(.{ .root_module = modules.get("ui").? }));
 
     // Imported modules compile lazily; run their test roots explicitly so the
     // public-module smoke test cannot silently omit behavioral tests.
@@ -212,6 +248,7 @@ pub fn build(b: *std.Build) void {
 
     const unit_test_step = b.step("unit-test", "Run product unit tests");
     unit_test_step.dependOn(&run_unit_tests.step);
+    unit_test_step.dependOn(&run_shell_tests.step);
     unit_test_step.dependOn(&mixed_ids.step);
     unit_test_step.dependOn(&run_foundation_tests.step);
     unit_test_step.dependOn(&run_adapter_tests.step);
@@ -230,6 +267,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_tests.step);
     test_step.dependOn(&run_file_io_tests.step);
     test_step.dependOn(&run_unit_tests.step);
+    test_step.dependOn(&run_shell_tests.step);
     test_step.dependOn(&run_integration_tests.step);
     test_step.dependOn(&forbidden_import.step);
     test_step.dependOn(&mixed_ids.step);
