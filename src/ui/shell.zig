@@ -29,12 +29,17 @@ pub const Layout = struct {
     status: Rect,
 
     pub fn compute(width: f32, height: f32, panel_visible: bool) Layout {
+        return computeWithPanel(width, height, panel_visible, 146);
+    }
+
+    pub fn computeWithPanel(width: f32, height: f32, panel_visible: bool, panel_height: f32) Layout {
         const w = @max(0, width);
         const h = @max(0, height);
         const sidebar = @min(w * 0.34, std.math.clamp(w * 0.24, 144, 236));
         const status = @min(h, 32);
         const content = h - status;
-        const output = if (panel_visible) @min(content / 3, 146) else 0;
+        const fraction: f32 = if (panel_height > 146) 0.42 else 1.0 / 3.0;
+        const output = if (panel_visible) @min(content * fraction, panel_height) else 0;
         return .{
             .explorer = .{ .w = sidebar, .h = content },
             .editor = .{ .x = sidebar, .w = w - sidebar, .h = content - output },

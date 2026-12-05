@@ -34,9 +34,11 @@ pub const editor = @import("editor.zig");
 pub const explorer = @import("explorer.zig");
 pub const palette = @import("palette.zig");
 pub const status = @import("status.zig");
+pub const work_loop = @import("work_loop.zig");
 test {
     _ = editor;
     _ = explorer;
     _ = palette;
     _ = status;
+    _ = work_loop;
 }

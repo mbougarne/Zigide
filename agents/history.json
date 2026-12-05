@@ -2646,6 +2646,32 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "7528b29d-2f5c-4a12-aa93-4f782eac6f4c",
+      "timestamp": "2026-12-05T18:01:48Z",
+      "kind": "zig-work-loop",
+      "summary": "Run the Arabic fixture through search, navigation and build diagnostics in Zigide",
+      "intentTags": ["Zig", "workspace-search", "Arabic", "build", "diagnostics"],
+      "conversation": "conversations/2026-12-05-18-01-48-7528b29d-2f5c-4a12-aa93-4f782eac6f4c.md",
+      "research": "researches/2026-12-05-18-01-48-7528b29d-2f5c-4a12-aa93-4f782eac6f4c.md",
+      "commands": "commands/2026-12-05-18-01-48-7528b29d-2f5c-4a12-aa93-4f782eac6f4c.md",
+      "artifacts": ["src/application/work_loop.zig", "src/adapters/local_build.zig", "src/composition/workbench.zig", "tests/fixtures/zig-work-loop/README.md"],
+      "decisions": [
+        "Search saved files with the existing no-follow workspace adapter",
+        "Use the installed Zig executable after a workspace confirmation",
+        "Validate file and document state again before navigating to a result"
+      ],
+      "verification": [
+        "Signed Mac app searched Arabic text, selected the hit and built successfully",
+        "A real compiler failure navigated to the Arabic file and rebuild succeeded after repair",
+        "Restored Arabic fixture bytes compared equal",
+        "Hosted checks and merge pending at record creation"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }

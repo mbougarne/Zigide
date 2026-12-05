@@ -4,6 +4,7 @@ const foundation = @import("foundation");
 const adapters = @import("adapters");
 const shell = @import("native_shell");
 const ui = @import("ui").shell;
+const Workbench = @import("workbench.zig").Workbench;
 
 pub const dvui_app = shell.App(Host).definition;
 pub const panic = shell.panic;
@@ -21,6 +22,7 @@ const Failure = enum {
     dialog,
     edit,
     explorer,
+    stale_location,
     fn message(self: Failure) []const u8 {
         return switch (self) {
             .configuration => "Check the Zigide settings files in Application Support.",
@@ -31,6 +33,7 @@ const Failure = enum {
             .dialog => "The file picker could not open. Close it and try again.",
             .edit => "The edit could not be applied. Check the document or clipboard size.",
             .explorer => "The path could not be opened inside this workspace. Check permissions and symbolic links.",
+            .stale_location => "This location changed. Run the search or build again.",
         };
     }
 };
@@ -62,6 +65,8 @@ const State = struct {
     smoke: bool = false,
     message: ?Failure = null,
     pending_picker: ?shell.Pick = null,
+    pending_workbench: ?shell.WorkAction = null,
+    workbench: Workbench,
 
     fn init(self: *State, init_data: std.process.Init, test_mode: bool) !void {
         self.* = .{
@@ -72,7 +77,9 @@ const State = struct {
             .files = .{ .io = init_data.io },
             .config_files = .{ .io = init_data.io, .max_bytes = Configuration.json.max_bytes },
             .smoke = test_mode,
+            .workbench = Workbench.init(init_data.gpa, init_data.io, init_data.environ_map),
         };
+        errdefer self.workbench.deinit();
         self.context = application.Context.init(self.allocator, .{ .clock = self.clock.clock(), .log_sink = self.logs.sink(), .ui = self.queue.port() });
         errdefer self.context.deinit();
         self.workspace = application.Workspace.init(self.allocator, self.resources.port());
@@ -120,10 +127,24 @@ const State = struct {
             fn canClose(_: *anyopaque) bool {
                 return state.workspace.session.active != null and state.pending == null;
             }
+            fn find(raw: *anyopaque, _: application.CommandArguments, _: foundation.cancellation.Token) !void {
+                const self_ptr: *State = @ptrCast(@alignCast(raw));
+                self_ptr.pending_workbench = .find;
+            }
+            fn build(raw: *anyopaque, _: application.CommandArguments, _: foundation.cancellation.Token) !void {
+                const self_ptr: *State = @ptrCast(@alignCast(raw));
+                self_ptr.pending_workbench = .build;
+            }
+            fn hasWorkspace(raw: *anyopaque) bool {
+                const self_ptr: *State = @ptrCast(@alignCast(raw));
+                return self_ptr.workspace.session.root != null and self_ptr.pending == null and !self_ptr.workbench.approval;
+            }
         };
         _ = try self.context.commands.register("zigide.file.open", .{ .context = self, .title = "Open File…", .call = Nav.openFile });
         _ = try self.context.commands.register("zigide.folder.open", .{ .context = self, .title = "Open Folder…", .call = Nav.openFolder });
         _ = try self.context.commands.register("zigide.file.close", .{ .context = self, .title = "Close Active Document", .call = Nav.closeDocument, .enabled = Nav.canClose });
+        _ = try self.context.commands.register("zigide.workspace.find", .{ .context = self, .title = "Find in Workspace", .call = Nav.find, .enabled = Nav.hasWorkspace });
+        _ = try self.context.commands.register("zigide.workspace.build", .{ .context = self, .title = "Run Zig Build", .call = Nav.build, .enabled = Nav.hasWorkspace });
     }
 
     fn openRecovery(self: *State, io: std.Io, arena: std.mem.Allocator, base: []const u8) !void {
@@ -150,6 +171,7 @@ const State = struct {
     }
 
     fn deinit(self: *State) void {
+        self.workbench.deinit();
         self.editor.dispose();
         self.explorer.deinit();
         self.status.deinit();
@@ -213,6 +235,7 @@ const State = struct {
         };
         self.pending = null;
         self.queue.invalidate();
+        self.workbench.reset(self.workspace.session.generation);
         self.explorer.reset(null) catch unreachable;
         self.clearWorkspaceSettings();
         switch (pending) {
@@ -226,6 +249,7 @@ const State = struct {
         const cwd = try std.process.currentPathAlloc(self.clock.io, self.allocator);
         defer self.allocator.free(cwd);
         try self.workspace.open(cwd, path, null);
+        if (self.workbench.generation != self.workspace.session.generation) self.workbench.reset(self.workspace.session.generation);
         self.editor.cancel();
         self.queue.invalidate();
         self.clearWorkspaceSettings();
@@ -295,6 +319,7 @@ const Host = struct {
     pub fn tick(focus_lost: bool) void {
         state.queue.drain();
         state.explorer.tick();
+        state.workbench.tick(&state.tree_files, if (state.workspace.session.root) |root| root.path else null);
         const now = state.clock.clock().monotonic();
         state.configuration.poll(now) catch state.setFailure(.configuration);
         state.editor.tab_size = @intCast(state.configuration.settings.get(.tab_size).value.integer);
@@ -445,16 +470,87 @@ const Host = struct {
         return result;
     }
 
+    pub fn workAction(action: shell.WorkAction) void {
+        var cancellation: foundation.cancellation.Source = .{};
+        const id = switch (action) {
+            .find => "zigide.workspace.find",
+            .build => "zigide.workspace.build",
+        };
+        state.context.commands.dispatch(id, .none, cancellation.token()) catch {};
+    }
+
+    pub fn takeWorkAction() ?shell.WorkAction {
+        const result = state.pending_workbench;
+        state.pending_workbench = null;
+        return result;
+    }
+
+    pub fn find(query: []const u8) void {
+        const root = state.workspace.session.root orelse return;
+        state.message = null;
+        state.workbench.search(root.path, query);
+    }
+
+    pub fn cancelSearch() void {
+        state.workbench.cancelSearch();
+    }
+
+    pub fn beginBuild() void {
+        const root = state.workspace.session.root orelse return;
+        state.message = null;
+        state.workbench.beginBuild(root.path);
+    }
+
+    pub fn confirmBuild(approved: bool) void {
+        const root = state.workspace.session.root orelse return;
+        state.workbench.confirmBuild(root.path, approved);
+    }
+
+    pub fn cancelBuild() void {
+        state.workbench.build.cancel();
+    }
+
+    pub fn goTo(location: application.work_loop.Location) bool {
+        const root = state.workspace.session.root orelse return false;
+        if (location.severity != null) {
+            const stamp = state.tree_files.stamp(root.path, location.path) catch return navigationFailed();
+            if (!stamp.eql(location.stamp orelse return navigationFailed())) return navigationFailed();
+        }
+        const id = state.workspace.openTreeFile(state.tree_files.port(), location.path) catch return navigationFailed();
+        application.work_loop.navigate(&state.workspace.session, id, location) catch return navigationFailed();
+        state.editor.cancel();
+        state.message = null;
+        return true;
+    }
+
+    fn navigationFailed() bool {
+        state.setFailure(.stale_location);
+        return false;
+    }
+
     pub fn model(arena: std.mem.Allocator) shell.Model {
         const session = &state.workspace.session;
+        const work = &state.workbench;
+        const current_build = work.build_generation == session.generation;
         var result: shell.Model = .{
             .workspace = if (session.root) |root| std.fs.path.basename(root.path) else null,
+            .workspace_path = if (session.root) |root| root.path else null,
             .active = if (session.active) |id| @intFromEnum(id) else null,
             .font_size = @floatFromInt(state.configuration.settings.get(.font_size).value.integer),
             .tab_size = state.editor.tab_size,
             .message = if (state.message) |status| status.message() else null,
             .status = state.status.document,
             .tree = state.explorer.rows(arena) catch &.{},
+            .matches = work.searchResults(),
+            .search_status = work.searchStatus(),
+            .search_running = work.query_job != null,
+            .problems = if (current_build and work.build.state == .finished) work.problems else &.{},
+            .build_status = work.buildStatus(arena),
+            .build_running = current_build and work.build.child != null,
+            .build_approval = if (work.approval) work.executable else null,
+            .stdout = if (current_build) work.build.stdout.slice() else "",
+            .stderr = if (current_build) work.build.stderr.slice() else "",
+            .output_truncated = current_build and (work.build.stdout.dropped != 0 or work.build.stderr.dropped != 0),
             .prompt = state.pending != null,
             .recovery_prompt = if (state.inspection) |inspection| switch (inspection.status) {
                 .unchanged => "Open the recovered changes as an unsaved document.",
