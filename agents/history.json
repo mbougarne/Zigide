@@ -2521,6 +2521,30 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "0439b7a4-0099-4afc-ac2a-c881f19462a3",
+      "timestamp": "2026-12-05T11:04:18Z",
+      "kind": "configuration-and-keybindings",
+      "summary": "Implement validated settings and keybindings, versioned reloads, safe persistence, and headless configuration commands for ZIT-071 through ZIT-076",
+      "intentTags": ["Zig", "settings", "keybindings", "atomic-save", "headless"],
+      "conversation": "conversations/2026-12-05-11-04-18-0439b7a4-0099-4afc-ac2a-c881f19462a3.md",
+      "research": "researches/2026-12-05-11-04-18-0439b7a4-0099-4afc-ac2a-c881f19462a3.md",
+      "commands": "commands/2026-12-05-11-04-18-0439b7a4-0099-4afc-ac2a-c881f19462a3.md",
+      "artifacts": ["src/application/configuration.zig", "src/application/config/", "src/composition/config_cli.zig", "tests/configuration.zig", "docs/configuration-and-keybindings.md"],
+      "decisions": [
+        "Use one PR for the six Configuration and Keybindings tickets",
+        "Apply valid siblings and keep the last usable layer when the whole document fails",
+        "Reuse command preconditions and the atomic safe-file adapter"
+      ],
+      "verification": [
+        "Zig build, focused configuration tests, and isolated headless command smoke tests passed",
+        "Publication and hosted CI pending at record creation"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }

@@ -6,3 +6,10 @@ pub const Phase = @import("context.zig").Phase;
 pub const State = @import("context.zig").State;
 
 pub const Workspace = @import("workspace.zig").Workspace;
+
+pub const configuration = @import("configuration.zig");
+pub const configuration_commands = @import("config/commands.zig");
+
+test {
+    _ = configuration;
+}
