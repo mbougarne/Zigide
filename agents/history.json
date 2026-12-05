@@ -2769,6 +2769,30 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "93feb764-8382-4a3f-ab8d-e6c13a884457",
+      "timestamp": "2026-12-05T22:24:53Z",
+      "kind": "lsp-client-lifecycle",
+      "summary": "Integrate ZLS startup, Arabic document sync, cancellation, and graceful shutdown",
+      "intentTags": ["Zig", "ZLS", "LSP", "macOS", "Arabic"],
+      "conversation": "conversations/2026-12-05-22-24-53-93feb764-8382-4a3f-ab8d-e6c13a884457.md",
+      "research": "researches/2026-12-05-22-24-53-93feb764-8382-4a3f-ab8d-e6c13a884457.md",
+      "commands": "commands/2026-12-05-22-24-53-93feb764-8382-4a3f-ab8d-e6c13a884457.md",
+      "artifacts": ["src/adapters/lsp_client.zig", "src/adapters/lsp_wire.zig", "src/adapters/protocol/live_pipe.zig", "tools/zls_spike.zig", "tickets/lsp-client-lifecycle.md"],
+      "decisions": [
+        "Keep request correlation and wire positions inside the language adapter",
+        "Bound process restart to one attempt after an established session exits"
+      ],
+      "verification": [
+        "Real ZLS received Arabic open, unsaved change, save, and close",
+        "Signed Mac app verified startup, cancellation, fresh results, and shutdown",
+        "Real ZLS deadline, one restart, clean shutdown, and 192 repository tests passed"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }

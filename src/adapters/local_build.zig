@@ -46,6 +46,15 @@ pub const Build = struct {
     const Stop = enum { cancel, timeout };
     const LineStart = struct { stream: TaskOutput.Stream, offset: u16 };
 
+    /// A tool probe runs outside the workspace with an empty environment.
+    pub fn startVersionProbe(self: *Build, executable: []const u8) !void {
+        if (self.child != null) return error.BuildInProgress;
+        if (!std.fs.path.isAbsolute(executable)) return error.InvalidBuildPath;
+        var env = std.process.Environ.Map.init(std.heap.page_allocator);
+        defer env.deinit();
+        try self.spawn(&.{ executable, "--version" }, .{ .path = "/" }, &env, 3 * std.time.ns_per_s);
+    }
+
     pub fn start(self: *Build, allocator: std.mem.Allocator, executable: []const u8, root: []const u8, parent: *const std.process.Environ.Map, timeout_ns: ?i96) !void {
         if (self.child != null) return error.BuildInProgress;
         if (!std.fs.path.isAbsolute(executable) or !std.fs.path.isAbsolute(root)) return error.InvalidBuildPath;
@@ -92,8 +101,8 @@ pub const Build = struct {
             .stderr = .pipe,
         });
         errdefer self.deinit();
-        try nonblocking(self.child.?.stdout.?.handle);
-        try nonblocking(self.child.?.stderr.?.handle);
+        try setNonblocking(self.child.?.stdout.?.handle);
+        try setNonblocking(self.child.?.stderr.?.handle);
         self.stdout = .{};
         self.stderr = .{};
         self.line_count = 0;
@@ -104,14 +113,6 @@ pub const Build = struct {
         self.stopping = null;
         self.forced = false;
         self.deadline = if (timeout_ns) |duration| self.now() + duration else null;
-    }
-
-    fn nonblocking(fd: posix.fd_t) !void {
-        const flags = posix.system.fcntl(fd, posix.F.GETFL);
-        if (posix.errno(flags) != .SUCCESS) return error.BuildPipeSetupFailed;
-        const mask = @as(u32, @bitCast(posix.O{ .NONBLOCK = true }));
-        const result = posix.system.fcntl(fd, posix.F.SETFL, @as(c_int, @intCast(flags)) | @as(c_int, @intCast(mask)));
-        if (posix.errno(result) != .SUCCESS) return error.BuildPipeSetupFailed;
     }
 
     fn now(self: *const Build) i96 {
@@ -286,6 +287,14 @@ pub const Build = struct {
         }
     }
 };
+
+pub fn setNonblocking(fd: posix.fd_t) !void {
+    const flags = posix.system.fcntl(fd, posix.F.GETFL);
+    if (posix.errno(flags) != .SUCCESS) return error.PipeSetupFailed;
+    const mask = @as(u32, @bitCast(posix.O{ .NONBLOCK = true }));
+    const result = posix.system.fcntl(fd, posix.F.SETFL, @as(c_int, @intCast(flags)) | @as(c_int, @intCast(mask)));
+    if (posix.errno(result) != .SUCCESS) return error.PipeSetupFailed;
+}
 
 pub fn findZig(allocator: std.mem.Allocator, io: std.Io, parent: *const std.process.Environ.Map) ![]u8 {
     var paths = std.mem.tokenizeScalar(u8, parent.get("PATH") orelse "", ':');

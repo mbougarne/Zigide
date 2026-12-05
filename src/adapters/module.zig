@@ -23,11 +23,15 @@ test {
 pub const LocalResources = @import("local_resources.zig").LocalResources;
 pub const LocalTree = @import("local_tree.zig").LocalTree;
 pub const LocalBuild = @import("local_build.zig");
+pub const ZlsExecutable = @import("zls_executable.zig");
+pub const LspClient = @import("lsp_client.zig").Client;
 pub const macos_watch = if (@import("builtin").os.tag == .macos) @import("macos_watch.zig") else void;
 test {
     _ = @import("local_resources.zig");
     _ = @import("local_tree.zig");
     _ = LocalBuild;
+    _ = ZlsExecutable;
+    _ = @import("lsp_client.zig");
     _ = macos_watch;
 }
 
