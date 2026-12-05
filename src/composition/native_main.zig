@@ -376,17 +376,15 @@ const Host = struct {
             }
             result.recoveries = recovery_items[0..count];
         }
-        if (session.active) |id| {
-            const view = session.view(id) catch return result;
-            const max = @min(8192, view.model.len());
-            const bytes = arena.alloc(u8, max) catch return result;
-            for (0..@min(max + 1, 4)) |offset| {
-                const end = max - offset;
-                view.model.read(.{ .start = 0, .end = end }, bytes[0..end]) catch continue;
-                result.preview = bytes[0..end];
-                break;
-            }
-        }
+        if (session.active) |id| result.line_count = (session.view(id) catch return result).model.lineCount();
         return result;
+    }
+
+    pub fn viewportFrame(id: u64, visible: ui.VisibleLines, arena: std.mem.Allocator) ?application.viewport.Snapshot {
+        const session = &state.workspace.session;
+        const active = session.active orelse return null;
+        if (@intFromEnum(active) != id) return null;
+        const view = session.view(active) catch return null;
+        return application.viewport.capture(arena, view, visible.first, visible.count) catch null;
     }
 };

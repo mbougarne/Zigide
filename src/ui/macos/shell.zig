@@ -19,7 +19,7 @@ pub const Model = struct {
     workspace: ?[]const u8 = null,
     files: []const File = &.{},
     active: ?u64 = null,
-    preview: []const u8 = "",
+    line_count: usize = 0,
     font_size: f32 = 14,
     message: ?[]const u8 = null,
     prompt: bool = false,
@@ -66,6 +66,7 @@ pub fn App(comptime Host: type) type {
         var view_generation: u64 = 0;
         var was_focused = false;
         var observed_active: ?u64 = null;
+        var editor_scroll: dvui.ScrollInfo = .{ .vertical = .given };
         var watch: ?*anyopaque = null;
         var frames: usize = 0;
         var previous_choice_prompt = false;
@@ -251,6 +252,7 @@ pub fn App(comptime Host: type) type {
             const prompted = model.prompt or model.recovery_prompt != null;
             const active_changed = model.active != observed_active;
             observed_active = model.active;
+            if (active_changed) editor_scroll.viewport.y = 0;
             if (active_changed or (previous_choice_prompt and !prompted)) {
                 focus.region = .editor;
                 move_focus = true;
@@ -305,14 +307,24 @@ pub fn App(comptime Host: type) type {
                 }
             }
             bar.deinit();
-            if (model.active != null) {
-                var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both });
-                defer scroll.deinit();
+            if (model.active) |active| {
                 var font = dvui.Font.theme(.mono);
                 font.size = model.font_size;
-                var text = dvui.textLayout(@src(), .{}, .{ .expand = .horizontal, .font = font, .color_text = color(0xe0e7f0), .label = .{ .text = "Document preview" } });
-                defer text.deinit();
-                text.addText(model.preview, .{});
+                const line_height = @max(1, @ceil(font.lineHeight()));
+                editor_scroll.virtual_size.h = @as(f32, @floatFromInt(model.line_count)) * line_height;
+                var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &editor_scroll }, .{ .expand = .both, .label = .{ .text = "Document viewport" } });
+                defer scroll.deinit();
+                const visible = ui.visibleLines(model.line_count, editor_scroll.viewport.y, editor_scroll.viewport.h, line_height);
+                const snapshot = Host.viewportFrame(active, visible, dvui.currentWindow().arena()) orelse return;
+                for (snapshot.lines, snapshot.first..) |line, index| {
+                    const caption = if (line.clipped) format("{s}…", .{line.text}) else line.text;
+                    dvui.labelNoFmt(@src(), caption, .{}, .{
+                        .id_extra = index,
+                        .rect = .{ .x = 0, .y = @as(f32, @floatFromInt(index)) * line_height, .w = editor_scroll.viewport.w, .h = line_height },
+                        .font = font,
+                        .color_text = color(0xe0e7f0),
+                    });
+                }
             } else label("Open a UTF-8 file to preview it.");
         }
 

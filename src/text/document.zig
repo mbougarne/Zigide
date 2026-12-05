@@ -49,6 +49,16 @@ pub const Document = struct {
     pub fn lineCount(self: *const Document) usize {
         return self.lines.starts.items.len;
     }
+    /// Text bytes for one line, excluding its existing line ending.
+    pub fn lineRange(self: *const Document, line: usize) error{InvalidPosition}!semantics.Range {
+        const starts = self.lines.starts.items;
+        if (line >= starts.len) return error.InvalidPosition;
+        const start = starts[line];
+        var end = if (line + 1 < starts.len) starts[line + 1] else self.len();
+        if (end > start and self.storage.byteAt(end - 1) == '\n') end -= 1;
+        if (end > start and self.storage.byteAt(end - 1) == '\r') end -= 1;
+        return .{ .start = start, .end = end };
+    }
     pub fn read(self: *const Document, range: semantics.Range, output: []u8) !void {
         try self.storage.read(range.start, range.end, output);
     }

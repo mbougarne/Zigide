@@ -7,7 +7,7 @@
 
 ## ZIT-090: Implement Viewport Text Rendering
 
-- **Status:** Planned
+- **Status:** In Progress
 - **Priority:** P0
 - **Estimate:** 3-5 days
 - **Dependencies:** ZIT-048, ZIT-085
@@ -15,6 +15,12 @@
 - **Acceptance criteria:**
   - [ ] Scrolling does not render or allocate proportional to the full document.
   - [ ] Empty, long-line, mixed-width, and large-document fixtures render safely.
+
+The initial vertical viewport captures visible lines and three rows of overscan
+at each edge from a single document version. Closing or switching documents
+releases the frame data. Long rows are clipped on a UTF-8 scalar boundary.
+Horizontal access to text past that bound and the complete physical scroll
+review remain open.
 
 ## ZIT-091: Implement Text Measurement and Font Fallback
 
