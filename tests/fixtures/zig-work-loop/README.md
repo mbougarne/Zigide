@@ -17,16 +17,23 @@ In Zigide, open **Search** and enter `أهلًا`. Open the result in
 `src/نص.zig` and check the selected word in the editor. Choose **Build**
 and review the executable and working directory on the first run.
 
-To reproduce a compiler error, append the following line to the Arabic
-file in a disposable workspace, save it, and build again.
+To exercise the keyboard and VoiceOver build workflow, use a disposable
+copy of this workspace. With `src/نص.zig` open, change the declaration to
+introduce a type error.
 
 ```zig
-comptime { @compileError("ZIT-107 Arabic work-loop proof"); }
+pub const message: u8 = "مرحبًا من Zig ١٢٣";
 ```
 
-Open the matching **Problems** entry. The caret lands at line 3, byte 12.
-Undo the edit, save, and build again. The build succeeds and the problem
-disappears. Use **Output** to inspect the compiler's original context.
+Press Command-B and choose **Save and Build**. Confirm the exact tool and
+working directory on first run. In **Build Output**, verify the failing
+exit and the diagnostic on line 2. Press Command-Shift-M and Return to
+open the diagnostic at line 2, byte 25. With VoiceOver active, use its
+activation command on the focused button. Remove `: u8`, choose **Save
+and Build** again, and verify that the build succeeds and the diagnostic
+count clears. To check the saved-files choice, choose **Build Saved Files**
+while the fix is unsaved. The build still sees the old on-disk contents
+and the repair remains in the editor.
 
 Open `src/main.zig` and find the definition of `welcome` in
 `src/greeting.zig`. Find its references in the entry point and both test

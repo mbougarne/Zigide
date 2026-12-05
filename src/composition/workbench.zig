@@ -102,7 +102,7 @@ pub const Workbench = struct {
         self.search_failure = error.WorkspaceChanged;
     }
 
-    pub fn beginBuild(self: *Workbench, root: []const u8) void {
+    pub fn beginBuild(self: *Workbench, root: []const u8, has_unsaved_files: bool) void {
         self.build_failure = null;
         if (self.build.child != null) return;
         if (self.executable == null) {
@@ -115,7 +115,7 @@ pub const Workbench = struct {
             self.build_failure = error.ExecutableInsideWorkspace;
             return;
         }
-        if (self.trusted == self.generation) self.startBuild(root) else self.approval = true;
+        if (self.trusted == self.generation and !has_unsaved_files) self.startBuild(root) else self.approval = true;
     }
 
     pub fn confirmBuild(self: *Workbench, root: []const u8, approved: bool) void {
