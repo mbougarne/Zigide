@@ -1,35 +1,39 @@
 //! Built-in Zig task process on the first-release POSIX target. The caller
 //! polls from the application thread. Pipes are read only when ready.
 const std = @import("std");
+const builtin = @import("builtin");
 const posix = std.posix;
+const TaskOutput = @import("ports").TaskOutput;
+
+pub const arguments = [_][]const u8{ "build", "-j2" };
+const grace_ns = 300 * std.time.ns_per_ms;
+const drain_ns = 500 * std.time.ns_per_ms;
 
 pub const Output = struct {
     buffer: [64 * 1024]u8 = undefined,
     len: usize = 0,
     dropped: usize = 0,
+    new_line: bool = true,
 
     pub fn slice(self: *const Output) []const u8 {
         return self.buffer[0..self.len];
-    }
-
-    fn append(self: *Output, input: []const u8) void {
-        const keep = @min(input.len, self.buffer.len - self.len);
-        @memcpy(self.buffer[self.len..][0..keep], input[0..keep]);
-        self.len += keep;
-        self.dropped +|= input.len - keep;
     }
 };
 
 pub const Build = struct {
     io: std.Io,
     child: ?std.process.Child = null,
-    deadline: i96 = 0,
+    deadline: ?i96 = null,
     stopping: ?Stop = null,
     forced: bool = false,
     state: State = .idle,
     completion: ?Completion = null,
     stdout: Output = .{},
     stderr: Output = .{},
+    line_starts: [160]LineStart = undefined,
+    line_count: usize = 0,
+    omitted_lines: bool = false,
+    pipes_cut_short: bool = false,
 
     pub const State = enum { idle, running, stopping, finished };
     pub const Completion = union(enum) {
@@ -40,16 +44,26 @@ pub const Build = struct {
         failed: anyerror,
     };
     const Stop = enum { cancel, timeout };
+    const LineStart = struct { stream: TaskOutput.Stream, offset: u16 };
 
-    pub fn start(self: *Build, allocator: std.mem.Allocator, executable: []const u8, root: []const u8, parent: *const std.process.Environ.Map) !void {
+    pub fn start(self: *Build, allocator: std.mem.Allocator, executable: []const u8, root: []const u8, parent: *const std.process.Environ.Map, timeout_ns: ?i96) !void {
         if (self.child != null) return error.BuildInProgress;
         if (!std.fs.path.isAbsolute(executable) or !std.fs.path.isAbsolute(root)) return error.InvalidBuildPath;
-        const directory = try std.Io.Dir.openDirAbsolute(self.io, root, .{ .follow_symlinks = false });
+        const directory = std.Io.Dir.openDirAbsolute(self.io, root, .{ .follow_symlinks = false }) catch |err| switch (err) {
+            error.FileNotFound, error.NotDir, error.SymLinkLoop => return error.InvalidBuildDirectory,
+            error.AccessDenied, error.PermissionDenied => return error.BuildDirectoryDenied,
+            else => return err,
+        };
         defer directory.close(self.io);
         var actual: [std.Io.Dir.max_path_bytes]u8 = undefined;
         const length = try directory.realPath(self.io, &actual);
         if (!std.mem.eql(u8, root, actual[0..length])) return error.WorkspaceMoved;
-        if ((try directory.statFile(self.io, "build.zig", .{ .follow_symlinks = false })).kind != .file) return error.NoBuildFile;
+        const build_file = directory.statFile(self.io, "build.zig", .{ .follow_symlinks = false }) catch |err| switch (err) {
+            error.FileNotFound => return error.NoBuildFile,
+            error.AccessDenied, error.PermissionDenied => return error.BuildDirectoryDenied,
+            else => return err,
+        };
+        if (build_file.kind != .file) return error.NoBuildFile;
         var env = std.process.Environ.Map.init(allocator);
         defer env.deinit();
         for ([_][]const u8{ "HOME", "TMPDIR", "LANG", "LC_ALL" }) |key| {
@@ -58,10 +72,16 @@ pub const Build = struct {
         try env.put("PATH", "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin");
         try env.put("NO_COLOR", "1");
         try env.put("TERM", "dumb");
-        try self.spawn(&.{ executable, "build", "-j2" }, .{ .dir = directory }, &env, 120 * std.time.ns_per_s);
+        const argv = [_][]const u8{executable} ++ arguments;
+        self.spawn(&argv, .{ .dir = directory }, &env, timeout_ns) catch |err| switch (err) {
+            error.FileNotFound, error.NotDir => return error.BuildExecutableMissing,
+            error.AccessDenied, error.PermissionDenied => return error.BuildExecutableDenied,
+            error.InvalidExe, error.IsDir => return error.InvalidBuildExecutable,
+            else => return err,
+        };
     }
 
-    fn spawn(self: *Build, argv: []const []const u8, cwd: std.process.Child.Cwd, env: ?*const std.process.Environ.Map, timeout_ns: i96) !void {
+    fn spawn(self: *Build, argv: []const []const u8, cwd: std.process.Child.Cwd, env: ?*const std.process.Environ.Map, timeout_ns: ?i96) !void {
         self.child = try std.process.spawn(self.io, .{
             .argv = argv,
             .cwd = cwd,
@@ -71,15 +91,27 @@ pub const Build = struct {
             .stdout = .pipe,
             .stderr = .pipe,
         });
-        self.stdout.len = 0;
-        self.stdout.dropped = 0;
-        self.stderr.len = 0;
-        self.stderr.dropped = 0;
+        errdefer self.deinit();
+        try nonblocking(self.child.?.stdout.?.handle);
+        try nonblocking(self.child.?.stderr.?.handle);
+        self.stdout = .{};
+        self.stderr = .{};
+        self.line_count = 0;
+        self.omitted_lines = false;
+        self.pipes_cut_short = false;
         self.completion = null;
         self.state = .running;
         self.stopping = null;
         self.forced = false;
-        self.deadline = self.now() + timeout_ns;
+        self.deadline = if (timeout_ns) |duration| self.now() + duration else null;
+    }
+
+    fn nonblocking(fd: posix.fd_t) !void {
+        const flags = posix.system.fcntl(fd, posix.F.GETFL);
+        if (posix.errno(flags) != .SUCCESS) return error.BuildPipeSetupFailed;
+        const mask = @as(u32, @bitCast(posix.O{ .NONBLOCK = true }));
+        const result = posix.system.fcntl(fd, posix.F.SETFL, @as(c_int, @intCast(flags)) | @as(c_int, @intCast(mask)));
+        if (posix.errno(result) != .SUCCESS) return error.BuildPipeSetupFailed;
     }
 
     fn now(self: *const Build) i96 {
@@ -90,11 +122,15 @@ pub const Build = struct {
         self.beginStop(.cancel);
     }
 
+    pub fn timedOut(self: *const Build) bool {
+        return self.stopping == .timeout;
+    }
+
     fn beginStop(self: *Build, reason: Stop) void {
         if (self.stopping != null or self.child == null) return;
         self.state = .stopping;
         self.stopping = reason;
-        self.deadline = self.now() + 300 * std.time.ns_per_ms;
+        self.deadline = self.now() + grace_ns;
         self.signalGroup(.TERM) catch |err| self.fail(err);
     }
 
@@ -118,16 +154,47 @@ pub const Build = struct {
                 .{ .fd = if (child.stderr) |file| file.handle else -1, .events = posix.POLL.IN, .revents = 0 },
             };
             if (try posix.poll(&fds, 0) == 0) break;
-            if (fds[0].revents != 0) try drain(self.io, &child.stdout, &self.stdout, fds[0].revents);
-            if (fds[1].revents != 0) try drain(self.io, &child.stderr, &self.stderr, fds[1].revents);
+            if (fds[0].revents != 0) try self.drain(&child.stdout, .stdout, fds[0].revents);
+            if (fds[1].revents != 0) try self.drain(&child.stderr, .stderr, fds[1].revents);
         }
-        if (child.stdout == null and child.stderr == null and try self.reap()) return;
-        if (self.now() < self.deadline) return;
+        if (child.stdout == null and child.stderr == null and !try groupAlive(child.id.?) and try self.reap()) return;
+        const deadline = self.deadline orelse return;
+        const instant = self.now();
+        if (instant < deadline) return;
         if (self.stopping == null) {
             self.beginStop(.timeout);
         } else if (!self.forced) {
+            // The grace period also bounds draining an inherited pipe held by
+            // a process that left the task group.
+            if (builtin.os.tag == .macos and !try groupAlive(child.id.?)) {
+                self.closePipes(child);
+                if (try self.reap()) return;
+            }
             try self.signalGroup(.KILL);
+            posix.kill(child.id.?, .KILL) catch |err| switch (err) {
+                error.ProcessNotFound => {},
+                else => return err,
+            };
             self.forced = true;
+            self.deadline = instant + drain_ns;
+        } else {
+            self.closePipes(child);
+            _ = try self.reap();
+        }
+    }
+
+    fn groupAlive(id: posix.pid_t) !bool {
+        if (builtin.os.tag == .macos) return @import("macos_process_group.zig").hasLiveMember(id);
+        return false;
+    }
+
+    fn closePipes(self: *Build, child: *std.process.Child) void {
+        for ([_]*?std.Io.File{ &child.stdout, &child.stderr }) |pipe| {
+            if (pipe.*) |file| {
+                file.close(self.io);
+                pipe.* = null;
+                self.pipes_cut_short = true;
+            }
         }
     }
 
@@ -137,6 +204,11 @@ pub const Build = struct {
         if (result == 0) return false;
         if (result < 0) switch (posix.errno(result)) {
             .INTR => return false,
+            .CHILD => {
+                self.closePipes(&self.child.?);
+                self.child = null;
+                return error.BuildChildUnavailable;
+            },
             else => |err| return posix.unexpectedErrno(err),
         };
         self.child = null;
@@ -146,10 +218,11 @@ pub const Build = struct {
             .timeout => .{ .timed_out = self.forced },
         } else if (posix.W.IFEXITED(value)) .{ .exited = posix.W.EXITSTATUS(value) } else if (posix.W.IFSIGNALED(value)) .{ .signal = @intFromEnum(posix.W.TERMSIG(value)) } else .{ .failed = error.UnknownProcessStatus };
         self.state = .finished;
+        self.deadline = null;
         return true;
     }
 
-    fn drain(io: std.Io, file: *?std.Io.File, output: *Output, events: i16) !void {
+    fn drain(self: *Build, file: *?std.Io.File, stream_name: TaskOutput.Stream, events: i16) !void {
         const stream = file.* orelse return;
         if (events & posix.POLL.NVAL != 0) return error.InvalidBuildPipe;
         if (events & (posix.POLL.IN | posix.POLL.HUP | posix.POLL.ERR) == 0) return;
@@ -159,9 +232,44 @@ pub const Build = struct {
             else => return err,
         };
         if (count == 0) {
-            stream.close(io);
+            stream.close(self.io);
             file.* = null;
-        } else output.append(buffer[0..count]);
+        } else self.capture(stream_name, buffer[0..count]);
+    }
+
+    fn capture(self: *Build, stream: TaskOutput.Stream, input: []const u8) void {
+        const output = if (stream == .stdout) &self.stdout else &self.stderr;
+        const keep = @min(input.len, output.buffer.len - output.len);
+        const retained = input[0..keep];
+        var offset: usize = 0;
+        while (offset < retained.len) {
+            if (output.new_line) {
+                if (self.line_count < self.line_starts.len) {
+                    self.line_starts[self.line_count] = .{ .stream = stream, .offset = @intCast(output.len + offset) };
+                    self.line_count += 1;
+                } else self.omitted_lines = true;
+            }
+            const end = std.mem.indexOfScalarPos(u8, retained, offset, '\n');
+            output.new_line = end != null;
+            offset = if (end) |nl| nl + 1 else retained.len;
+        }
+        @memcpy(output.buffer[output.len..][0..keep], retained);
+        output.len += keep;
+        output.dropped +|= input.len - keep;
+    }
+
+    pub fn outputLines(self: *const Build, arena: std.mem.Allocator) []const TaskOutput.Line {
+        const lines = arena.alloc(TaskOutput.Line, self.line_count) catch return &.{};
+        for (lines, self.line_starts[0..self.line_count]) |*line, entry| {
+            const raw = (if (entry.stream == .stdout) self.stdout.slice() else self.stderr.slice())[entry.offset..];
+            const end = std.mem.indexOfScalar(u8, raw, '\n') orelse raw.len;
+            line.* = .{ .stream = entry.stream, .bytes = raw[0..end] };
+        }
+        return lines;
+    }
+
+    pub fn outputIncomplete(self: *const Build) bool {
+        return self.omitted_lines or self.pipes_cut_short or self.stdout.dropped != 0 or self.stderr.dropped != 0;
     }
 
     fn fail(self: *Build, err: anyerror) void {
@@ -172,14 +280,8 @@ pub const Build = struct {
 
     pub fn deinit(self: *Build) void {
         if (self.child) |*child| {
-            self.signalGroup(.KILL) catch {
-                child.kill(self.io);
-                self.child = null;
-                return;
-            };
-            _ = child.wait(self.io) catch {
-                child.kill(self.io);
-            };
+            self.signalGroup(.KILL) catch {};
+            child.kill(self.io);
             self.child = null;
         }
     }
@@ -222,10 +324,108 @@ test "local task reports output, completion, and cancellation while polled" {
     try waitForTest(&build);
     if (build.completion.? == .failed) return build.completion.?.failed;
     try std.testing.expectEqual(.cancelled, std.meta.activeTag(build.completion.?));
+    try std.testing.expect(!build.completion.?.cancelled);
     try build.spawn(&.{ "/bin/sleep", "8" }, .inherit, null, 25 * std.time.ns_per_ms);
     try waitForTest(&build);
     if (build.completion.? == .failed) return build.completion.?.failed;
     try std.testing.expectEqual(.timed_out, std.meta.activeTag(build.completion.?));
+    try std.testing.expect(!build.completion.?.timed_out);
+}
+
+test "captured lines retain stream observation order and reconstruct split UTF-8" {
+    var build: Build = .{ .io = std.testing.io };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    build.capture(.stdout, "\xd8");
+    build.capture(.stderr, "error\n");
+    build.capture(.stdout, "\xb3لام\nlast\n");
+    const lines = build.outputLines(arena.allocator());
+    try std.testing.expectEqual(@as(usize, 3), lines.len);
+    try std.testing.expectEqual(.stdout, lines[0].stream);
+    try std.testing.expectEqualStrings("سلام", lines[0].bytes);
+    try std.testing.expectEqual(.stderr, lines[1].stream);
+    try std.testing.expectEqualStrings("error", lines[1].bytes);
+    try std.testing.expectEqualStrings("last", lines[2].bytes);
+}
+
+test "simultaneous pipe floods remain bounded and yield before completion" {
+    const io = std.testing.io;
+    const fixture = @import("task_test_options").task_child;
+    var build: Build = .{ .io = io };
+    defer build.deinit();
+    try build.spawn(&.{ fixture, "flood" }, .inherit, null, 8 * std.time.ns_per_s);
+    var live_output = false;
+    const until = build.now() + 5 * std.time.ns_per_s;
+    while (build.state != .finished and build.now() < until) {
+        build.tick();
+        live_output = live_output or (build.state == .running and (build.stdout.len != 0 or build.stderr.len != 0));
+        try std.Io.sleep(io, .fromMilliseconds(2), .awake);
+    }
+    try std.testing.expectEqual(Build.State.finished, build.state);
+    try std.testing.expectEqual(Build.Completion{ .exited = 0 }, build.completion.?);
+    try std.testing.expect(live_output);
+    for ([_]*const Output{ &build.stdout, &build.stderr }) |output| {
+        try std.testing.expectEqual(output.buffer.len, output.len);
+        try std.testing.expectEqual(256 * 1024 + 1, output.len + output.dropped);
+    }
+    try std.testing.expect(build.outputIncomplete());
+    try std.testing.expect(build.child == null);
+}
+
+test "cancel and timeout stop an orphaned same-group descendant with closed pipes" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const io = std.testing.io;
+    const fixture = @import("task_test_options").task_child;
+    var build: Build = .{ .io = io };
+    defer build.deinit();
+    for ([_]Build.Stop{ .cancel, .timeout }) |reason| {
+        try build.spawn(&.{ fixture, "descendant" }, .inherit, null, null);
+        const group = build.child.?.id.?;
+        const until = build.now() + 3 * std.time.ns_per_s;
+        while (build.now() < until) {
+            build.tick();
+            const child = build.child orelse return error.DescendantEscapedCompletion;
+            if (child.stdout == null and child.stderr == null) break;
+            try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+        }
+        try std.testing.expectEqual(Build.State.running, build.state);
+        try std.testing.expect(build.child.?.stdout == null and build.child.?.stderr == null);
+        try std.testing.expect(std.mem.startsWith(u8, build.stdout.slice(), "descendant ready "));
+        if (reason == .cancel) build.cancel() else build.deadline = build.now() + 25 * std.time.ns_per_ms;
+        try waitForTest(&build);
+        const expected: Build.Completion = if (reason == .cancel) .{ .cancelled = true } else .{ .timed_out = true };
+        try std.testing.expectEqual(expected, build.completion.?);
+        try std.testing.expect(!try Build.groupAlive(group));
+    }
+}
+
+test "spawn failures distinguish executable, directory and permissions and leave no handles" {
+    const io = std.testing.io;
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig", .data = "" });
+    var path: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root = path[0..try tmp.dir.realPath(io, &path)];
+    const missing = try std.fs.path.join(a, &.{ root, "missing" });
+    defer a.free(missing);
+    const unexecutable = try std.fs.path.join(a, &.{ root, "build.zig" });
+    defer a.free(unexecutable);
+    var env = std.process.Environ.Map.init(a);
+    defer env.deinit();
+    var build: Build = .{ .io = io };
+    defer build.deinit();
+    try std.testing.expectError(error.InvalidBuildDirectory, build.start(a, "/bin/sleep", missing, &env, null));
+    try std.testing.expectError(error.BuildExecutableMissing, build.start(a, missing, root, &env, null));
+    try std.testing.expectError(error.BuildExecutableDenied, build.start(a, unexecutable, root, &env, null));
+    try std.testing.expect(build.child == null);
+    const fixture = @import("task_test_options").task_child;
+    try build.spawn(&.{ fixture, "exit" }, .inherit, null, null);
+    try waitForTest(&build);
+    try std.testing.expectEqual(Build.Completion{ .exited = 7 }, build.completion.?);
+    try build.spawn(&.{ fixture, "signal" }, .inherit, null, null);
+    try waitForTest(&build);
+    try std.testing.expectEqual(Build.Completion{ .signal = @intFromEnum(posix.SIG.TERM) }, build.completion.?);
 }
 
 fn waitForTest(build: *Build) !void {

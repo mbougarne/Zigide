@@ -2744,6 +2744,31 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "9b095fee-5fa1-4931-915b-06b9d319c784",
+      "timestamp": "2026-12-05T21:08:03Z",
+      "kind": "task-and-process-service-completion",
+      "summary": "Complete bounded build streaming, process groups, and task deadlines",
+      "intentTags": ["Zig", "macOS", "task", "process-group", "timeout", "Arabic"],
+      "conversation": "conversations/2026-12-05-21-08-03-9b095fee-5fa1-4931-915b-06b9d319c784.md",
+      "research": "researches/2026-12-05-21-08-03-9b095fee-5fa1-4931-915b-06b9d319c784.md",
+      "commands": "commands/2026-12-05-21-08-03-9b095fee-5fa1-4931-915b-06b9d319c784.md",
+      "artifacts": ["src/adapters/local_build.zig", "src/adapters/macos_process_group.zig", "tests/fixtures/task-process/README.md", "tickets/task-and-process-service.md"],
+      "decisions": [
+        "Keep the process group leader waitable while draining output and stopping group members",
+        "Preserve observed output order and document per-stream and display limits"
+      ],
+      "verification": [
+        "Local suite passed 185 tests with real pipe floods and process-group fixtures",
+        "Signed Mac app surfaced live output, graceful and forced cancellation, and a separate timeout result",
+        "Neither resistant descendant remained active after the stop",
+        "The Arabic sample built and printed its expected greeting"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }

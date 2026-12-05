@@ -574,7 +574,8 @@ const Host = struct {
         const root = state.workspace.session.root orelse return;
         state.message = null;
         const dirty = workspaceEdits(root.path, false) catch unreachable;
-        state.workbench.beginBuild(root.path, dirty != 0);
+        const timeout = state.configuration.settings.get(.build_timeout_seconds).value.integer;
+        state.workbench.beginBuild(root.path, dirty != 0, @intCast(timeout));
     }
 
     pub fn confirmBuild(choice: shell.BuildChoice) void {
@@ -646,10 +647,10 @@ const Host = struct {
                 .executable = work.executable.?,
                 .trust_required = work.trusted != session.generation,
                 .unsaved = workspaceEdits(session.root.?.path, false) catch unreachable,
+                .timeout_seconds = work.build_timeout_seconds,
             } else null,
-            .stdout = if (current_build) work.build.stdout.slice() else "",
-            .stderr = if (current_build) work.build.stderr.slice() else "",
-            .output_truncated = current_build and (work.build.stdout.dropped != 0 or work.build.stderr.dropped != 0),
+            .build_lines = if (current_build) work.build.outputLines(arena) else &.{},
+            .output_truncated = current_build and work.build.outputIncomplete(),
             .prompt = state.pending != null,
             .reload_prompt = if (state.pending) |intent| intent == .reload else false,
             .recovery_prompt = if (state.inspection) |inspection| switch (inspection.status) {

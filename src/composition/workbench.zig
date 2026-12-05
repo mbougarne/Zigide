@@ -21,6 +21,7 @@ pub const Workbench = struct {
     build: adapters.LocalBuild.Build,
     build_generation: ?u64 = null,
     build_started_at: i96 = 0,
+    build_timeout_seconds: u16 = 120,
     executable: ?[]u8 = null,
     trusted: ?u64 = null,
     approval: bool = false,
@@ -102,9 +103,10 @@ pub const Workbench = struct {
         self.search_failure = error.WorkspaceChanged;
     }
 
-    pub fn beginBuild(self: *Workbench, root: []const u8, has_unsaved_files: bool) void {
+    pub fn beginBuild(self: *Workbench, root: []const u8, has_unsaved_files: bool, timeout_seconds: u16) void {
+        if (self.build.child != null or self.approval) return;
         self.build_failure = null;
-        if (self.build.child != null) return;
+        self.build_timeout_seconds = timeout_seconds;
         if (self.executable == null) {
             self.executable = adapters.LocalBuild.findZig(self.allocator, self.io, self.environment) catch |err| {
                 self.build_failure = err;
@@ -129,7 +131,8 @@ pub const Workbench = struct {
     fn startBuild(self: *Workbench, root: []const u8) void {
         self.build_generation = null;
         self.build_started_at = std.Io.Clock.real.now(self.io).nanoseconds;
-        self.build.start(self.allocator, self.executable.?, root, self.environment) catch |err| {
+        const timeout_ns: ?i96 = if (self.build_timeout_seconds == 0) null else @as(i96, self.build_timeout_seconds) * std.time.ns_per_s;
+        self.build.start(self.allocator, self.executable.?, root, self.environment, timeout_ns) catch |err| {
             self.build_failure = err;
             return;
         };
@@ -218,22 +221,25 @@ pub const Workbench = struct {
 
     pub fn buildStatus(self: *const Workbench, a: std.mem.Allocator) []const u8 {
         if (self.build_failure) |err| return switch (err) {
-            error.ZigNotFound => "Zig executable not found.",
+            error.ZigNotFound, error.BuildExecutableMissing => "Zig executable not found.",
             error.ExecutableInsideWorkspace => "Use a Zig executable installed outside the workspace.",
-            error.FileNotFound, error.NoBuildFile => "The workspace needs a regular build.zig file.",
-            error.AccessDenied, error.PermissionDenied => "Permission denied while starting the Zig build.",
+            error.NoBuildFile => "The workspace needs a regular build.zig file.",
+            error.InvalidBuildDirectory, error.WorkspaceMoved => "The build directory moved or is unavailable. Reopen the workspace.",
+            error.BuildDirectoryDenied => "Permission denied while opening the build directory.",
+            error.BuildExecutableDenied => "Permission denied while launching Zig.",
+            error.InvalidBuildExecutable => "The Zig executable could not be run.",
             else => "Unable to start or collect the Zig build.",
         };
         if (self.build_generation != self.generation) return "No build run";
         return switch (self.build.state) {
             .idle => "No build run",
             .running => "Building saved files…",
-            .stopping => "Stopping build…",
+            .stopping => if (self.build.timedOut()) "Build deadline reached. Stopping…" else "Stopping build…",
             .finished => switch (self.build.completion orelse unreachable) {
                 .exited => |code| if (code == 0) "Build succeeded" else std.fmt.allocPrint(a, "Build failed (exit {d})", .{code}) catch "Build failed",
                 .signal => |code| std.fmt.allocPrint(a, "Build stopped (signal {d})", .{code}) catch "Build stopped",
-                .cancelled => "Build cancelled",
-                .timed_out => "Build timed out",
+                .cancelled => |forced| if (forced) "Build cancelled (forced stop)" else "Build cancelled (graceful stop)",
+                .timed_out => |forced| if (forced) "Build timed out (forced stop)" else "Build timed out (graceful stop)",
                 .failed => "Could not complete the build process.",
             },
         };

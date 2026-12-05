@@ -14,6 +14,7 @@ pub const status = @import("application").status;
 pub const work_loop = @import("application").work_loop;
 pub const keybindings = @import("application").configuration.keybindings;
 pub const Clipboard = @import("ports").Clipboard;
+pub const TaskOutput = @import("ports").TaskOutput;
 
 test {
     _ = shell;
