@@ -13,3 +13,8 @@ pub const configuration_commands = @import("config/commands.zig");
 test {
     _ = configuration;
 }
+
+pub const recovery = @import("recovery.zig");
+test {
+    _ = recovery;
+}

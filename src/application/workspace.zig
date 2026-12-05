@@ -9,6 +9,7 @@ pub const Workspace = struct {
     session: workspace.Session,
     resources: ports.Resources,
     files: ?ports.SafeFiles = null,
+    recovery: ?*@import("recovery.zig").Recovery = null,
     last_failure: ?Failure = null,
 
     pub fn init(allocator: std.mem.Allocator, resources: ports.Resources) Workspace {
@@ -50,6 +51,7 @@ pub const Workspace = struct {
             if (err == error.ExternalChange) try self.session.externalChange(id);
             return @as(anyerror!void, err);
         };
+        if (self.recovery) |recovery| recovery.saved(id);
     }
     /// inspect returns owned disk bytes without changing either side. A dirty
     /// reload requires a separate discard confirmation supplied by the caller.
@@ -66,6 +68,7 @@ pub const Workspace = struct {
         defer disk.deinit();
         if (decision == .reload) {
             try self.session.reload(id, disk.bytes, disk.stamp, discard_dirty);
+            if (self.recovery) |recovery| recovery.saved(id);
         } else {
             // Overwrite consent is scoped to this observed disk revision. A
             // later external write still conflicts during the save transaction.
@@ -73,6 +76,7 @@ pub const Workspace = struct {
             var target = try ports.Resource.initCanonical(self.session.allocator, view.resource);
             defer target.deinit();
             try self.session.persist(id, target, &context, Overwrite.write);
+            if (self.recovery) |recovery| recovery.saved(id);
         }
         return null;
     }
@@ -90,11 +94,13 @@ pub const Workspace = struct {
     }
     pub fn close(self: *Workspace, policy: ?workspace.ClosePolicy) !void {
         try self.session.closeWorkspace(.workspace_close, policy);
+        if (self.recovery) |recovery| recovery.cleanupClosed();
     }
     /// Complete this admission step before Context.shutdown closes commands.
     /// Cancellation leaves the application and session available for editing.
     pub fn prepareShutdown(self: *Workspace, policy: ?workspace.ClosePolicy) !void {
         try self.session.closeWorkspace(.shutdown, policy);
+        if (self.recovery) |recovery| recovery.cleanupClosed();
     }
     pub fn open(self: *Workspace, base: []const u8, path: []const u8, policy: ?workspace.ClosePolicy) !void {
         self.last_failure = null;
@@ -107,6 +113,11 @@ pub const Workspace = struct {
             self.last_failure = .{ .operation = .open_workspace, .cause = err };
             return err;
         };
+        if (self.recovery) |recovery| recovery.cleanupClosed();
+    }
+    pub fn closeDocument(self: *Workspace, id: workspace.DocumentId, policy: ?workspace.ClosePolicy) !void {
+        try self.session.closeDocument(id, policy);
+        if (self.recovery) |recovery| recovery.cleanupClosed();
     }
     pub fn openDocument(self: *Workspace, path: []const u8, bytes: []const u8) !workspace.DocumentId {
         self.last_failure = null;

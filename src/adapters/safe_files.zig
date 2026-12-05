@@ -31,7 +31,7 @@ pub const LocalFiles = struct {
     fn fail(self: *LocalFiles, err: anyerror) void {
         self.last_failure = .{ .stage = self.stage, .cause = err, .committed = self.committed };
     }
-    fn stamp(stat: std.Io.File.Stat) ports.FileStamp {
+    pub fn stamp(stat: std.Io.File.Stat) ports.FileStamp {
         return .{ .inode = @intCast(stat.inode), .size = stat.size, .mtime = stat.mtime.nanoseconds, .ctime = stat.ctime.nanoseconds, .mode = @intCast(stat.permissions.toMode()) };
     }
     fn regular(stat: std.Io.File.Stat) !void {
@@ -39,13 +39,17 @@ pub const LocalFiles = struct {
     }
     fn read(raw: *anyopaque, allocator: std.mem.Allocator, path: []const u8) !ports.FileData {
         const self: *LocalFiles = @ptrCast(@alignCast(raw));
+        return self.readAt(allocator, .cwd(), path);
+    }
+
+    pub fn readAt(self: *LocalFiles, allocator: std.mem.Allocator, dir: std.Io.Dir, path: []const u8) !ports.FileData {
         self.last_failure = null;
         self.committed = false;
         errdefer |err| self.fail(err);
         try self.at(.read);
         // NONBLOCK prevents a raced-in FIFO from hanging admission. NOFOLLOW
         // rejects a replaced symlink; existing aliases are resolved upstream.
-        const fd = try std.posix.openat(std.posix.AT.FDCWD, path, .{ .ACCMODE = .RDONLY, .NONBLOCK = true, .NOFOLLOW = true, .CLOEXEC = true }, 0);
+        const fd = try std.posix.openat(dir.handle, path, .{ .ACCMODE = .RDONLY, .NONBLOCK = true, .NOFOLLOW = true, .CLOEXEC = true }, 0);
         const file: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = true } };
         defer file.close(self.io);
         const before = try file.stat(self.io);
@@ -64,7 +68,7 @@ pub const LocalFiles = struct {
         }
         const after = try file.stat(self.io);
         if (!stamp(before).eql(stamp(after)) or bytes.items.len != after.size) return error.ExternalChange;
-        const named = try std.Io.Dir.cwd().statFile(self.io, path, .{ .follow_symlinks = false });
+        const named = try dir.statFile(self.io, path, .{ .follow_symlinks = false });
         if (!stamp(after).eql(stamp(named))) return error.ExternalChange;
         if (!std.unicode.utf8ValidateSlice(bytes.items)) return error.InvalidUtf8;
         return .{ .allocator = allocator, .bytes = try bytes.toOwnedSlice(allocator), .stamp = stamp(after) };

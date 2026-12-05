@@ -72,3 +72,32 @@ pub const SafeFiles = struct {
     destination: *const fn (*anyopaque, std.mem.Allocator, []const u8, []const u8) anyerror!Resource,
     save: *const fn (*anyopaque, []const u8, []const u8, ?FileStamp) anyerror!FileStamp,
 };
+
+pub const RecoveryId = struct {
+    session: [16]u8,
+    document: u64,
+};
+pub const RecoveryStage = struct {
+    key: RecoveryId,
+    nonce: [16]u8,
+};
+pub const RecoveryEntry = union(enum) {
+    snapshot: RecoveryId,
+    staging: RecoveryStage,
+};
+pub const RecoveryListing = struct {
+    entries: []RecoveryEntry,
+    truncated: bool,
+};
+/// Worker staging writes an exclusive, synced private file. Application-thread
+/// publication is a same-directory rename after the final liveness check.
+pub const RecoveryStore = struct {
+    context: *anyopaque,
+    list: *const fn (*anyopaque, std.mem.Allocator) anyerror!RecoveryListing,
+    read: *const fn (*anyopaque, std.mem.Allocator, RecoveryId) anyerror!FileData,
+    stage: *const fn (*anyopaque, RecoveryId, []const u8) anyerror!RecoveryStage,
+    publish: *const fn (*anyopaque, RecoveryStage) anyerror!FileStamp,
+    abandon: *const fn (*anyopaque, RecoveryStage) anyerror!void,
+    remove: *const fn (*anyopaque, RecoveryId, FileStamp) anyerror!void,
+    prune: *const fn (*anyopaque, RecoveryStage, i96) anyerror!bool,
+};

@@ -27,3 +27,9 @@ test {
 
 pub const LocalFiles = @import("safe_files.zig").LocalFiles;
 pub const FileStage = @import("safe_files.zig").Stage;
+
+pub const LocalRecovery = @import("local_recovery.zig").LocalRecovery;
+pub const RecoveryCheckpoint = @import("local_recovery.zig").Checkpoint;
+test {
+    _ = @import("local_recovery.zig");
+}

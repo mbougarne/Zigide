@@ -137,6 +137,20 @@ pub fn build(b: *std.Build) void {
     configuration_step.dependOn(&run_application_tests.step);
     configuration_step.dependOn(&run_configuration_tests.step);
 
+    const recovery_child_module = b.createModule(.{ .root_source_file = b.path("tests/fixtures/recovery_child.zig"), .target = target, .optimize = optimize });
+    for ([_][]const u8{ "application", "adapters" }) |name| recovery_child_module.addImport(name, modules.get(name).?);
+    const recovery_child = b.addExecutable(.{ .name = "recovery-child", .root_module = recovery_child_module });
+    const recovery_options = b.addOptions();
+    recovery_options.addOptionPath("recovery_child", recovery_child.getEmittedBin());
+    const recovery_module = b.createModule(.{ .root_source_file = b.path("tests/recovery.zig"), .target = target, .optimize = optimize });
+    for ([_][]const u8{ "application", "adapters", "foundation", "ports", "workspace" }) |name| recovery_module.addImport(name, modules.get(name).?);
+    recovery_module.addOptions("build_options", recovery_options);
+    const recovery_tests = b.addTest(.{ .root_module = recovery_module });
+    const run_recovery_tests = b.addRunArtifact(recovery_tests);
+    const recovery_step = b.step("recovery-test", "Run recovery format, cadence, divergence and process-crash fixtures");
+    recovery_step.dependOn(&run_application_tests.step);
+    recovery_step.dependOn(&run_recovery_tests.step);
+
     const protocol_child_module = b.createModule(.{ .root_source_file = b.path("tests/fixtures/protocol_child.zig"), .target = target, .optimize = optimize });
     protocol_child_module.addImport("adapters", modules.get("adapters").?);
     const protocol_child = b.addExecutable(.{ .name = "protocol-child", .root_module = protocol_child_module });
@@ -210,6 +224,7 @@ pub fn build(b: *std.Build) void {
     integration_test_step.dependOn(&run_integration_tests.step);
     integration_test_step.dependOn(&run_file_io_tests.step);
     integration_test_step.dependOn(&run_configuration_tests.step);
+    integration_test_step.dependOn(&run_recovery_tests.step);
 
     const test_step = b.step("test", "Run repository, unit, integration, and module-boundary tests");
     test_step.dependOn(&run_tests.step);
@@ -222,6 +237,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_adapter_tests.step);
     test_step.dependOn(&run_command_tests.step);
     test_step.dependOn(configuration_step);
+    test_step.dependOn(recovery_step);
     test_step.dependOn(workspace_test_step);
     test_step.dependOn(text_test_step);
 
