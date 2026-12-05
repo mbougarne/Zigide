@@ -540,6 +540,7 @@ pub fn App(comptime Host: type) type {
         fn closePalette() void {
             palette_open = false;
             palette_pending = null;
+            dvui.focusSubwindow(dvui.currentWindow().data().id, null);
             move_focus = true;
         }
 
@@ -580,9 +581,12 @@ pub fn App(comptime Host: type) type {
                 .tab_index = 0,
                 .label = .{ .text = "Search commands" },
             });
-            if (palette_focus) {
+            if (palette_focus or dvui.focusedSubwindowId() != modal.data().id) {
+                dvui.focusSubwindow(modal.data().id, null);
                 dvui.focusWidget(query.data().id, modal.data().id, null);
-                palette_focus = false;
+                // The floating window hides its first frame while it sizes.
+                // Keep the focus request until the field has a visible rect.
+                palette_focus = !query.data().visible();
             }
             const results = Host.paletteEntries(dvui.currentWindow().arena(), query.textGet());
             if (query.text_changed) palette_selection = 0;
