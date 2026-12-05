@@ -42,6 +42,14 @@ pub const Scheduler = struct {
     post: *const fn (*anyopaque, Task) Error!void,
 };
 
+/// A read returns caller-owned UTF-8 bytes up to the requested limit.
+/// A successful write copies the value before returning.
+pub const Clipboard = struct {
+    context: *anyopaque,
+    read: *const fn (*anyopaque, std.mem.Allocator, usize) anyerror![]u8,
+    write: *const fn (*anyopaque, []const u8) anyerror!void,
+};
+
 pub const Resource = @import("workspace").Resource;
 pub const ResourceKind = enum { folder, file };
 pub const ResourceError = error{ NotFound, AccessDenied, NotDirectory, NotFile, InvalidPath, Unavailable, OutOfMemory };

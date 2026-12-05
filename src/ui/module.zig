@@ -6,6 +6,10 @@ comptime {
 }
 
 pub const shell = @import("shell.zig");
+pub const editor = @import("application").editor;
+pub const viewport = @import("application").viewport;
+pub const keybindings = @import("application").configuration.keybindings;
+pub const Clipboard = @import("ports").Clipboard;
 
 test {
     _ = shell;

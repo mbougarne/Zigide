@@ -1,12 +1,16 @@
 const std = @import("std");
 const dvui = @import("dvui");
 const ui = @import("ui").shell;
+const editor_ui = @import("editor.zig");
 const c = dvui.backend.c;
 
 extern fn zigide_watch_activation(*const fn () callconv(.c) void) ?*anyopaque;
 extern fn zigide_unwatch_activation(?*anyopaque) void;
 extern fn zigide_hide_application() void;
 extern fn zigide_startup_alert([*:0]const u8) void;
+extern fn zigide_watch_escape(*anyopaque, *const fn () callconv(.c) bool) ?*anyopaque;
+extern fn zigide_unwatch_escape(?*anyopaque) void;
+extern fn zigide_discard_marked_text(?*anyopaque) void;
 
 pub const panic = dvui.App.panic;
 pub const logFn = dvui.App.logFn;
@@ -14,6 +18,7 @@ pub const Intent = enum { close, quit };
 pub const Choice = enum { cancel, save, discard };
 pub const Pick = enum { folder, file };
 pub const File = struct { id: u64, name: []const u8, dirty: bool };
+pub const Cursor = editor_ui.Cursor;
 pub const RecoveryFile = struct { index: usize, name: []const u8 };
 pub const Model = struct {
     workspace: ?[]const u8 = null,
@@ -21,6 +26,7 @@ pub const Model = struct {
     active: ?u64 = null,
     line_count: usize = 0,
     font_size: f32 = 14,
+    tab_size: usize = 4,
     message: ?[]const u8 = null,
     prompt: bool = false,
     recoveries: []const RecoveryFile = &.{},
@@ -66,8 +72,16 @@ pub fn App(comptime Host: type) type {
         var view_generation: u64 = 0;
         var was_focused = false;
         var observed_active: ?u64 = null;
-        var editor_scroll: dvui.ScrollInfo = .{ .vertical = .given };
+        var editor: editor_ui.State = .{};
         var watch: ?*anyopaque = null;
+        var escape_watch: ?*anyopaque = null;
+        var cocoa_window: ?*anyopaque = null;
+        var editor_window_id: c.SDL_WindowID = 0;
+        var ime_cancel: std.atomic.Value(bool) = .init(false);
+        var native_mark: std.atomic.Value(bool) = .init(false);
+        var discarding_text: std.atomic.Value(bool) = .init(false);
+        var previous_filter: c.SDL_EventFilter = null;
+        var filter_context: ?*anyopaque = null;
         var frames: usize = 0;
         var previous_choice_prompt = false;
 
@@ -89,13 +103,65 @@ pub fn App(comptime Host: type) type {
             };
         }
 
-        fn initialize(_: *dvui.Window) !void {
+        fn initialize(win: *dvui.Window) !void {
             _ = c.SDL_SetAppMetadata("Zigide", "0.0.0", "org.zigide.editor");
+            Host.clipboard(editor_ui.clipboard(win));
+            editor_ui.loadFallback(win, dvui.App.main_init.?.io) catch |err| {
+                std.log.warn("The macOS editor fallback font could not load: {s}", .{@errorName(err)});
+            };
+            const window = win.backend.impl.window;
+            editor_window_id = c.SDL_GetWindowID(window);
+            cocoa_window = c.SDL_GetPointerProperty(c.SDL_GetWindowProperties(window), c.SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, null);
+            if (cocoa_window) |native| escape_watch = zigide_watch_escape(native, escape);
+            _ = c.SDL_GetEventFilter(&previous_filter, &filter_context);
+            c.SDL_SetEventFilter(filter, null);
             if (!Host.smoke()) watch = zigide_watch_activation(activated);
         }
 
-        fn deinitialize(_: *dvui.Window) void {
+        fn deinitialize(win: *dvui.Window) void {
+            Host.clipboard(null);
+            editor.deinit(win.gpa);
+            c.SDL_SetEventFilter(previous_filter, filter_context);
+            zigide_unwatch_escape(escape_watch);
             zigide_unwatch_activation(watch);
+        }
+
+        fn filter(_: ?*anyopaque, input: [*c]c.SDL_Event) callconv(.c) bool {
+            if (previous_filter) |prior| if (!prior(filter_context, input)) return false;
+            if (input.*.type == c.SDL_EVENT_TEXT_INPUT and input.*.text.windowID == editor_window_id)
+                return !discarding_text.load(.acquire);
+            if (input.*.type != c.SDL_EVENT_TEXT_EDITING or input.*.edit.windowID != editor_window_id) return true;
+            const value = input.*.edit.text;
+            if (value == null or discarding_text.load(.acquire)) return false;
+            native_mark.store(value[0] != 0, .release);
+            // The pinned DVUI SDL backend stores the preedit length as u8.
+            if (c.SDL_strlen(value) <= std.math.maxInt(u8)) return true;
+            ime_cancel.store(true, .release);
+            return false;
+        }
+
+        fn escape() callconv(.c) bool {
+            // Cocoa may consume Escape while interpreting marked text before
+            // SDL delivers a key event. Cancel via the app's own window.
+            if (!native_mark.load(.acquire) and Host.markedText().len == 0) return false;
+            // Queue Escape in order with SDL's text events. Other keystrokes
+            // in the same frame still belong to the editor.
+            var event = std.mem.zeroes(c.SDL_Event);
+            event.key.type = c.SDL_EVENT_KEY_DOWN;
+            event.key.windowID = editor_window_id;
+            event.key.key = c.SDLK_ESCAPE;
+            event.key.scancode = c.SDL_SCANCODE_ESCAPE;
+            event.key.down = true;
+            if (!c.SDL_PushEvent(&event)) ime_cancel.store(true, .release);
+            discardComposition();
+            return true;
+        }
+
+        fn discardComposition() void {
+            discarding_text.store(true, .release);
+            defer discarding_text.store(false, .release);
+            native_mark.store(false, .release);
+            zigide_discard_marked_text(cocoa_window);
         }
 
         fn activated() callconv(.c) void {
@@ -133,6 +199,13 @@ pub fn App(comptime Host: type) type {
                 }
             }
             const focused = c.SDL_GetWindowFlags(window) & c.SDL_WINDOW_INPUT_FOCUS != 0;
+            if (ime_cancel.swap(false, .acq_rel) or (was_focused and !focused and Host.markedText().len != 0)) {
+                Host.cancelMark();
+                discardComposition();
+                for (dvui.events()) |*event| if (event.evt == .text and event.evt.text.action == .value and event.evt.text.action.value.selected) {
+                    event.handled = true;
+                };
+            }
             Host.tick(was_focused and !focused);
             was_focused = focused;
             if (activation) {
@@ -158,7 +231,7 @@ pub fn App(comptime Host: type) type {
                 if (!Host.smoke()) zigide_hide_application();
             }
             if (Host.stopped()) return .close;
-            if (!hidden) draw(Host.model(win.arena()), window);
+            if (!hidden) try draw(Host.model(win.arena()), window);
             // Wake periodically for watch and recovery results even without input.
             dvui.animation(win.data().id, "shell-poll", .{ .start_time = 120_000, .end_time = 120_001 });
             if (Host.smoke()) dvui.refresh(null, @src(), null);
@@ -246,13 +319,12 @@ pub fn App(comptime Host: type) type {
             dialog.ready = true;
         }
 
-        fn draw(model: Model, window: *c.SDL_Window) void {
+        fn draw(model: Model, window: *c.SDL_Window) !void {
             const viewport = dvui.windowRect();
             const layout = ui.Layout.compute(viewport.w, viewport.h, focus.panel_visible);
             const prompted = model.prompt or model.recovery_prompt != null;
             const active_changed = model.active != observed_active;
             observed_active = model.active;
-            if (active_changed) editor_scroll.viewport.y = 0;
             if (active_changed or (previous_choice_prompt and !prompted)) {
                 focus.region = .editor;
                 move_focus = true;
@@ -260,7 +332,7 @@ pub fn App(comptime Host: type) type {
             previous_choice_prompt = prompted;
             anchors = .initFill(null);
             drawExplorer(model, window, layout.explorer);
-            drawEditor(model, window, layout.editor);
+            try drawEditor(model, window, layout.editor, !prompted);
             if (layout.panel) |rect| drawPanel(model, rect);
             drawStatus(model, layout.status);
             if (model.prompt) {
@@ -295,7 +367,7 @@ pub fn App(comptime Host: type) type {
             }
         }
 
-        fn drawEditor(model: Model, window: *c.SDL_Window, rect: ui.Rect) void {
+        fn drawEditor(model: Model, window: *c.SDL_Window, rect: ui.Rect, allow_input: bool) !void {
             var box = regionBox(@src(), "Editor", rect, 0x171d26);
             defer box.deinit();
             var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
@@ -307,25 +379,11 @@ pub fn App(comptime Host: type) type {
                 }
             }
             bar.deinit();
-            if (model.active) |active| {
+            if (Host.cursor()) |current| {
                 var font = dvui.Font.theme(.mono);
                 font.size = model.font_size;
-                const line_height = @max(1, @ceil(font.lineHeight()));
-                editor_scroll.virtual_size.h = @as(f32, @floatFromInt(model.line_count)) * line_height;
-                var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &editor_scroll }, .{ .expand = .both, .label = .{ .text = "Document viewport" } });
-                defer scroll.deinit();
-                const visible = ui.visibleLines(model.line_count, editor_scroll.viewport.y, editor_scroll.viewport.h, line_height);
-                const snapshot = Host.viewportFrame(active, visible, dvui.currentWindow().arena()) orelse return;
-                for (snapshot.lines, snapshot.first..) |line, index| {
-                    const caption = if (line.clipped) format("{s}…", .{line.text}) else line.text;
-                    dvui.labelNoFmt(@src(), caption, .{}, .{
-                        .id_extra = index,
-                        .rect = .{ .x = 0, .y = @as(f32, @floatFromInt(index)) * line_height, .w = editor_scroll.viewport.w, .h = line_height },
-                        .font = font,
-                        .color_text = color(0xe0e7f0),
-                    });
-                }
-            } else label("Open a UTF-8 file to preview it.");
+                anchors.set(.editor, try editor_ui.draw(Host, &editor, current, model.line_count, font, model.tab_size, allow_input));
+            } else label("Open a UTF-8 file to edit it.");
         }
 
         fn drawPanel(model: Model, rect: ui.Rect) void {

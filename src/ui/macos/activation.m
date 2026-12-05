@@ -1,4 +1,32 @@
 #import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
+
+void *zigide_watch_escape(void *window, bool (*cancel)(void)) {
+    NSWindow *target = (__bridge NSWindow *)window;
+    id monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown
+        handler:^NSEvent *(NSEvent *event) {
+            if (event.window == target && event.keyCode == kVK_Escape &&
+                !(event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl |
+                                         NSEventModifierFlagOption | NSEventModifierFlagShift)) && cancel()) {
+                return nil;
+            }
+            return event;
+        }];
+    return (__bridge_retained void *)monitor;
+}
+
+void zigide_unwatch_escape(void *watch) {
+    if (watch != NULL) [NSEvent removeMonitor:(__bridge_transfer id)watch];
+}
+
+void zigide_discard_marked_text(void *window) {
+    NSResponder *responder = [(__bridge NSWindow *)window firstResponder];
+    if ([responder conformsToProtocol:@protocol(NSTextInputClient)]) {
+        id<NSTextInputClient> client = (id<NSTextInputClient>)responder;
+        [NSTextInputContext.currentInputContext discardMarkedText];
+        if ([client hasMarkedText]) [client unmarkText];
+    }
+}
 
 void *zigide_watch_activation(void (*callback)(void)) {
     id observer = [NSNotificationCenter.defaultCenter

@@ -59,6 +59,15 @@ pub const Document = struct {
         if (end > start and self.storage.byteAt(end - 1) == '\r') end -= 1;
         return .{ .start = start, .end = end };
     }
+
+    /// Clamp a byte offset in either direction to a Unicode scalar boundary.
+    pub fn scalarBoundary(self: *const Document, offset_value: usize, forward: bool) usize {
+        var at = @min(offset_value, self.len());
+        while (at < self.len() and !semantics.boundary(self.storage.byteAt(at))) {
+            if (forward) at += 1 else at -= 1;
+        }
+        return at;
+    }
     pub fn read(self: *const Document, range: semantics.Range, output: []u8) !void {
         try self.storage.read(range.start, range.end, output);
     }

@@ -27,3 +27,8 @@ pub const viewport = @import("viewport.zig");
 test {
     _ = viewport;
 }
+
+pub const editor = @import("editor.zig");
+test {
+    _ = editor;
+}

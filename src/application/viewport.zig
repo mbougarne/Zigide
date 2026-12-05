@@ -7,6 +7,8 @@ pub const max_line_bytes = 2048;
 pub const Line = struct {
     text: []const u8,
     clipped: bool,
+    start: usize,
+    end: usize,
 };
 
 /// A frame-owned view of a single document version. The supplied arena owns
@@ -18,24 +20,21 @@ pub const Snapshot = struct {
 };
 
 pub fn capture(arena: std.mem.Allocator, view: workspace.lifecycle.View, first_line: usize, count: usize) !Snapshot {
+    return captureColumns(arena, view, first_line, count, 0);
+}
+
+pub fn captureColumns(arena: std.mem.Allocator, view: workspace.lifecycle.View, first_line: usize, count: usize, column: usize) !Snapshot {
     const model = view.model;
     const first = @min(first_line, model.lineCount());
     const length = @min(count, max_lines, model.lineCount() - first);
     const lines = try arena.alloc(Line, length);
     for (lines, first..) |*line, index| {
         const range = try model.lineRange(index);
-        const length_limit = @min(max_line_bytes, range.end - range.start);
-        const bytes = try arena.alloc(u8, length_limit);
-        var end = range.start + length_limit;
-        // A clipped byte boundary may fall within the last UTF-8 scalar.
-        while (true) : (end -= 1) {
-            model.read(.{ .start = range.start, .end = end }, bytes[0 .. end - range.start]) catch |err| switch (err) {
-                error.InvalidBoundary => continue,
-                else => return err,
-            };
-            break;
-        }
-        line.* = .{ .text = bytes[0 .. end - range.start], .clipped = end != range.end };
+        const start = model.scalarBoundary(@min(range.end, range.start +| column), false);
+        const end = model.scalarBoundary(@min(range.end, start + max_line_bytes), false);
+        const bytes = try arena.alloc(u8, end - start);
+        try model.read(.{ .start = start, .end = end }, bytes);
+        line.* = .{ .text = bytes, .clipped = end != range.end, .start = start, .end = end };
     }
     return .{ .version = model.version, .first = first, .lines = lines };
 }
@@ -95,6 +94,16 @@ test "viewport handles empty documents, mixed endings and a UTF-8 clipping edge"
     try std.testing.expectEqualStrings("bé", visible.lines[1].text);
     try std.testing.expectEqualStrings("日本", visible.lines[2].text);
     try std.testing.expectEqualStrings("", empty.lines[0].text);
+
+    const tail = try captureColumns(frame.allocator(), try session.view(id), 0, 1, max_line_bytes);
+    try std.testing.expectEqualStrings("😀", tail.lines[0].text);
+    try std.testing.expectEqual(@as(usize, max_line_bytes - 2), tail.lines[0].start);
+    try std.testing.expectEqual(@as(usize, max_line_bytes + 2), tail.lines[0].end);
+    try std.testing.expect(!tail.lines[0].clipped);
+
+    const beyond = try captureColumns(frame.allocator(), try session.view(id), 0, 1, std.math.maxInt(usize));
+    try std.testing.expectEqualStrings("", beyond.lines[0].text);
+    try std.testing.expectEqual(tail.lines[0].end, beyond.lines[0].start);
 }
 
 fn discard(_: *anyopaque, _: workspace.lifecycle.Prompt) !workspace.lifecycle.Decision {

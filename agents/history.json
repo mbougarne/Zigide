@@ -2571,6 +2571,31 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "3d9bc3da-4fdd-4bdd-b337-48ef7a0939fd",
+      "timestamp": "2026-12-05T15:31:57Z",
+      "kind": "editor-input-rendering-and-accessibility",
+      "summary": "Continue PR 20 with native editing, bounded rendering, and on-device Kana cancellation",
+      "intentTags": ["Zig", "macOS", "editor", "IME", "accessibility"],
+      "conversation": "conversations/2026-12-05-15-31-57-3d9bc3da-4fdd-4bdd-b337-48ef7a0939fd.md",
+      "research": "researches/2026-12-05-15-31-57-3d9bc3da-4fdd-4bdd-b337-48ef7a0939fd.md",
+      "commands": "commands/2026-12-05-15-31-57-3d9bc3da-4fdd-4bdd-b337-48ef7a0939fd.md",
+      "artifacts": ["src/application/editor.zig", "src/application/viewport.zig", "src/ui/macos/editor.zig", "tickets/editor-input-rendering-and-accessibility.md"],
+      "decisions": [
+        "Keep marked text outside the document and undo history",
+        "Use a small app-local Cocoa hook for Escape",
+        "Keep visible latency and spoken screen reader qualification open"
+      ],
+      "verification": [
+        "Signed app exercised Kana preedit, cancellation, commit, undo and saved bytes",
+        "Original ABC input source was restored",
+        "Publication and hosted CI pending at record creation"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }
