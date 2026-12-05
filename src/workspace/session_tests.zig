@@ -55,6 +55,7 @@ const Events = struct {
             .active => self.active += 1,
             .dirty => self.dirty += 1,
             .selection => {},
+            .external => {},
         }
     }
     fn destroy(raw: *anyopaque, _: std.mem.Allocator) void {

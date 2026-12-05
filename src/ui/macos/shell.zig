@@ -16,12 +16,12 @@ extern fn zigide_discard_marked_text(?*anyopaque) void;
 
 pub const panic = dvui.App.panic;
 pub const logFn = dvui.App.logFn;
-pub const Intent = union(enum) { close, quit, document: u64 };
+pub const Intent = union(enum) { close, quit, document: u64, reload: u64 };
 pub const Choice = enum { cancel, save, discard };
 pub const Pick = enum { folder, file };
 pub const WorkAction = enum { find, build };
 const Panel = enum { search, problems, output };
-pub const File = struct { id: u64, name: []const u8, dirty: bool };
+pub const File = struct { id: u64, name: []const u8, dirty: bool, external: bool = false };
 pub const Cursor = editor_ui.Cursor;
 pub const RecoveryFile = struct { index: usize, name: []const u8 };
 pub const Model = struct {
@@ -36,9 +36,11 @@ pub const Model = struct {
     tab_size: usize = 4,
     message: ?[]const u8 = null,
     prompt: bool = false,
+    reload_prompt: bool = false,
     recoveries: []const RecoveryFile = &.{},
     recovery_prompt: ?[]const u8 = null,
     matches: []const ui_mod.work_loop.Location = &.{},
+    search_result_mode: ?ui_mod.work_loop.SearchMode = null,
     search_status: []const u8 = "",
     search_running: bool = false,
     problems: []const ui_mod.work_loop.Location = &.{},
@@ -111,6 +113,7 @@ pub fn App(comptime Host: type) type {
         var palette_message: ?[]const u8 = null;
         var panel: Panel = .output;
         var search_query: [ui_mod.work_loop.max_query]u8 = @splat(0);
+        var search_mode: ui_mod.work_loop.SearchMode = .text;
         var focus_search = false;
 
         pub const definition: dvui.App = .{
@@ -423,7 +426,9 @@ pub fn App(comptime Host: type) type {
             try drawEditor(model, window, layout.editor, !prompted and !palette_open);
             if (layout.panel) |rect| drawPanel(model, rect);
             drawStatus(model, layout.status);
-            if (model.prompt) {
+            if (model.reload_prompt) {
+                drawReloadPrompt();
+            } else if (model.prompt) {
                 drawPrompt();
             } else if (model.recovery_prompt) |message| {
                 drawRecoveryPrompt(message);
@@ -455,7 +460,7 @@ pub fn App(comptime Host: type) type {
                     var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = @intCast(file.id), .expand = .horizontal });
                     defer row.deinit();
                     const name = file.name;
-                    const doc_label = format("{s}{s}{s}", .{ name, if (model.active == file.id) ", active" else "", if (file.dirty) ", unsaved" else "" });
+                    const doc_label = format("{s}{s}{s}", .{ name, if (model.active == file.id) ", active" else "", if (file.external) ", changed on disk" else if (file.dirty) ", unsaved" else "" });
                     if (namedButton(@src(), format("{s}{s}", .{ short(name, 17), if (file.dirty) " •" else "" }), .{ .expand = .horizontal, .tab_index = 1, .label = .{ .text = doc_label }, .color_fill = if (model.active == file.id) color(0xaed2ff) else null })) {
                         Host.activate(file.id);
                         focus.region = .editor;
@@ -465,7 +470,7 @@ pub fn App(comptime Host: type) type {
                 }
                 if (model.tree.len != 0) explorerLabel(@src(), "Workspace Files", 0, 0);
                 for (model.tree) |row| {
-                    if (row.id != 0) {
+                    if (!row.root) {
                         const op = switch (row.kind) {
                             .folder => if (row.expanded) "Collapse" else "Expand",
                             .file => "Open",
@@ -473,9 +478,9 @@ pub fn App(comptime Host: type) type {
                         };
                         const depth = @min(row.depth, 7);
                         if (row.kind == .blocked) {
-                            explorerLabel(@src(), format("{s} (blocked)", .{short(row.name, 27)}), depth, row.id);
+                            explorerLabel(@src(), format("{s} (blocked)", .{short(row.name, 27)}), depth, row.identity);
                         } else if (namedButton(@src(), format("{s}{s}", .{ if (row.kind == .folder) (if (row.expanded) "− " else "+ ") else "", short(row.name, 27) }), .{
-                            .id_extra = row.id,
+                            .id_extra = row.identity,
                             .expand = .horizontal,
                             .tab_index = 1,
                             .margin = .{ .x = @as(f32, @floatFromInt(depth)) * 10 },
@@ -492,12 +497,12 @@ pub fn App(comptime Host: type) type {
                         }
                     }
                     if (row.expanded) {
-                        const depth = if (row.id == 0) 0 else @min(row.depth + 1, 7);
+                        const depth = if (row.root) 0 else @min(row.depth + 1, 7);
                         switch (row.state) {
-                            .loading => explorerLabel(@src(), "Loading…", depth, row.id),
-                            .ready => if (row.empty) explorerLabel(@src(), "Empty folder", depth, row.id),
-                            .failed => explorerLabel(@src(), "Unable to read folder", depth, row.id),
-                            .limited => explorerLabel(@src(), "Workspace display limit reached", depth, row.id),
+                            .loading => explorerLabel(@src(), "Loading…", depth, row.identity),
+                            .ready => if (row.empty) explorerLabel(@src(), "Empty folder", depth, row.identity),
+                            .failed => explorerLabel(@src(), "Unable to read folder", depth, row.identity),
+                            .limited => explorerLabel(@src(), "Workspace display limit reached", depth, row.identity),
                             .idle => {},
                         }
                     }
@@ -514,6 +519,10 @@ pub fn App(comptime Host: type) type {
             if (model.workspace != null) {
                 if (dvui.button(@src(), "Search…", .{}, .{ .tab_index = 2 })) Host.workAction(.find);
                 if (dvui.button(@src(), "Build", .{}, .{ .tab_index = 2, .label = .{ .text = "Run Zig Build" } })) Host.workAction(.build);
+            }
+            if (model.status) |status| {
+                if (status.external and dvui.button(@src(), "Reload…", .{}, .{ .tab_index = 2, .label = .{ .text = "Reload From Disk" } }))
+                    Host.request(.{ .reload = model.active.? });
             }
             for (model.files) |doc| {
                 if (model.active == doc.id) {
@@ -553,7 +562,10 @@ pub fn App(comptime Host: type) type {
 
         fn drawSearch(model: Model) void {
             var controls = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
-            var query = dvui.textEntry(@src(), .{ .text = .{ .buffer = &search_query }, .placeholder = "Search saved workspace files" }, .{
+            if (dvui.button(@src(), "Text", .{}, .{ .tab_index = 3, .color_fill = if (search_mode == .text) color(0xaed2ff) else null })) switchSearchMode(.text);
+            if (dvui.button(@src(), "Names", .{}, .{ .tab_index = 3, .color_fill = if (search_mode == .filenames) color(0xaed2ff) else null, .label = .{ .text = "Search filenames and paths" } })) switchSearchMode(.filenames);
+            const placeholder = if (search_mode == .filenames) "Search workspace filenames" else "Search saved workspace files";
+            var query = dvui.textEntry(@src(), .{ .text = .{ .buffer = &search_query }, .placeholder = placeholder }, .{
                 .label = .{ .text = "Find in workspace" },
                 .expand = .horizontal,
                 .tab_index = 3,
@@ -568,12 +580,22 @@ pub fn App(comptime Host: type) type {
             query.deinit();
             if (model.search_running) {
                 if (dvui.button(@src(), "Cancel Search", .{}, .{ .tab_index = 3 })) Host.cancelSearch();
-            } else if (model.workspace != null) {
-                if (dvui.button(@src(), "Find", .{}, .{ .tab_index = 3 }) or submit) Host.find(text);
+            }
+            if (model.workspace != null) {
+                if (dvui.button(@src(), "Find", .{}, .{ .tab_index = 3 }) or submit) Host.find(text, search_mode);
             }
             controls.deinit();
-            label(model.search_status);
-            drawLocations(model.matches);
+            const another_mode = model.search_result_mode != null and model.search_result_mode != search_mode;
+            label(if (another_mode and !model.search_running) placeholder else model.search_status);
+            if (!another_mode) drawLocations(model.matches);
+        }
+
+        fn switchSearchMode(mode: ui_mod.work_loop.SearchMode) void {
+            if (search_mode == mode) return;
+            Host.cancelSearch();
+            search_mode = mode;
+            focus_search = true;
+            dvui.refresh(null, @src(), null);
         }
 
         fn drawProblems(model: Model) void {
@@ -594,8 +616,8 @@ pub fn App(comptime Host: type) type {
                     .warning => "Warning: ",
                     .note => "Note: ",
                 } else "";
-                const caption = format("{s}{s}:{d}:{d}  {s}", .{ prefix, short(location.path, 42), location.line, location.column, short(location.preview, 95) });
-                const name = format("Open {s}, line {d}, byte {d}, {s}{s}", .{ location.path, location.line, location.column, prefix, location.preview });
+                const caption = if (location.filename) short(location.path, 120) else format("{s}{s}:{d}:{d}  {s}", .{ prefix, short(location.path, 42), location.line, location.column, short(location.preview, 95) });
+                const name = if (location.filename) format("Open {s}", .{location.path}) else format("Open {s}, line {d}, byte {d}, {s}{s}", .{ location.path, location.line, location.column, prefix, location.preview });
                 if (location.severity != null and location.stamp == null) {
                     shapedLabel(@src(), caption, .{ .id_extra = i, .color_text = color(0x28374c) });
                     continue;
@@ -663,7 +685,7 @@ pub fn App(comptime Host: type) type {
                 const selection_note = if (status.selected_bytes == 0) "" else format(" · {d} bytes selected", .{status.selected_bytes});
                 label(format("Ln {d}, byte {d} · {s} · {s}{s}{s}", .{
                     status.line, status.byte_column, status.encoding, status.endings, selection_note,
-                    if (status.dirty) " · Unsaved" else "",
+                    if (status.external) " · Changed on disk" else if (status.dirty) " · Unsaved" else "",
                 }));
             } else label(if (model.workspace == null) "No workspace open" else "Ready");
         }
@@ -762,6 +784,20 @@ pub fn App(comptime Host: type) type {
             if (dvui.button(@src(), "Cancel", .{}, .{ .tab_index = 0 })) Host.confirm(.cancel);
             if (dvui.button(@src(), "Discard", .{}, .{ .tab_index = 1 })) Host.confirm(.discard);
             if (dvui.button(@src(), "Save", .{}, .{ .tab_index = 2 })) Host.confirm(.save);
+        }
+
+        fn drawReloadPrompt() void {
+            var modal = dvui.floatingWindow(@src(), .{ .modal = true, .stay_above_parent_window = true }, .{
+                .min_size_content = .{ .w = 365, .h = 114 },
+                .label = .{ .text = "Reload From Disk" },
+            });
+            defer modal.deinit();
+            heading("Reload this document from disk?");
+            label("Reload replaces the contents of the editor.");
+            var buttons = dvui.box(@src(), .{ .dir = .horizontal }, .{});
+            defer buttons.deinit();
+            if (dvui.button(@src(), "Cancel", .{}, .{ .tab_index = 0 })) Host.confirm(.cancel);
+            if (dvui.button(@src(), "Reload", .{}, .{ .tab_index = 1 })) Host.confirm(.discard);
         }
 
         fn drawRecoveryPrompt(message: []const u8) void {

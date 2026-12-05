@@ -13,7 +13,10 @@ pub const Workbench = struct {
     environment: *const std.process.Environ.Map,
     generation: u64 = 0,
     query_job: ?*SearchJob = null,
+    pending_search: ?PendingSearch = null,
+    search_operation: u64 = 0,
     shown_search: ?*SearchJob = null,
+    last_search_mode: ?loop.SearchMode = null,
     search_failure: ?anyerror = null,
     build: adapters.LocalBuild.Build,
     build_generation: ?u64 = null,
@@ -24,6 +27,8 @@ pub const Workbench = struct {
     build_failure: ?anyerror = null,
     diagnostics: std.heap.ArenaAllocator,
     problems: []const loop.Location = &.{},
+
+    const PendingSearch = struct { query: [loop.max_query]u8, length: usize, mode: loop.SearchMode };
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, environment: *const std.process.Environ.Map) Workbench {
         return .{
@@ -48,6 +53,7 @@ pub const Workbench = struct {
         self.cancelSearch();
         if (self.shown_search) |result| result.destroy();
         self.shown_search = null;
+        self.last_search_mode = null;
         self.search_failure = null;
         self.build.cancel();
         self.build_generation = null;
@@ -58,17 +64,42 @@ pub const Workbench = struct {
         _ = self.diagnostics.reset(.free_all);
     }
 
-    pub fn search(self: *Workbench, root: []const u8, query: []const u8) void {
+    pub fn search(self: *Workbench, root: []const u8, query: []const u8, mode: loop.SearchMode) void {
         self.search_failure = null;
-        if (self.query_job != null) return;
-        self.query_job = SearchJob.spawn(self.io, self.generation, root, query) catch |err| {
+        self.last_search_mode = mode;
+        self.cancelSearch();
+        if (!loop.validQuery(query)) {
+            self.search_failure = error.InvalidQuery;
+            return;
+        }
+        if (self.query_job != null) {
+            var pending: PendingSearch = .{ .query = undefined, .length = query.len, .mode = mode };
+            @memcpy(pending.query[0..query.len], query);
+            self.pending_search = pending;
+            return;
+        }
+        self.startSearch(root, query, mode);
+    }
+
+    fn startSearch(self: *Workbench, root: []const u8, query: []const u8, mode: loop.SearchMode) void {
+        self.search_operation +%= 1;
+        self.query_job = SearchJob.spawn(self.io, self.generation, self.search_operation, root, query, mode) catch |err| {
             self.search_failure = err;
             return;
         };
     }
 
     pub fn cancelSearch(self: *Workbench) void {
+        self.pending_search = null;
         if (self.query_job) |job| _ = job.cancel.cancel();
+    }
+
+    pub fn invalidateSearch(self: *Workbench) void {
+        if (self.query_job == null and self.shown_search == null) return;
+        self.cancelSearch();
+        if (self.shown_search) |result| result.destroy();
+        self.shown_search = null;
+        self.search_failure = error.WorkspaceChanged;
     }
 
     pub fn beginBuild(self: *Workbench, root: []const u8) void {
@@ -109,10 +140,10 @@ pub const Workbench = struct {
         if (self.query_job) |job| {
             if (job.done.load(.acquire)) {
                 self.query_job = null;
-                if (job.generation != self.generation) {
+                if (job.generation != self.generation or job.operation != self.search_operation or self.pending_search != null) {
                     job.destroy();
                 } else if (job.cancel.token().isCancelled()) {
-                    self.search_failure = error.Cancelled;
+                    if (self.search_failure == null) self.search_failure = error.Cancelled;
                     job.destroy();
                 } else if (job.result) |_| {
                     if (self.shown_search) |previous| previous.destroy();
@@ -121,6 +152,12 @@ pub const Workbench = struct {
                     self.search_failure = err;
                     job.destroy();
                 }
+            }
+        }
+        if (self.query_job == null) {
+            if (self.pending_search) |pending| {
+                self.pending_search = null;
+                if (root) |folder| self.startSearch(folder, pending.query[0..pending.length], pending.mode);
             }
         }
         const previous = self.build.state;
@@ -155,16 +192,22 @@ pub const Workbench = struct {
         return problems.items;
     }
 
-    pub fn searchResults(self: *const Workbench) []const loop.Location {
-        if (self.query_job != null or self.search_failure != null) return &.{};
+    pub fn searchResults(self: *const Workbench, arena: std.mem.Allocator) []const loop.Location {
+        if (self.search_failure != null) return &.{};
+        if (self.query_job) |job| {
+            if (job.operation != self.search_operation or job.generation != self.generation or job.cancel.token().isCancelled()) return &.{};
+            return job.snapshot(arena);
+        }
         return if (self.shown_search) |job| if (job.result) |result| result.locations else |_| &.{} else &.{};
     }
 
     pub fn searchStatus(self: *const Workbench) []const u8 {
-        if (self.query_job != null) return "Searching saved files…";
+        if (self.query_job) |job| return if (job.mode == .filenames) "Searching filenames…" else "Searching saved files…";
         if (self.search_failure) |err| return switch (err) {
             error.Cancelled => "Search cancelled",
+            error.WorkspaceChanged => "Workspace changed. Run the search again.",
             error.InvalidQuery => "Enter a nonempty UTF-8 search on one line.",
+            error.InvalidSearchExclusions => "Check .zigide-search-ignore for valid workspace-relative paths.",
             else => "Unable to search the workspace.",
         };
         const job = self.shown_search orelse return "Search saved workspace files.";
@@ -202,18 +245,23 @@ const SearchJob = struct {
     io: std.Io,
     root: []const u8,
     query: []const u8,
+    mode: loop.SearchMode,
     generation: u64,
+    operation: u64,
     cancel: foundation.cancellation.Source = .{},
     done: std.atomic.Value(bool) = .init(false),
     result: anyerror!loop.SearchResult = error.SearchNotStarted,
     thread: std.Thread,
+    progress_lock: std.Io.Mutex = .init,
+    progress: [loop.max_results]loop.Location = undefined,
+    progress_len: usize = 0,
 
-    fn spawn(io: std.Io, generation: u64, root: []const u8, query: []const u8) !*SearchJob {
+    fn spawn(io: std.Io, generation: u64, operation: u64, root: []const u8, query: []const u8, mode: loop.SearchMode) !*SearchJob {
         if (!loop.validQuery(query)) return error.InvalidQuery;
         const allocator = std.heap.page_allocator;
         const self = try allocator.create(SearchJob);
         errdefer allocator.destroy(self);
-        self.* = .{ .arena = .init(allocator), .io = io, .generation = generation, .root = undefined, .query = undefined, .thread = undefined };
+        self.* = .{ .arena = .init(allocator), .io = io, .generation = generation, .operation = operation, .root = undefined, .query = undefined, .mode = mode, .thread = undefined };
         errdefer self.arena.deinit();
         self.root = try self.arena.allocator().dupe(u8, root);
         self.query = try self.arena.allocator().dupe(u8, query);
@@ -222,10 +270,43 @@ const SearchJob = struct {
     }
 
     fn run(self: *SearchJob) void {
+        self.result = self.runSearch();
+        self.done.store(true, .release);
+    }
+
+    fn runSearch(self: *SearchJob) !loop.SearchResult {
         var files: adapters.LocalFiles = .{ .io = self.io, .max_bytes = 256 * 1024 };
         var tree: adapters.LocalTree = .{ .io = self.io, .files = &files };
-        self.result = loop.search(self.arena.allocator(), tree.port(), self.root, self.query, self.cancel.token());
-        self.done.store(true, .release);
+        const port = tree.port();
+        const scratch = std.heap.page_allocator;
+        const rules = if (port.read(port.context, scratch, self.root, ".zigide-search-ignore")) |data| data else |err| invalid: {
+            if (err != error.FileNotFound) return error.InvalidSearchExclusions;
+            break :invalid null;
+        };
+        defer if (rules) |data| scratch.free(data.bytes);
+        return loop.searchWithOptions(self.arena.allocator(), port, self.root, self.query, self.mode, self.cancel.token(), .{
+            .exclusions = if (rules) |data| data.bytes else "",
+            .progress = .{ .context = self, .publish = publish },
+        });
+    }
+
+    fn publish(raw: *anyopaque, entries: []const loop.Location) void {
+        const self: *SearchJob = @ptrCast(@alignCast(raw));
+        self.progress_lock.lockUncancelable(self.io);
+        defer self.progress_lock.unlock(self.io);
+        @memcpy(self.progress[0..entries.len], entries);
+        self.progress_len = entries.len;
+    }
+
+    fn snapshot(self: *SearchJob, arena: std.mem.Allocator) []const loop.Location {
+        if (!self.progress_lock.tryLock()) return &.{};
+        const results = arena.dupe(loop.Location, self.progress[0..self.progress_len]) catch {
+            self.progress_lock.unlock(self.io);
+            return &.{};
+        };
+        self.progress_lock.unlock(self.io);
+        loop.sortLocations(results);
+        return results;
     }
 
     fn destroy(self: *SearchJob) void {

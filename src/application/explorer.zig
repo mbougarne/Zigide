@@ -6,6 +6,8 @@ pub const Kind = @FieldType(ports.DirectoryEntry, "kind");
 pub const State = enum { idle, loading, ready, failed, limited };
 pub const Row = struct {
     id: usize,
+    identity: usize,
+    root: bool,
     depth: u8,
     name: []const u8,
     kind: Kind,
@@ -20,6 +22,8 @@ pub const Explorer = struct {
     root: []const u8 = "",
     nodes: std.ArrayList(Node) = .empty,
     scan: ?Scan = null,
+    revision: usize = 0,
+    restore_expanded: std.StringHashMapUnmanaged(void) = .empty,
 
     pub const batch_size = 64;
     pub const max_nodes = 2048;
@@ -48,6 +52,8 @@ pub const Explorer = struct {
         self.stop();
         _ = self.arena.reset(.free_all);
         self.nodes = .empty;
+        self.restore_expanded = .empty;
+        self.revision +%= 1;
         self.root = "";
         const root = path orelse return;
         const a = self.arena.allocator();
@@ -56,17 +62,41 @@ pub const Explorer = struct {
         self.root = owned;
     }
 
+    /// Keep the expanded paths across a bounded rescan. Build the replacement
+    /// first so allocation failure leaves the old tree and handles usable.
+    pub fn refresh(self: *Explorer) !void {
+        if (self.root.len == 0) return;
+        var next = Explorer.init(self.arena.child_allocator, self.port);
+        errdefer next.deinit();
+        next.revision = self.revision;
+        try next.reset(self.root);
+        const allocator = next.arena.allocator();
+        for (self.nodes.items[1..]) |node| {
+            if (node.expanded) try next.restore_expanded.put(allocator, try allocator.dupe(u8, node.relative), {});
+        }
+        self.deinit();
+        self.* = next;
+    }
+
+    pub fn loading(self: *Explorer) bool {
+        return self.scan != null or self.nextFolder(0) != null;
+    }
+
+    fn localIndex(self: *Explorer, id: usize) ?usize {
+        const index = std.math.sub(usize, id, self.revision *% max_nodes) catch return null;
+        return if (index < self.nodes.items.len) index else null;
+    }
+
     pub fn toggle(self: *Explorer, id: usize) void {
-        if (id >= self.nodes.items.len) return;
-        const node = &self.nodes.items[id];
+        const node = &self.nodes.items[self.localIndex(id) orelse return];
         if (node.kind != .folder) return;
         node.expanded = !node.expanded;
         if (node.expanded and (node.state == .idle or (node.state == .failed and node.children.items.len == 0))) node.state = .loading;
     }
 
     pub fn relativeFile(self: *Explorer, id: usize) ?[]const u8 {
-        if (id >= self.nodes.items.len or self.nodes.items[id].kind != .file) return null;
-        return self.nodes.items[id].relative;
+        const node = self.nodes.items[self.localIndex(id) orelse return null];
+        return if (node.kind == .file) node.relative else null;
     }
 
     pub fn tick(self: *Explorer) void {
@@ -96,9 +126,10 @@ pub const Explorer = struct {
         const name = if (std.unicode.utf8ValidateSlice(entry.name)) std.fs.path.basename(relative) else "(invalid UTF-8 name)";
         const depth = if (parent == 0) 0 else node.depth + 1;
         const kind: Kind = if (depth == max_depth or !std.unicode.utf8ValidateSlice(entry.name)) .blocked else entry.kind;
+        const expanded = kind == .folder and self.restore_expanded.contains(relative);
         try self.nodes.ensureUnusedCapacity(a, 1);
         try self.nodes.items[parent].children.append(a, self.nodes.items.len);
-        self.nodes.appendAssumeCapacity(.{ .name = name, .relative = relative, .kind = kind, .depth = depth });
+        self.nodes.appendAssumeCapacity(.{ .name = name, .relative = relative, .kind = kind, .depth = depth, .expanded = expanded, .state = if (expanded) .loading else .idle });
     }
 
     fn finish(self: *Explorer, state: State) void {
@@ -139,7 +170,9 @@ pub const Explorer = struct {
     fn appendRows(self: *Explorer, a: std.mem.Allocator, result: *std.ArrayList(Row), id: usize) !void {
         const node = self.nodes.items[id];
         try result.append(a, .{
-            .id = id,
+            .id = (self.revision *% max_nodes) +% id,
+            .identity = @truncate(std.hash.Wyhash.hash(0, node.relative)),
+            .root = id == 0,
             .depth = node.depth,
             .name = node.name,
             .kind = node.kind,
@@ -196,4 +229,59 @@ test "explorer batches reads, loads children on demand and isolates failed sibli
     try std.testing.expectEqual(State.failed, failed[1].state);
     try std.testing.expectEqualStrings("نص.zig", failed[2].name);
     try std.testing.expectEqual(@as(usize, 1), fake.closes);
+}
+
+test "a rescan preserves expansion and widget identity while invalidating old file actions" {
+    const Fake = struct {
+        name: ?[]const u8 = "نص.zig",
+        is_root: bool = true,
+        read_once: bool = false,
+        fn open(raw: *anyopaque, _: std.mem.Allocator, _: []const u8, path: []const u8) !ports.Directory {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            self.is_root = path.len == 0;
+            self.read_once = false;
+            return .{ .context = raw, .next = next, .close = close };
+        }
+        fn next(raw: *anyopaque) !?ports.DirectoryEntry {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            if (self.read_once) return null;
+            self.read_once = true;
+            if (self.is_root) return .{ .name = "src", .kind = .folder };
+            const name = self.name orelse return null;
+            return .{ .name = name, .kind = .file };
+        }
+        fn close(_: *anyopaque) void {}
+        fn read(_: *anyopaque, _: std.mem.Allocator, _: []const u8, _: []const u8) !ports.FileData {
+            return error.UnexpectedRead;
+        }
+    };
+    var fake: Fake = .{};
+    var tree = Explorer.init(std.testing.allocator, .{ .context = &fake, .open = Fake.open, .read = Fake.read });
+    defer tree.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try tree.reset("/work");
+    tree.tick();
+    const root = try tree.rows(arena.allocator());
+    tree.toggle(root[1].id);
+    tree.tick();
+    const before = try tree.rows(arena.allocator());
+    const old_file = before[2].id;
+    try std.testing.expectEqualStrings("src/نص.zig", tree.relativeFile(old_file).?);
+    fake.name = "مرحبًا.zig";
+    try tree.refresh();
+    try std.testing.expect(tree.relativeFile(old_file) == null);
+    tree.tick();
+    tree.tick();
+    const after = try tree.rows(arena.allocator());
+    try std.testing.expect(after[1].expanded);
+    try std.testing.expectEqual(root[1].identity, after[1].identity);
+    try std.testing.expectEqualStrings("src/مرحبًا.zig", tree.relativeFile(after[2].id).?);
+    fake.name = null;
+    try tree.refresh();
+    tree.tick();
+    tree.tick();
+    const deleted = try tree.rows(arena.allocator());
+    try std.testing.expectEqual(@as(usize, 2), deleted.len);
+    try std.testing.expect(deleted[1].expanded and deleted[1].empty);
 }

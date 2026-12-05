@@ -139,6 +139,28 @@ pub const Workspace = struct {
         try self.session.closeDocument(id, policy);
         if (self.recovery) |recovery| recovery.cleanupClosed();
     }
+
+    /// Compare a watcher observation with the saved baseline. An external
+    /// change raises a conflict without importing bytes or discarding edits.
+    pub fn observeExternal(self: *Workspace, id: workspace.DocumentId, observed: ?ports.FileStamp) !void {
+        const view = try self.session.view(id);
+        if (view.external_changed) return;
+        const saved = (try self.session.baseStamp(id)) orelse return;
+        if (observed) |value| {
+            if (saved.eql(value)) return;
+        }
+        try self.session.externalChange(id);
+    }
+
+    pub fn reloadTreeFile(self: *Workspace, tree: ports.WorkspaceTree, id: workspace.DocumentId, discard_dirty: bool) !void {
+        const root = self.session.root orelse return error.WorkspaceClosed;
+        const view = try self.session.view(id);
+        const relative = @import("work_loop.zig").relativePath(root.path, view.resource) orelse return error.OutsideWorkspace;
+        var data = try tree.read(tree.context, self.session.allocator, root.path, relative);
+        defer data.deinit();
+        try self.session.reload(id, data.bytes, data.stamp, discard_dirty);
+        if (self.recovery) |recovery| recovery.saved(id);
+    }
     pub fn openDocument(self: *Workspace, path: []const u8, bytes: []const u8) !workspace.DocumentId {
         self.last_failure = null;
         const root = self.session.root orelse return error.WorkspaceClosed;
