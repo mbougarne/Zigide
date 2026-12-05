@@ -81,8 +81,9 @@ The default upstream SDL source wrapper has eager dependencies on other
 platforms. Its network fetching stalled on the target Mac. Using the supported
 system SDL integration and an explicit minimal `--system` package directory avoids
 that cost without modifying upstream packages. Bundling copies the resolved SDL3
-dylib, rewrites only the copied files' load paths, includes upstream/font/SDL
-notices and creates local ad-hoc integrity signatures. Distribution signing and
+dylib, rewrites only the copied files' load paths, and includes upstream/font/SDL
+notices. The bundler ad-hoc signs the finished app after writing its resources
+and metadata, then verifies the bundle before archiving. Distribution signing and
 notarization require a separate packaging ticket.
 
 ## Measurements and acceptance
