@@ -79,6 +79,8 @@ pub fn App(comptime Host: type) type {
         var editor_window_id: c.SDL_WindowID = 0;
         var ime_cancel: std.atomic.Value(bool) = .init(false);
         var native_mark: std.atomic.Value(bool) = .init(false);
+        var native_edit_generation: std.atomic.Value(u64) = .init(0);
+        var escape_generation: ?u64 = null;
         var discarding_text: std.atomic.Value(bool) = .init(false);
         var previous_filter: c.SDL_EventFilter = null;
         var filter_context: ?*anyopaque = null;
@@ -134,6 +136,7 @@ pub fn App(comptime Host: type) type {
             const value = input.*.edit.text;
             if (value == null or discarding_text.load(.acquire)) return false;
             native_mark.store(value[0] != 0, .release);
+            _ = native_edit_generation.fetchAdd(1, .release);
             // The pinned DVUI SDL backend stores the preedit length as u8.
             if (c.SDL_strlen(value) <= std.math.maxInt(u8)) return true;
             ime_cancel.store(true, .release);
@@ -152,8 +155,8 @@ pub fn App(comptime Host: type) type {
             event.key.key = c.SDLK_ESCAPE;
             event.key.scancode = c.SDL_SCANCODE_ESCAPE;
             event.key.down = true;
+            escape_generation = native_edit_generation.load(.acquire);
             if (!c.SDL_PushEvent(&event)) ime_cancel.store(true, .release);
-            discardComposition();
             return true;
         }
 
@@ -199,12 +202,18 @@ pub fn App(comptime Host: type) type {
                 }
             }
             const focused = c.SDL_GetWindowFlags(window) & c.SDL_WINDOW_INPUT_FOCUS != 0;
+            const pending_escape = escape_generation;
+            escape_generation = null;
             if (ime_cancel.swap(false, .acq_rel) or (was_focused and !focused and Host.markedText().len != 0)) {
                 Host.cancelMark();
                 discardComposition();
                 for (dvui.events()) |*event| if (event.evt == .text and event.evt.text.action == .value and event.evt.text.action.value.selected) {
                     event.handled = true;
                 };
+            } else if (pending_escape == native_edit_generation.load(.acquire)) {
+                // Reset Cocoa outside its key dispatch. Resetting it in the
+                // monitor can prevent the next Kana keystroke from composing.
+                discardComposition();
             }
             Host.tick(was_focused and !focused);
             was_focused = focused;

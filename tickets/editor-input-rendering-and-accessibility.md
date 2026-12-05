@@ -110,6 +110,12 @@ fresh composition replaced the same selection with `かち` on Return. One
 Command-Z restored the original text and a save preserved the original bytes.
 The active input source was restored to ABC after testing.
 
+The final signed build also verified starting another Kana composition
+immediately after Escape, without switching input sources. The editor kept
+Escape in input order and deferred the Cocoa reset until after key dispatch.
+The second composition committed over the preserved selection and remained
+one undo step.
+
 ## ZIT-098: Expose Editor Accessibility Semantics
 
 - **Status:** In Progress
