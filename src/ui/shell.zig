@@ -1,0 +1,182 @@
+const std = @import("std");
+const ports = @import("ports");
+
+pub const Region = enum { explorer, editor, panel, status };
+pub const minimum_width = 640;
+pub const minimum_height = 400;
+
+pub const Rect = struct { x: f32 = 0, y: f32 = 0, w: f32, h: f32 };
+pub const Layout = struct {
+    explorer: Rect,
+    editor: Rect,
+    panel: ?Rect,
+    status: Rect,
+
+    pub fn compute(width: f32, height: f32, panel_visible: bool) Layout {
+        const w = @max(0, width);
+        const h = @max(0, height);
+        const sidebar = @min(w * 0.34, std.math.clamp(w * 0.24, 144, 236));
+        const status = @min(h, 32);
+        const content = h - status;
+        const output = if (panel_visible) @min(content / 3, 146) else 0;
+        return .{
+            .explorer = .{ .w = sidebar, .h = content },
+            .editor = .{ .x = sidebar, .w = w - sidebar, .h = content - output },
+            .panel = if (panel_visible) .{ .x = sidebar, .y = content - output, .w = w - sidebar, .h = output } else null,
+            .status = .{ .y = content, .w = w, .h = status },
+        };
+    }
+};
+
+pub const Focus = struct {
+    region: Region = .editor,
+    panel_visible: bool = true,
+
+    pub fn advance(self: *Focus, backwards: bool) void {
+        const count = std.enums.values(Region).len;
+        var index: usize = @intFromEnum(self.region);
+        const step = if (backwards) count - 1 else 1;
+        while (true) {
+            index = (index + step) % count;
+            const next: Region = @enumFromInt(index);
+            if (next != .panel or self.panel_visible) {
+                self.region = next;
+                return;
+            }
+        }
+    }
+
+    pub fn togglePanel(self: *Focus) void {
+        self.panel_visible = !self.panel_visible;
+        if (!self.panel_visible and self.region == .panel) self.region = .editor;
+    }
+};
+
+/// FIFO scheduler with bounded admission. Producers borrow task contexts through
+/// completion or discard. The application thread owns drain and invalidation.
+pub const Queue = struct {
+    const capacity = 64;
+    const Entry = struct { task: ports.Task, revision: u64 };
+
+    io: std.Io,
+    mutex: std.Io.Mutex = .init,
+    entries: [capacity]Entry = undefined,
+    count: usize = 0,
+    revision: u64 = 0,
+    closed: bool = false,
+
+    pub fn port(self: *Queue) ports.Scheduler {
+        return .{ .context = self, .post = post };
+    }
+
+    fn post(raw: *anyopaque, task: ports.Task) ports.Error!void {
+        const self: *Queue = @ptrCast(@alignCast(raw));
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        try task.cancellation.check();
+        if (self.closed) return error.Unavailable;
+        if (self.count == capacity) return error.Busy;
+        self.entries[self.count] = .{ .task = task, .revision = self.revision };
+        self.count += 1;
+    }
+
+    /// A callback may trigger next-frame work or invalidate later callbacks.
+    pub fn drain(self: *Queue) void {
+        var current: [capacity]Entry = undefined;
+        self.mutex.lockUncancelable(self.io);
+        const length = self.count;
+        @memcpy(current[0..length], self.entries[0..length]);
+        self.count = 0;
+        self.mutex.unlock(self.io);
+        for (current[0..length]) |entry| {
+            if (entry.revision != self.revision or self.closed) break;
+            if (!entry.task.cancellation.isCancelled()) entry.task.run(entry.task.context);
+        }
+    }
+
+    pub fn invalidate(self: *Queue) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.revision +%= 1;
+        self.count = 0;
+    }
+
+    pub fn close(self: *Queue) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.closed = true;
+        self.count = 0;
+    }
+};
+
+test "shell regions partition the viewport at narrow and wide scales" {
+    for ([_][2]f32{ .{ 0, 0 }, .{ 640, 400 }, .{ 850, 700 }, .{ 2200, 1520 } }) |size| {
+        const layout = Layout.compute(size[0], size[1], true);
+        try std.testing.expectEqual(layout.explorer.w, layout.editor.x);
+        try std.testing.expectEqual(layout.editor.h, layout.panel.?.y);
+        try std.testing.expectEqual(layout.panel.?.y + layout.panel.?.h, layout.status.y);
+        try std.testing.expectEqual(size[0], layout.editor.x + layout.editor.w);
+        try std.testing.expectEqual(size[1], layout.status.y + layout.status.h);
+        const expanded = Layout.compute(size[0], size[1], false);
+        try std.testing.expectEqual(layout.explorer, expanded.explorer);
+        try std.testing.expectEqual(layout.status, expanded.status);
+        try std.testing.expectEqual(layout.status.y, expanded.editor.h);
+    }
+}
+
+test "focus cycles both ways and restores the editor when output is hidden" {
+    var focus: Focus = .{};
+    focus.advance(false);
+    try std.testing.expectEqual(.panel, focus.region);
+    focus.togglePanel();
+    try std.testing.expectEqual(.editor, focus.region);
+    focus.advance(false);
+    try std.testing.expectEqual(.status, focus.region);
+    focus.advance(true);
+    try std.testing.expectEqual(.editor, focus.region);
+    focus.advance(true);
+    try std.testing.expectEqual(.explorer, focus.region);
+}
+
+test "workers post to the application thread and closed or invalidated work is skipped" {
+    const Probe = struct {
+        queue: *Queue,
+        calls: usize = 0,
+        cancelled: @FieldType(ports.Task, "cancellation"),
+        failed: bool = false,
+
+        fn producer(self: *@This()) void {
+            const sink = self.queue.port();
+            sink.post(sink.context, self.task()) catch {
+                self.failed = true;
+            };
+        }
+
+        fn task(self: *@This()) ports.Task {
+            return .{ .context = self, .run = ran, .cancellation = self.cancelled };
+        }
+
+        fn ran(raw: *anyopaque) void {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            self.calls += 1;
+        }
+    };
+    var queue: Queue = .{ .io = std.testing.io };
+    var cancellation: std.meta.Child(@FieldType(@FieldType(ports.Task, "cancellation"), "source")) = .{};
+    var probe: Probe = .{ .queue = &queue, .cancelled = cancellation.token() };
+    const thread = try std.Thread.spawn(.{}, Probe.producer, .{&probe});
+    thread.join();
+    try std.testing.expect(!probe.failed);
+    try std.testing.expectEqual(@as(usize, 0), probe.calls);
+    queue.drain();
+    try std.testing.expectEqual(@as(usize, 1), probe.calls);
+    probe.producer();
+    queue.invalidate();
+    queue.drain();
+    try std.testing.expectEqual(@as(usize, 1), probe.calls);
+    probe.producer();
+    _ = cancellation.cancel();
+    queue.drain();
+    try std.testing.expectEqual(@as(usize, 1), probe.calls);
+    queue.close();
+}

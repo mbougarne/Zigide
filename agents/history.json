@@ -2545,6 +2545,32 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "087412e8-c557-448f-997a-831b4cc019dd",
+      "timestamp": "2026-12-05T14:40:52Z",
+      "kind": "macos-application-shell",
+      "summary": "Implement the native Zig shell and record target-device input, VoiceOver, and window evidence for ZIT-084 through ZIT-089",
+      "intentTags": ["Zig", "macOS", "DVUI", "shell", "qualification"],
+      "conversation": "conversations/2026-12-05-14-40-52-087412e8-c557-448f-997a-831b4cc019dd.md",
+      "research": "researches/2026-12-05-14-40-52-087412e8-c557-448f-997a-831b4cc019dd.md",
+      "commands": "commands/2026-12-05-14-40-52-087412e8-c557-448f-997a-831b4cc019dd.md",
+      "artifacts": ["src/composition/native_main.zig", "src/ui/macos/", "src/ui/shell.zig", "docs/macos-application-shell.md", "tickets/macos-application-shell.md"],
+      "decisions": [
+        "Keep DVUI and the AppKit activation hook at the native UI boundary",
+        "Use a bounded read-only document preview before the editor input phase",
+        "Retain open physical qualification items instead of inferring them from AX or offscreen smoke"
+      ],
+      "verification": [
+        "Repository tests, native ReleaseSafe build and native lifecycle smoke passed",
+        "Signed app was extracted and exercised on an arm64 Mac",
+        "Original input source and VoiceOver switch state verified restored",
+        "Publication and hosted CI pending at record creation"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }

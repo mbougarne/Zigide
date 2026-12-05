@@ -1,0 +1,392 @@
+const std = @import("std");
+const application = @import("application");
+const foundation = @import("foundation");
+const adapters = @import("adapters");
+const shell = @import("native_shell");
+const ui = @import("ui").shell;
+
+pub const dvui_app = shell.App(Host).definition;
+pub const panic = shell.panic;
+pub const std_options: std.Options = .{ .logFn = shell.logFn };
+
+const Configuration = application.configuration;
+const Recovery = application.recovery;
+const Failure = enum {
+    configuration,
+    resources,
+    recovery,
+    save,
+    lifecycle,
+    dialog,
+    fn message(self: Failure) []const u8 {
+        return switch (self) {
+            .configuration => "Check the Zigide settings files in Application Support.",
+            .resources => "Choose a readable local folder or UTF-8 file.",
+            .recovery => "Check permissions on Zigide’s Recovery folder.",
+            .save => "The document could not be saved. Review file conflicts or permissions.",
+            .lifecycle => "Zigide could not complete the shutdown.",
+            .dialog => "The file picker could not open. Close it and try again.",
+        };
+    }
+};
+
+const State = struct {
+    allocator: std.mem.Allocator,
+    clock: adapters.SystemClock,
+    queue: ui.Queue,
+    resources: adapters.LocalResources,
+    files: adapters.LocalFiles,
+    config_files: adapters.LocalFiles,
+    logs: adapters.DiscardLog = .{},
+    context: application.Context = undefined,
+    workspace: application.Workspace = undefined,
+    configuration: Configuration.Configuration = undefined,
+    workspace_settings: ?[]const u8 = null,
+    recovery_store: ?adapters.LocalRecovery = null,
+    recovery: ?Recovery.Recovery = null,
+    catalogue: ?Recovery.Catalogue = null,
+    recovered: std.StaticBitSet(256) = .initEmpty(),
+    inspection: ?Recovery.Inspection = null,
+    inspection_index: usize = 0,
+    pending: ?shell.Intent = null,
+    just_closed: bool = false,
+    smoke: bool = false,
+    message: ?Failure = null,
+
+    fn init(self: *State, init_data: std.process.Init, test_mode: bool) !void {
+        self.* = .{
+            .allocator = init_data.gpa,
+            .clock = .{ .io = init_data.io },
+            .queue = .{ .io = init_data.io },
+            .resources = .{ .io = init_data.io },
+            .files = .{ .io = init_data.io },
+            .config_files = .{ .io = init_data.io, .max_bytes = Configuration.json.max_bytes },
+            .smoke = test_mode,
+        };
+        self.context = application.Context.init(self.allocator, .{ .clock = self.clock.clock(), .log_sink = self.logs.sink(), .ui = self.queue.port() });
+        errdefer self.context.deinit();
+        self.workspace = application.Workspace.init(self.allocator, self.resources.port());
+        errdefer self.workspace.deinit();
+        self.workspace.files = self.files.port();
+        var paths: Configuration.Paths = .initFill(null);
+        if (!test_mode) {
+            if (init_data.environ_map.get("HOME")) |home| {
+                if (std.fs.path.isAbsolute(home)) {
+                    const arena = init_data.arena.allocator();
+                    const base = try std.fs.path.join(arena, &.{ home, "Library", "Application Support", "Zigide" });
+                    paths.set(.user_settings, try std.fs.path.join(arena, &.{ base, "settings.json" }));
+                    paths.set(.user_keybindings, try std.fs.path.join(arena, &.{ base, "keybindings.json" }));
+                    self.openRecovery(init_data.io, arena, base) catch self.setFailure(.recovery);
+                } else self.setFailure(.configuration);
+            } else self.setFailure(.configuration);
+        }
+        self.configuration = Configuration.Configuration.init(self.allocator, paths, self.config_files.port());
+        errdefer self.configuration.deinit();
+        try self.context.start(&.{});
+    }
+
+    fn openRecovery(self: *State, io: std.Io, arena: std.mem.Allocator, base: []const u8) !void {
+        std.Io.Dir.createDirAbsolute(io, base, .fromMode(0o700)) catch |err| switch (err) {
+            error.PathAlreadyExists => {},
+            else => return err,
+        };
+        const path = try std.fs.path.join(arena, &.{ base, "Recovery" });
+        self.recovery_store = try adapters.LocalRecovery.open(io, path, Recovery.format.max_record, true);
+        const store = self.recovery_store.?.port();
+        var identity: [16]u8 = undefined;
+        io.random(&identity);
+        self.recovery = Recovery.Recovery.init(self.allocator, &self.workspace.session, store, identity);
+        self.recovery.?.logger = self.context.logger;
+        self.workspace.recovery = &self.recovery.?;
+        self.catalogue = try Recovery.discover(store, self.allocator);
+        if (self.catalogue.?.truncated) self.setFailure(.recovery);
+        for (self.catalogue.?.entries) |entry| {
+            if (entry == .corrupt) {
+                self.setFailure(.recovery);
+                break;
+            }
+        }
+    }
+
+    fn deinit(self: *State) void {
+        // If the window adapter failed, keep published recovery files while
+        // unwinding the process and releasing the in-memory workspace.
+        self.workspace.recovery = null;
+        if (self.recovery) |*recover| recover.deinit();
+        if (self.recovery_store) |*store| store.close();
+        if (self.inspection) |*inspection| inspection.deinit();
+        if (self.catalogue) |*catalogue| catalogue.deinit();
+        self.workspace.close(.{ .context = self, .decide = discard }) catch unreachable;
+        self.workspace.deinit();
+        self.configuration.deinit();
+        if (self.workspace_settings) |path| self.allocator.free(path);
+        if (self.context.state != .stopped) {
+            self.context.shutdown(self.deadline()) catch self.setFailure(.lifecycle);
+        }
+        self.context.deinit();
+        self.queue.close();
+    }
+
+    fn discard(_: *anyopaque, _: application.WorkspacePrompt) !application.WorkspaceDecision {
+        return .discard;
+    }
+
+    fn setFailure(self: *State, failure: Failure) void {
+        self.message = failure;
+    }
+
+    fn deadline(self: *State) foundation.clock.MonotonicTime {
+        return .{ .ns = self.clock.clock().monotonic().ns +| std.time.ns_per_s };
+    }
+
+    fn apply(self: *State, choice: shell.Choice) void {
+        const pending = self.pending orelse return;
+        if (choice == .cancel) {
+            self.pending = null;
+            return;
+        }
+        if (choice == .save) {
+            var i: usize = 0;
+            while (self.workspace.session.documentIdAt(i)) |id| : (i += 1) {
+                const view = self.workspace.session.view(id) catch continue;
+                if (!view.dirty) continue;
+                self.workspace.saveFile(id, null) catch {
+                    self.setFailure(.save);
+                    return;
+                };
+            }
+        }
+        self.workspace.prepareShutdown(.{ .context = self, .decide = discard }) catch {
+            self.setFailure(.lifecycle);
+            return;
+        };
+        self.pending = null;
+        self.queue.invalidate();
+        self.clearWorkspaceSettings();
+        switch (pending) {
+            .close => self.just_closed = true,
+            .quit => self.context.shutdown(self.deadline()) catch self.setFailure(.lifecycle),
+        }
+    }
+
+    fn openFolder(self: *State, path: []const u8) !void {
+        const cwd = try std.process.currentPathAlloc(self.clock.io, self.allocator);
+        defer self.allocator.free(cwd);
+        try self.workspace.open(cwd, path, null);
+        self.queue.invalidate();
+        self.clearWorkspaceSettings();
+        const root = self.workspace.session.root.?.path;
+        const new_settings = try std.fs.path.join(self.allocator, &.{ root, ".zigide-settings.json" });
+        errdefer self.allocator.free(new_settings);
+        try self.configuration.setWorkspacePath(new_settings);
+        self.workspace_settings = new_settings;
+    }
+
+    fn clearWorkspaceSettings(self: *State) void {
+        self.configuration.setWorkspacePath(null) catch return;
+        if (self.workspace_settings) |path| self.allocator.free(path);
+        self.workspace_settings = null;
+    }
+};
+
+var state: State = undefined;
+
+pub fn main(init: std.process.Init) !u8 {
+    const args = init.minimal.args.toSlice(init.arena.allocator()) catch return shell.launchError("Close other apps to free memory, then open Zigide again.");
+    const smoke_mode = args.len == 2 and std.mem.eql(u8, args[1], "--smoke");
+    if (args.len > 2) return shell.launchError("Open Zigide with at most one workspace file.");
+    state.init(init, smoke_mode) catch |err| {
+        if (smoke_mode) return err;
+        return shell.launchError("Zigide could not initialize its application services. Open Zigide again or check the app installation.");
+    };
+    defer state.deinit();
+    if (smoke_mode) return runSmoke(init);
+    if (args.len == 2) Host.open(.file, args[1]);
+    return shell.run(init, smoke_mode);
+}
+
+fn runSmoke(init: std.process.Init) !u8 {
+    const temporary = init.environ_map.get("TMPDIR") orelse "/tmp";
+    if (!std.fs.path.isAbsolute(temporary)) return error.InvalidTemporaryDirectory;
+    var nonce: [16]u8 = undefined;
+    init.io.random(&nonce);
+    const name = "zigide-shell-smoke-" ++ std.fmt.bytesToHex(nonce, .lower);
+    const path = try std.fs.path.join(init.gpa, &.{ temporary, name });
+    defer init.gpa.free(path);
+    try std.Io.Dir.createDirAbsolute(init.io, path, .fromMode(0o700));
+    defer std.Io.Dir.cwd().deleteTree(init.io, path) catch {};
+    const dir = try std.Io.Dir.openDirAbsolute(init.io, path, .{});
+    defer dir.close(init.io);
+    try dir.writeFile(init.io, .{ .sub_path = "fixture.zig", .data = "before\n" });
+    try state.openFolder(path);
+    const id = try state.workspace.openFile("fixture.zig");
+    try state.workspace.session.edit(id, &.{.{ .start = 0, .end = 6, .inserted = "after" }});
+    const status = try shell.run(init, true);
+    if (status != 0) return status;
+    const bytes = try dir.readFileAlloc(init.io, "fixture.zig", init.gpa, .limited(128));
+    defer init.gpa.free(bytes);
+    if (!std.mem.eql(u8, bytes, "after\n")) return error.SmokeDirtySaveDidNotPersist;
+    return 0;
+}
+
+const Host = struct {
+    pub fn smoke() bool {
+        return state.smoke;
+    }
+
+    pub fn tick(focus_lost: bool) void {
+        state.queue.drain();
+        const now = state.clock.clock().monotonic();
+        state.configuration.poll(now) catch state.setFailure(.configuration);
+        for (std.enums.values(Configuration.Resource)) |resource| {
+            const view = state.configuration.file(resource);
+            if (view.read_error != null or view.diagnostics.len != 0) {
+                if (state.message == null) state.setFailure(.configuration);
+                break;
+            }
+        }
+        if (state.recovery) |*recover| {
+            if (focus_lost) {
+                recover.focusLost(now) catch state.setFailure(.recovery);
+            } else recover.tick(now) catch state.setFailure(.recovery);
+        }
+    }
+
+    pub fn request(intent: shell.Intent) void {
+        if (state.pending != null) return;
+        closeInspection();
+        state.pending = intent;
+        var index: usize = 0;
+        while (state.workspace.session.documentIdAt(index)) |id| : (index += 1) {
+            if ((state.workspace.session.view(id) catch continue).dirty) return;
+        }
+        state.apply(.discard);
+    }
+
+    pub fn confirm(choice: shell.Choice) void {
+        state.apply(choice);
+    }
+
+    pub fn stopped() bool {
+        return state.context.state == .stopped;
+    }
+
+    pub fn hasPrompt() bool {
+        return state.pending != null;
+    }
+
+    pub fn takeClosed() bool {
+        const closed = state.just_closed;
+        state.just_closed = false;
+        return closed;
+    }
+
+    pub fn open(kind: shell.Pick, path: []const u8) void {
+        switch (kind) {
+            .folder => state.openFolder(path) catch state.setFailure(.resources),
+            .file => {
+                var path_data: ?[]u8 = null;
+                defer if (path_data) |bytes| state.allocator.free(bytes);
+                const absolute = if (std.fs.path.isAbsolute(path)) path else blk: {
+                    const cwd = std.process.currentPathAlloc(state.clock.io, state.allocator) catch return state.setFailure(.resources);
+                    defer state.allocator.free(cwd);
+                    path_data = std.fs.path.join(state.allocator, &.{ cwd, path }) catch return state.setFailure(.resources);
+                    break :blk path_data.?;
+                };
+                if (state.workspace.session.root == null) state.openFolder(std.fs.path.dirname(absolute) orelse "/") catch return state.setFailure(.resources);
+                _ = state.workspace.openFile(absolute) catch return state.setFailure(.resources);
+            },
+        }
+    }
+
+    pub fn dialogFailed() void {
+        state.setFailure(.dialog);
+    }
+
+    pub fn clearMessage() void {
+        state.message = null;
+    }
+
+    pub fn inspectRecovery(index: usize) void {
+        if (state.pending != null or state.inspection != null) return;
+        const catalogue = state.catalogue orelse return;
+        const local = if (state.recovery_store) |*store| store.port() else return;
+        const entry = catalogue.entries[index];
+        if (entry != .available) return;
+        state.inspection = Recovery.inspect(local, state.files.port(), state.allocator, entry.available.key, entry.available.stamp) catch return state.setFailure(.recovery);
+        state.inspection_index = index;
+    }
+
+    pub fn resolveRecovery(choice: shell.Choice) void {
+        const inspection = if (state.inspection) |*value| value else return;
+        const local = if (state.recovery_store) |*store| store.port() else return;
+        switch (choice) {
+            .cancel => return closeInspection(),
+            .discard => Recovery.discard(local, inspection.key, inspection.file.stamp) catch return state.setFailure(.recovery),
+            .save => {
+                const recover = if (state.recovery) |*r| r else return;
+                const root = inspection.record.manifest.value.workspace;
+                state.openFolder(root) catch return state.setFailure(.resources);
+                _ = recover.restore(inspection, state.files.port(), true) catch return state.setFailure(.recovery);
+            },
+        }
+        state.recovered.set(state.inspection_index);
+        closeInspection();
+    }
+
+    fn closeInspection() void {
+        if (state.inspection) |*inspection| inspection.deinit();
+        state.inspection = null;
+    }
+
+    pub fn activate(id: u64) void {
+        state.workspace.session.activate(@enumFromInt(id)) catch state.setFailure(.resources);
+    }
+
+    pub fn model(arena: std.mem.Allocator) shell.Model {
+        const session = &state.workspace.session;
+        var result: shell.Model = .{
+            .workspace = if (session.root) |root| std.fs.path.basename(root.path) else null,
+            .active = if (session.active) |id| @intFromEnum(id) else null,
+            .font_size = @floatFromInt(state.configuration.settings.get(.font_size).value.integer),
+            .message = if (state.message) |status| status.message() else null,
+            .prompt = state.pending != null,
+            .recovery_prompt = if (state.inspection) |inspection| switch (inspection.status) {
+                .unchanged => "Open the recovered changes as an unsaved document.",
+                .diverged => "The file on disk changed. Restore into an unsaved buffer to keep both versions.",
+                .missing => "The original file is missing. Restore into an unsaved buffer.",
+                .unreadable, .unverified => "The original file could not be verified. Restore into an unsaved buffer.",
+                .already_saved => "The snapshot already matches the file on disk.",
+            } else null,
+        };
+        const items = arena.alloc(shell.File, session.documents.items.len) catch return result;
+        for (items, 0..) |*item, index| {
+            const id = session.documentIdAt(index).?;
+            const view = session.view(id) catch unreachable;
+            item.* = .{ .id = @intFromEnum(id), .name = std.fs.path.basename(view.resource), .dirty = view.dirty };
+        }
+        result.files = items;
+        if (state.catalogue) |catalogue| {
+            const recovery_items = arena.alloc(shell.RecoveryFile, catalogue.entries.len) catch return result;
+            var count: usize = 0;
+            for (catalogue.entries, 0..) |entry, index| {
+                if (entry != .available or state.recovered.isSet(index)) continue;
+                recovery_items[count] = .{ .index = index, .name = std.fs.path.basename(entry.available.resource) };
+                count += 1;
+            }
+            result.recoveries = recovery_items[0..count];
+        }
+        if (session.active) |id| {
+            const view = session.view(id) catch return result;
+            const max = @min(8192, view.model.len());
+            const bytes = arena.alloc(u8, max) catch return result;
+            for (0..@min(max + 1, 4)) |offset| {
+                const end = max - offset;
+                view.model.read(.{ .start = 0, .end = end }, bytes[0..end]) catch continue;
+                result.preview = bytes[0..end];
+                break;
+            }
+        }
+        return result;
+    }
+};
