@@ -15,7 +15,7 @@ const product_modules = [_]ModuleSpec{
     .{ .name = "application", .root = "src/application/module.zig", .imports = &.{ "foundation", "workspace", "commands", "ports" } },
     .{ .name = "adapters", .root = "src/adapters/module.zig", .imports = &.{ "foundation", "ports" } },
     .{ .name = "ui", .root = "src/ui/module.zig", .imports = &.{ "application", "ports" } },
-    .{ .name = "composition", .root = "src/composition/main.zig", .imports = &.{ "application", "adapters", "ui" } },
+    .{ .name = "composition", .root = "src/composition/main.zig", .imports = &.{ "application", "adapters", "foundation", "ui" } },
 };
 
 pub fn build(b: *std.Build) void {
@@ -45,6 +45,7 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(zigide);
 
     const run_zigide = b.addRunArtifact(zigide);
+    if (b.args) |args| run_zigide.addArgs(args);
     const run_step = b.step("run", "Run the Zigide executable");
     run_step.dependOn(&run_zigide.step);
 
@@ -126,6 +127,16 @@ pub fn build(b: *std.Build) void {
     const command_tests = b.addTest(.{ .root_module = modules.get("commands").? });
     const run_command_tests = b.addRunArtifact(command_tests);
 
+    const application_tests = b.addTest(.{ .root_module = modules.get("application").? });
+    const run_application_tests = b.addRunArtifact(application_tests);
+    const configuration_module = b.createModule(.{ .root_source_file = b.path("tests/configuration.zig"), .target = target, .optimize = optimize });
+    for ([_][]const u8{ "application", "adapters", "commands", "foundation" }) |name| configuration_module.addImport(name, modules.get(name).?);
+    const configuration_tests = b.addTest(.{ .root_module = configuration_module });
+    const run_configuration_tests = b.addRunArtifact(configuration_tests);
+    const configuration_step = b.step("configuration-test", "Run settings, keybindings, commands and safe persistence tests");
+    configuration_step.dependOn(&run_application_tests.step);
+    configuration_step.dependOn(&run_configuration_tests.step);
+
     const protocol_child_module = b.createModule(.{ .root_source_file = b.path("tests/fixtures/protocol_child.zig"), .target = target, .optimize = optimize });
     protocol_child_module.addImport("adapters", modules.get("adapters").?);
     const protocol_child = b.addExecutable(.{ .name = "protocol-child", .root_module = protocol_child_module });
@@ -191,12 +202,14 @@ pub fn build(b: *std.Build) void {
     unit_test_step.dependOn(&run_foundation_tests.step);
     unit_test_step.dependOn(&run_adapter_tests.step);
     unit_test_step.dependOn(&run_command_tests.step);
+    unit_test_step.dependOn(&run_application_tests.step);
     unit_test_step.dependOn(workspace_test_step);
     unit_test_step.dependOn(text_test_step);
 
     const integration_test_step = b.step("integration-test", "Run product integration tests");
     integration_test_step.dependOn(&run_integration_tests.step);
     integration_test_step.dependOn(&run_file_io_tests.step);
+    integration_test_step.dependOn(&run_configuration_tests.step);
 
     const test_step = b.step("test", "Run repository, unit, integration, and module-boundary tests");
     test_step.dependOn(&run_tests.step);
@@ -208,6 +221,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_foundation_tests.step);
     test_step.dependOn(&run_adapter_tests.step);
     test_step.dependOn(&run_command_tests.step);
+    test_step.dependOn(configuration_step);
     test_step.dependOn(workspace_test_step);
     test_step.dependOn(text_test_step);
 

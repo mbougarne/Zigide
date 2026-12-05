@@ -36,7 +36,12 @@ pub const Registration = struct {
     }
 
     pub fn dispatch(self: Registration, arguments: Arguments, token: Token) DispatchError!void {
-        return self.registry.invoke(self.serial, arguments, token);
+        return self.registry.invoke(self.serial, arguments, token, true);
+    }
+
+    /// Runs the same guards as dispatch without invoking the command handler.
+    pub fn check(self: Registration, arguments: Arguments, token: Token) DispatchError!void {
+        return self.registry.invoke(self.serial, arguments, token, false);
     }
 };
 
@@ -98,7 +103,7 @@ pub const Registry = struct {
         return null;
     }
 
-    fn invoke(self: *Registry, serial: u64, arguments: Arguments, token: Token) DispatchError!void {
+    fn invoke(self: *Registry, serial: u64, arguments: Arguments, token: Token, call_handler: bool) DispatchError!void {
         if (!self.accepting) return error.ShuttingDown;
         const entry = self.find(serial) orelse return error.UnknownCommand;
         const handler = entry.value_ptr.handler;
@@ -122,6 +127,7 @@ pub const Registry = struct {
         }
         if (!self.accepting) return error.ShuttingDown;
         try token.check();
+        if (!call_handler) return;
         handler.call(handler.context, arguments, token) catch |err| {
             if (err == error.Cancelled) return error.Cancelled;
             return error.HandlerFailed;
@@ -130,7 +136,7 @@ pub const Registry = struct {
     }
 };
 
-fn validId(id: []const u8) bool {
+pub fn validId(id: []const u8) bool {
     var segments = std.mem.splitScalar(u8, id, '.');
     var count: usize = 0;
     while (segments.next()) |segment| {
