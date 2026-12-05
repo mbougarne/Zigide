@@ -63,9 +63,8 @@ def bundle(candidate, input_fixture=False):
             for rpath in re.findall(r"cmd LC_RPATH\s+cmdsize \d+\s+path (.*?) \(offset", commands):
                 if rpath.startswith("/opt/homebrew/"):
                     subprocess.run(["install_name_tool", "-delete_rpath", rpath, str(binary)], check=True)
-        # install_name_tool changes invalidate existing ad-hoc signatures.
+        # Sign the modified library before sealing the enclosing app.
         subprocess.run(["codesign", "--force", "--sign", "-", str(library)], check=True)
-        subprocess.run(["codesign", "--force", "--sign", "-", str(bundled_executable)], check=True)
     info = {
         "CFBundleExecutable": "ui-spike",
         "ZigideSpikeCandidate": candidate,
@@ -80,6 +79,8 @@ def bundle(candidate, input_fixture=False):
     }
     with (contents / "Info.plist").open("wb") as stream:
         plistlib.dump(info, stream)
+    subprocess.run(["codesign", "--force", "--sign", "-", str(destination)], check=True)
+    subprocess.run(["codesign", "--verify", "--deep", "--strict", str(destination)], check=True)
     return destination
 
 

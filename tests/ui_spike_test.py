@@ -34,8 +34,18 @@ class BundleTests(unittest.TestCase):
         self.out = self.root / "zig-out/ui-spike"
 
     def make_bundle(self, candidate, small=False):
-        with patch.object(runner, "ROOT", self.root), patch.object(runner, "OUT", self.out):
-            return runner.bundle(candidate, small)
+        def check_bundle_metadata(command, *, check):
+            self.assertTrue(check)
+            self.assertTrue((Path(command[-1]) / "Contents/Info.plist").is_file())
+
+        with (patch.object(runner, "ROOT", self.root), patch.object(runner, "OUT", self.out),
+              patch.object(runner.subprocess, "run", side_effect=check_bundle_metadata) as process):
+            result = runner.bundle(candidate, small)
+        self.assertEqual([call.args[0] for call in process.call_args_list], [
+            ["codesign", "--force", "--sign", "-", str(result)],
+            ["codesign", "--verify", "--deep", "--strict", str(result)],
+        ])
+        return result
 
     def test_bundle_launch_identity_and_small_fixture_are_explicit(self):
         large = self.make_bundle("webview")
