@@ -184,7 +184,7 @@ fn waitSymbols(client: *Client) !usize {
 }
 
 fn waitResult(client: *Client) !Client.Result {
-    const until = std.Io.Clock.awake.now(client.io).nanoseconds + 8 * std.time.ns_per_s;
+    const until = std.Io.Clock.awake.now(client.io).nanoseconds + (Client.workspace_query_seconds + 3) * std.time.ns_per_s;
     while (std.Io.Clock.awake.now(client.io).nanoseconds < until) {
         client.tick();
         if (client.phase == .failed or client.phase == .restart_wait) return client.failure orelse error.SymbolRequestLost;
@@ -193,7 +193,9 @@ fn waitResult(client: *Client) !Client.Result {
             .result => |result| return result,
             .invalid_response => return error.InvalidLanguageResult,
             .server_error => return error.LanguageRequestFailed,
-            else => return error.LanguageRequestLost,
+            .timed_out => return error.LanguageRequestTimedOut,
+            .cancelled => return error.LanguageRequestCancelled,
+            .idle => return error.LanguageRequestLost,
         }
         try std.Io.sleep(client.io, .fromMilliseconds(5), .awake);
     }

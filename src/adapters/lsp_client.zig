@@ -47,6 +47,8 @@ pub const Client = struct {
     pub const Phase = enum { stopped, starting, initializing, ready, stopping, failed, restart_wait };
     pub const max_documents = 32;
     pub const max_document_bytes = 128 * 1024;
+    /// References and workspace symbols can wait on a cold project index.
+    pub const workspace_query_seconds = 20;
     pub const Counters = struct { opened: usize = 0, changed: usize = 0, saved: usize = 0, closed: usize = 0, cancelled: usize = 0, ignored: usize = 0 };
     pub const Feature = wire.Feature;
     pub const DiagnosticEvent = ports.diagnostics.Event;
@@ -424,10 +426,10 @@ pub const Client = struct {
         const text_document = .{ .uri = uri };
         const method = feature.method();
         const id = switch (feature) {
-            .workspace_symbols => try self.request(method, .{ .query = request_data.symbol_query }, &self.probe_source, 5),
+            .workspace_symbols => try self.request(method, .{ .query = request_data.symbol_query }, &self.probe_source, workspace_query_seconds),
             .document_symbols => try self.request(method, .{ .textDocument = text_document }, &self.probe_source, 5),
             .formatting => try self.request(method, .{ .textDocument = text_document, .options = .{ .tabSize = request_data.tab_size, .insertSpaces = request_data.insert_spaces } }, &self.probe_source, 5),
-            .references => try self.request(method, .{ .textDocument = text_document, .position = position, .context = .{ .includeDeclaration = true } }, &self.probe_source, 5),
+            .references => try self.request(method, .{ .textDocument = text_document, .position = position, .context = .{ .includeDeclaration = true } }, &self.probe_source, workspace_query_seconds),
             else => try self.request(method, .{ .textDocument = text_document, .position = position }, &self.probe_source, 5),
         };
         self.pending_probe = .{ .id = id, .bytes = snapshot };
