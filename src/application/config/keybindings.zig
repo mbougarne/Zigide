@@ -215,11 +215,14 @@ fn parseDocument(result: *Parsed, doc: *json.Document, allocator: std.mem.Alloca
 pub const Candidates = struct {
     user: []const Binding,
     defaults: []const Binding,
+    extensions: []const Binding = &.{},
 
     pub fn at(self: Candidates, index: usize) ?Candidate {
         if (index < self.user.len) return .{ .binding = self.user[self.user.len - 1 - index], .source = .user };
         const default_index = index - self.user.len;
         if (default_index < self.defaults.len) return .{ .binding = self.defaults[default_index], .source = .default };
+        const extension_index = default_index - self.defaults.len;
+        if (extension_index < self.extensions.len) return .{ .binding = self.extensions[extension_index], .source = .default };
         return null;
     }
 };

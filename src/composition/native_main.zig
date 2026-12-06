@@ -6,6 +6,7 @@ const shell = @import("native_shell");
 const ui = @import("ui").shell;
 const Workbench = @import("workbench.zig").Workbench;
 const diagnostics = application.diagnostics;
+const contributions = application.extension_contributions;
 
 pub const dvui_app = shell.App(Host).definition;
 pub const panic = shell.panic;
@@ -105,6 +106,11 @@ const State = struct {
     watch: adapters.macos_watch.Watch,
     rescan_at: ?i96 = null,
     observe_documents: ?usize = null,
+    extension_process: adapters.LocalExtensionProcess,
+    extensions: contributions.Manager = undefined,
+    extension_catalog: ?application.extension_discovery.Catalog = null,
+    extension_build: ?contributions.TaskAuthorization = null,
+    quit_after_extensions: bool = false,
 
     fn init(self: *State, init_data: std.process.Init, test_mode: bool) !void {
         self.* = .{
@@ -118,6 +124,7 @@ const State = struct {
             .workbench = Workbench.init(init_data.gpa, init_data.io, init_data.environ_map),
             .lsp = adapters.LspClient.init(init_data.gpa, init_data.io),
             .watch = .{ .allocator = init_data.gpa },
+            .extension_process = .{ .io = init_data.io },
         };
         errdefer self.workbench.deinit();
         errdefer self.lsp.deinit();
@@ -154,6 +161,25 @@ const State = struct {
         errdefer self.editor.dispose();
         try self.registerNavigation();
         try self.context.start(&.{});
+        self.extensions = .{
+            .a = self.allocator,
+            .registry = &self.context.commands,
+            .session = &self.workspace.session,
+            .problems = &self.workbench.problems,
+            .clock = self.clock.clock(),
+            .factory = self.extension_process.factory(),
+            .ide_version = @import("project").version,
+        };
+        if (!test_mode) self.loadExtensions(init_data) catch self.workbench.output.record(.application, "Extension packages could not be indexed.");
+    }
+
+    fn loadExtensions(self: *State, init_data: std.process.Init) !void {
+        const home = init_data.environ_map.get("HOME");
+        const user = if (home) |path| try std.fs.path.join(init_data.arena.allocator(), &.{ path, "Library", "Application Support", "Zigide", "Extensions" }) else null;
+        const roots: application.extension_discovery.Roots = .{ .user = user, .development = init_data.environ_map.get("ZIGIDE_EXTENSION_DEVELOPMENT") };
+        var files: adapters.LocalExtensionPackages = .{ .io = init_data.io };
+        self.extension_catalog = try application.extension_discovery.discover(self.allocator, files.port(), roots);
+        try self.extensions.install(&self.extension_catalog.?, roots);
     }
 
     fn registerNavigation(self: *State) !void {
@@ -411,6 +437,8 @@ const State = struct {
     fn deinit(self: *State) void {
         self.watch.stop();
         self.lsp.deinit();
+        self.extensions.deinit();
+        if (self.extension_catalog) |*catalogue| catalogue.deinit();
         self.workbench.deinit();
         if (self.selected_zls) |path| self.allocator.free(path);
         self.editor.dispose();
@@ -533,6 +561,7 @@ const State = struct {
         self.rescan_at = null;
         self.observe_documents = null;
         self.workbench.reset(self.workspace.session.generation);
+        self.extension_build = null;
         self.lsp.stop();
         self.searching_symbols = false;
         self.language_feedback = null;
@@ -540,7 +569,12 @@ const State = struct {
         self.clearWorkspaceSettings();
         switch (pending) {
             .close => self.just_closed = true,
-            .quit => self.context.shutdown(self.deadline()) catch self.setFailure(.lifecycle),
+            .quit => {
+                self.extensions.stopAll();
+                if (self.extensions.busy()) {
+                    self.quit_after_extensions = true;
+                } else self.context.shutdown(self.deadline()) catch self.setFailure(.lifecycle);
+            },
             .document => unreachable,
             .reload => unreachable,
         }
@@ -648,14 +682,15 @@ var state: State = undefined;
 pub fn main(init: std.process.Init) !u8 {
     const args = init.minimal.args.toSlice(init.arena.allocator()) catch return shell.launchError("Close other apps to free memory, then open Zigide again.");
     const smoke_mode = args.len == 2 and std.mem.eql(u8, args[1], "--smoke");
-    if (args.len > 2) return shell.launchError("Open Zigide with at most one workspace file.");
+    const folder_mode = args.len == 3 and std.mem.eql(u8, args[1], "--workspace");
+    if (args.len > 2 and !folder_mode) return shell.launchError("Open Zigide with one file or use --workspace with one folder.");
     state.init(init, smoke_mode) catch |err| {
         if (smoke_mode) return err;
         return shell.launchError("Zigide could not initialize its application services. Open Zigide again or check the app installation.");
     };
     defer state.deinit();
     if (smoke_mode) return runSmoke(init);
-    if (args.len == 2) Host.open(.file, args[1]);
+    if (folder_mode) Host.open(.folder, args[2]) else if (args.len == 2) Host.open(.file, args[1]);
     return shell.run(init, smoke_mode);
 }
 
@@ -696,6 +731,18 @@ const Host = struct {
         state.workbench.tick(&state.tree_files, if (state.workspace.session.root) |root| root.path else null);
         const now = state.clock.clock().monotonic();
         state.reconcile(now.ns);
+        state.extensions.tick();
+        if (state.extension_build) |task| {
+            if (!state.extensions.taskAllowed(task)) {
+                state.extension_build = null;
+                if (state.workspace.session.root) |root| state.workbench.confirmBuild(root.path, false);
+            }
+        }
+        if (state.quit_after_extensions and !state.extensions.busy()) {
+            state.quit_after_extensions = false;
+            state.context.shutdown(state.deadline()) catch state.setFailure(.lifecycle);
+            return;
+        }
         state.syncLanguage() catch |err| state.lsp.reportSyncFailure(err);
         state.receiveLanguage();
         state.lsp.tick();
@@ -793,6 +840,7 @@ const Host = struct {
     }
 
     pub fn clearMessage() void {
+        state.extensions.clearNotice();
         state.message = null;
     }
 
@@ -868,6 +916,32 @@ const Host = struct {
         return null;
     }
 
+    pub fn extensionActionPending() bool {
+        return state.extensions.actionPending();
+    }
+
+    pub fn extensionPollFast() bool {
+        return state.extensions.transportPending();
+    }
+
+    pub fn confirmExtension(approved: bool) void {
+        state.extensions.confirm(approved);
+    }
+
+    pub fn dismissExtensionTasks() void {
+        state.extensions.dismissTasks();
+    }
+
+    pub fn selectExtensionTask(index: usize) void {
+        const root = state.workspace.session.root orelse return;
+        if (state.workbench.approval or state.workbench.build.child != null) return;
+        const task = state.extensions.chooseTask(index) orelse return;
+        const dirty = workspaceEdits(root.path, false) catch return;
+        const timeout = state.configuration.settings.get(.build_timeout_seconds).value.integer;
+        state.workbench.beginExtensionBuild(root.path, dirty != 0, @intCast(timeout));
+        if (state.workbench.approval) state.extension_build = task;
+    }
+
     pub fn takePicker() ?shell.Pick {
         const result = state.pending_picker;
         state.pending_picker = null;
@@ -915,6 +989,10 @@ const Host = struct {
     pub fn confirmBuild(choice: shell.BuildChoice) void {
         const root = state.workspace.session.root orelse return;
         if (!state.workbench.approval) return;
+        if (state.extension_build) |task| {
+            state.extension_build = null;
+            if (!state.extensions.taskAllowed(task)) return state.workbench.confirmBuild(root.path, false);
+        }
         if (choice == .save) _ = workspaceEdits(root.path, true) catch {
             state.workbench.confirmBuild(root.path, false);
             return state.setFailure(.build_save);
@@ -1056,6 +1134,7 @@ const Host = struct {
             .buffer => |buffer| {
                 const view = session.view(buffer.id) catch return .stale;
                 if (view.model.version != buffer.version or view.external_changed) return .stale;
+                if (buffer.revision) |revision| if (view.revision != revision) return .stale;
             },
             .disk => |disk| if (openDocumentAt(row.path)) |id| {
                 const view = session.view(id) catch return .stale;
@@ -1085,6 +1164,7 @@ const Host = struct {
                     break;
                 }
                 var hash = std.hash.Wyhash.init(@intFromEnum(batch.key.owner));
+                if (batch.key.extension) |extension| hash.update(std.mem.asBytes(&extension));
                 hash.update(row.path);
                 hash.update(row.entry.message);
                 hash.update(row.entry.source);
@@ -1157,6 +1237,7 @@ const Host = struct {
     }
 
     pub fn output(arena: std.mem.Allocator, channel: application.output.Channel) application.output.View {
+        if (channel == .extension) return state.extensions.outputView(arena);
         return state.workbench.output.view(arena, channel);
     }
 
@@ -1189,11 +1270,15 @@ const Host = struct {
                 .trust_required = work.trusted != session.generation,
                 .unsaved = workspaceEdits(session.root.?.path, false) catch unreachable,
                 .timeout_seconds = work.build_timeout_seconds,
+                .extension_task = if (state.extension_build) |task| state.extensions.taskSource(task.owner) else null,
             } else null,
             .build_lines = if (current_build) work.build.outputLines(arena) else &.{},
             .output_truncated = current_build and work.build.outputIncomplete(),
             .workspace_generation = session.generation,
             .language = languageModel(arena),
+            .extension_consent = state.extensions.consent(),
+            .extension_notice = state.extensions.notice(),
+            .extension_task_source = if (state.extensions.task_owner) |owner| state.extensions.taskSource(owner) else null,
             .prompt = state.pending != null,
             .reload_prompt = if (state.pending) |intent| intent == .reload else false,
             .recovery_prompt = if (state.inspection) |inspection| switch (inspection.status) {
@@ -1204,6 +1289,12 @@ const Host = struct {
                 .already_saved => "The snapshot already matches the file on disk.",
             } else null,
         };
+        if (arena.alloc(contributions.TaskOffer, state.extensions.tasks.len)) |tasks| {
+            for (state.extensions.tasks, tasks) |item, *copy| {
+                copy.* = .{ .label = arena.dupe(u8, item.label) catch return result };
+            }
+            result.extension_tasks = tasks;
+        } else |_| {}
         const items = arena.alloc(shell.File, session.documents.items.len) catch return result;
         for (items, 0..) |*item, index| {
             const id = session.documentIdAt(index).?;
@@ -1221,7 +1312,11 @@ const Host = struct {
             }
             result.recoveries = recovery_items[0..count];
         }
-        if (session.active) |id| result.line_count = (session.view(id) catch return result).model.lineCount();
+        if (session.active) |id| {
+            const view = session.view(id) catch return result;
+            result.line_count = view.model.lineCount();
+            result.document_language = state.extensions.language(view.resource);
+        }
         return result;
     }
 
@@ -1316,7 +1411,10 @@ const Host = struct {
 
     pub fn shortcut(stroke: Configuration.keybindings.Stroke) bool {
         var cancellation: foundation.cancellation.Source = .{};
-        const result = state.configuration.press(&state.context.commands, stroke, state.clock.clock().monotonic(), cancellation.token()) catch {
+        var arena: std.heap.ArenaAllocator = .init(state.allocator);
+        defer arena.deinit();
+        const bindings = state.extensions.keybindings(arena.allocator());
+        const result = state.configuration.pressWithExtensions(&state.context.commands, stroke, state.clock.clock().monotonic(), cancellation.token(), bindings) catch {
             state.setFailure(.edit);
             return true;
         };

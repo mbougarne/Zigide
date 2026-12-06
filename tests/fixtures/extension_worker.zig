@@ -3,7 +3,7 @@ const std = @import("std");
 const framing = @import("adapters").framing;
 const Value = std.json.Value;
 const Empty = struct {};
-const Mode = enum { healthy, crash_always, bad_identity, bad_grants, bad_protocol, startup_timeout, shutdown_timeout, cancel, ignore_cancel, wrong_result };
+const Mode = enum { healthy, denied_read, crash_always, bad_identity, bad_grants, bad_protocol, startup_timeout, shutdown_timeout, cancel, ignore_cancel, wrong_result };
 
 const Peer = struct {
     init: std.process.Init,
@@ -52,30 +52,30 @@ const Peer = struct {
 };
 
 const arabic = @embedFile("arabic_sample");
-const doc = .{ .root = "local", .path = "src/نص.zig", .version = @as(u64, 2) };
+const Document = struct { root: []const u8, path: []const u8, version: u64 };
 
-fn arabicCalls(peer: *Peer) !void {
+fn arabicCalls(peer: *Peer, doc: Document, first: u64) !void {
     const stderr_block = "fixture-private-stderr\n" ** 1024;
     try std.Io.File.stderr().writeStreamingAll(peer.init.io, stderr_block);
     {
-        var result = try peer.call(1, "document/read", .{ .document = doc });
+        var result = try peer.call(first, "document/read", .{ .document = doc });
         defer result.deinit();
         if (!std.mem.eql(u8, result.value.object.get("result").?.object.get("text").?.string, arabic)) return error.ArabicTextChanged;
     }
     {
-        var result = try peer.call(2, "document/read", .{ .document = .{ .root = "local", .path = doc.path, .version = 1 } });
+        var result = try peer.call(first + 1, "document/read", .{ .document = .{ .root = doc.root, .path = doc.path, .version = doc.version + 1 } });
         defer result.deinit();
         try expectCode(result.value, -32005);
     }
     const start = std.mem.indexOf(u8, arabic, "نص").?;
     const diagnostic = .{ .severity = "warning", .message = "نتيجة عربية", .range = .{ .startByte = start, .endByte = start + "نص".len } };
     {
-        var result = try peer.call(3, "diagnostics/publish", .{ .document = doc, .diagnostics = .{diagnostic} });
+        var result = try peer.call(first + 2, "diagnostics/publish", .{ .document = doc, .diagnostics = .{diagnostic} });
         defer result.deinit();
         if (result.value.object.get("result") == null) return error.DiagnosticRejected;
     }
     {
-        var result = try peer.call(4, "diagnostics/publish", .{ .document = doc, .diagnostics = .{.{
+        var result = try peer.call(first + 3, "diagnostics/publish", .{ .document = doc, .diagnostics = .{.{
             .severity = "warning",
             .message = "نص",
             .range = .{ .startByte = start + 1, .endByte = start + "نص".len },
@@ -83,19 +83,19 @@ fn arabicCalls(peer: *Peer) !void {
         defer result.deinit();
         try expectCode(result.value, -32602);
     }
-    for (5..49) |id| {
-        var result = try peer.call(id, "output/write", .{ .line = "مخرجات عربية" });
+    for (4..48) |offset| {
+        var result = try peer.call(first + offset, "output/write", .{ .line = "مخرجات عربية" });
         defer result.deinit();
         if (result.value.object.get("result") == null) return error.OutputRejected;
     }
-    try peer.send(.{ .jsonrpc = "2.0", .id = 48, .method = "output/write", .params = .{ .line = "duplicate-effect" } });
+    try peer.send(.{ .jsonrpc = "2.0", .id = first + 47, .method = "output/write", .params = .{ .line = "duplicate-effect" } });
     {
-        var result = try peer.call(49, "unknown/method", Empty{});
+        var result = try peer.call(first + 48, "unknown/method", Empty{});
         defer result.deinit();
         try expectCode(result.value, -32601);
     }
     {
-        var result = try peer.call(50, "notification/show", .{ .severity = "information", .message = "تم" });
+        var result = try peer.call(first + 49, "notification/show", .{ .severity = "information", .message = "تم" });
         defer result.deinit();
         if (result.value.object.get("result") == null) return error.NoticeRejected;
     }
@@ -147,6 +147,7 @@ pub fn main(init: std.process.Init) !void {
     }
     var cancelled_id: ?i64 = null;
     var stopped = false;
+    var next_peer_id: u64 = 1;
     while (true) {
         var request = try peer.next();
         defer request.deinit();
@@ -162,14 +163,27 @@ pub fn main(init: std.process.Init) !void {
                 try dir.writeFile(init.io, .{ .sub_path = "command-seen", .data = "pending" });
                 continue;
             }
-            if (mode == .healthy) try arabicCalls(&peer);
+            if (mode == .healthy) {
+                const params = request.value.object.get("params").?.object;
+                const document = params.get("document") orelse return error.MissingDocument;
+                const reference = try std.json.parseFromValue(Document, init.gpa, document, .{});
+                defer reference.deinit();
+                try arabicCalls(&peer, reference.value, next_peer_id);
+                next_peer_id += 50;
+            } else if (mode == .denied_read) {
+                var result = try peer.call(next_peer_id, "document/read", .{ .document = .{ .root = "workspace", .path = "src/نص.zig", .version = 1 } });
+                defer result.deinit();
+                try expectCode(result.value, -32003);
+                next_peer_id += 1;
+            }
             if (mode == .wrong_result) {
                 try peer.reply(id.?.integer, .{ .unexpected = true });
             } else try peer.reply(id.?.integer, Empty{});
             try peer.reply(id.?.integer, Empty{});
+            try dir.writeFile(init.io, .{ .sub_path = "command-ok", .data = "complete" });
         } else if (std.mem.eql(u8, method, "task/provide")) {
-            const provider = request.value.object.get("params").?.object.get("provider").?.string;
-            try peer.reply(id.?.integer, .{ .tasks = .{.{ .id = provider, .label = "بناء", .root = "local", .kind = "zig.build" }} });
+            const params = request.value.object.get("params").?.object;
+            try peer.reply(id.?.integer, .{ .tasks = .{.{ .id = params.get("provider").?.string, .label = "بناء", .root = params.get("root").?.string, .kind = "zig.build" }} });
         } else if (std.mem.eql(u8, method, "$/cancelRequest")) {
             if (mode != .cancel) continue;
             try peer.reply(cancelled_id orelse return error.MissingCommand, Empty{});

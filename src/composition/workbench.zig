@@ -106,6 +106,14 @@ pub const Workbench = struct {
     }
 
     pub fn beginBuild(self: *Workbench, root: []const u8, has_unsaved_files: bool, timeout_seconds: u16) void {
+        self.prepareBuild(root, has_unsaved_files, timeout_seconds, false);
+    }
+
+    pub fn beginExtensionBuild(self: *Workbench, root: []const u8, has_unsaved_files: bool, timeout_seconds: u16) void {
+        self.prepareBuild(root, has_unsaved_files, timeout_seconds, true);
+    }
+
+    fn prepareBuild(self: *Workbench, root: []const u8, has_unsaved_files: bool, timeout_seconds: u16, ask: bool) void {
         if (self.build.child != null or self.approval) return;
         self.build_failure = null;
         self.build_timeout_seconds = timeout_seconds;
@@ -119,7 +127,7 @@ pub const Workbench = struct {
             self.build_failure = error.ExecutableInsideWorkspace;
             return;
         }
-        if (self.trusted == self.generation and !has_unsaved_files) self.startBuild(root) else self.approval = true;
+        if (!ask and self.trusted == self.generation and !has_unsaved_files) self.startBuild(root) else self.approval = true;
     }
 
     pub fn confirmBuild(self: *Workbench, root: []const u8, approved: bool) void {

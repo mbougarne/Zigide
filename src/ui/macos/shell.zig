@@ -59,6 +59,7 @@ const BuildApproval = struct {
     trust_required: bool,
     unsaved: usize,
     timeout_seconds: u16,
+    extension_task: ?[]const u8 = null,
 };
 pub const Model = struct {
     workspace: ?[]const u8 = null,
@@ -87,6 +88,11 @@ pub const Model = struct {
     output_truncated: bool = false,
     workspace_generation: u64 = 0,
     language: LanguageModel = .{},
+    extension_consent: ?ui_mod.extensions.Consent = null,
+    extension_notice: ?ui_mod.extensions.Notice = null,
+    extension_tasks: []const ui_mod.extensions.TaskOffer = &.{},
+    extension_task_source: ?[]const u8 = null,
+    document_language: ?[]const u8 = null,
 };
 
 pub fn run(init: std.process.Init, smoke: bool) !u8 {
@@ -162,6 +168,7 @@ pub fn App(comptime Host: type) type {
         var show_task_stream = false;
         var viewed_workspace: ?u64 = null;
         var build_prompt_visible = false;
+        var extension_prompt_visible = false;
 
         pub const definition: dvui.App = .{
             .config = .{ .startFn = &options },
@@ -268,6 +275,10 @@ pub fn App(comptime Host: type) type {
                             event.handled = true;
                         } else if (build_prompt_visible and e.code == .escape and !e.mod.command() and !e.mod.alt() and !e.mod.control()) {
                             Host.confirmBuild(.cancel);
+                            event.handled = true;
+                        } else if (extension_prompt_visible and e.code == .escape and !e.mod.command() and !e.mod.alt() and !e.mod.control()) {
+                            Host.confirmExtension(false);
+                            Host.dismissExtensionTasks();
                             event.handled = true;
                         } else if (!previous_choice_prompt and Host.markedText().len == 0 and e.code == .escape and !e.mod.command() and !e.mod.alt() and !e.mod.control() and
                             (focus.region == .panel and panel == .language or focus.region == .editor) and Host.dismissLanguageFromKeyboard(focus.region == .editor))
@@ -377,7 +388,8 @@ pub fn App(comptime Host: type) type {
             if (Host.stopped()) return .close;
             if (!hidden) try draw(Host.model(win.arena()), window);
             // Wake periodically for watch and recovery results even without input.
-            dvui.animation(win.data().id, "shell-poll", .{ .start_time = 120_000, .end_time = 120_001 });
+            const poll_us: i32 = if (Host.extensionPollFast()) 8_000 else 120_000;
+            dvui.animation(win.data().id, "shell-poll", .{ .start_time = poll_us, .end_time = poll_us + 1 });
             if (Host.smoke()) dvui.refresh(null, @src(), null);
             return .ok;
         }
@@ -494,7 +506,8 @@ pub fn App(comptime Host: type) type {
         fn draw(model: Model, window: *c.SDL_Window) !void {
             const viewport = dvui.windowRect();
             const layout = ui.Layout.computeWithPanel(viewport.w, viewport.h, focus.panel_visible, if (model.workspace != null or panel != .output) 248 else 146);
-            const prompted = model.prompt or model.recovery_prompt != null or model.build_approval != null;
+            const extension_prompt = model.extension_consent != null or model.extension_tasks.len != 0;
+            const prompted = model.prompt or model.recovery_prompt != null or model.build_approval != null or extension_prompt;
             const active_changed = model.active != observed_active;
             observed_active = model.active;
             if (active_changed or (previous_choice_prompt and !prompted)) {
@@ -515,6 +528,10 @@ pub fn App(comptime Host: type) type {
                 drawRecoveryPrompt(message);
             } else if (model.build_approval) |approval| {
                 drawBuildApproval(approval, model.workspace_path.?);
+            } else if (model.extension_consent) |approval| {
+                drawExtensionConsent(approval);
+            } else if (model.extension_tasks.len != 0) {
+                drawExtensionTasks(model.extension_tasks, model.extension_task_source);
             } else if (palette_open) {
                 drawPalette();
             } else if (move_focus) {
@@ -526,6 +543,7 @@ pub fn App(comptime Host: type) type {
                 }
             }
             build_prompt_visible = model.build_approval != null;
+            extension_prompt_visible = extension_prompt;
             focus_problem = false;
         }
 
@@ -871,7 +889,7 @@ pub fn App(comptime Host: type) type {
                 else
                     format(" · {s}", .{item.path});
                 const heading_text = format("{s} · {s}{s}{s}", .{
-                    ui_mod.diagnostics.severityName(item.entry.severity), ui_mod.diagnostics.ownerName(row.owner), position, reason,
+                    ui_mod.diagnostics.severityName(item.entry.severity), if (row.owner == .extension and item.entry.source.len != 0) item.entry.source else ui_mod.diagnostics.ownerName(row.owner), position, reason,
                 });
                 const code = if (item.entry.code.len == 0) "" else format(" [{s}]", .{item.entry.code});
                 const name = format("{s}{s} · {s}", .{ heading_text, code, item.entry.message });
@@ -909,6 +927,7 @@ pub fn App(comptime Host: type) type {
                 }
                 messages.deinit();
             }
+            if (model.extension_notice) |notice| shapedLabel(@src(), extensionNotice(notice), .{ .role = .status });
             var controls = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
             _ = dvui.dropdown(@src(), &.{ "Task", "ZLS", "Extensions", "Application" }, .{ .choice = &output_choice }, .{}, .{
                 .tab_index = 3,
@@ -963,12 +982,19 @@ pub fn App(comptime Host: type) type {
             }
             if (model.message) |message| {
                 label(short(message, 94));
+            } else if (model.extension_notice) |notice| {
+                var data: dvui.WidgetData = undefined;
+                const text = extensionNotice(notice);
+                shapedLabel(@src(), short(text, 94), .{ .label = .{ .text = text }, .role = .status, .data_out = &data });
+                if (data.accesskit_node()) |node| dvui.AccessKit.nodeSetLive(node, dvui.AccessKit.Live.polite);
+                if (dvui.button(@src(), "Dismiss Notification", .{}, .{ .tab_index = 4 })) Host.clearMessage();
             } else if (model.status) |status| {
                 const selection_note = if (status.selected_bytes == 0) "" else format(" · {d} bytes selected", .{status.selected_bytes});
                 label(format("Ln {d}, byte {d} · {s} · {s}{s}{s}", .{
                     status.line, status.byte_column, status.encoding, status.endings, selection_note,
                     if (status.external) " · Changed on disk" else if (status.dirty) " · Unsaved" else "",
                 }));
+                if (model.document_language) |language| shapedLabel(@src(), language, .{});
             } else label(if (model.workspace == null) "No workspace open" else "Ready");
         }
 
@@ -999,7 +1025,7 @@ pub fn App(comptime Host: type) type {
                 if (dvui.button(@src(), "Cancel", .{}, .{})) {
                     palette_message = "Command cancelled";
                 } else if (pending.presented) {
-                    palette_message = Host.paletteRun(pending.command) orelse "Command completed";
+                    palette_message = Host.paletteRun(pending.command) orelse if (Host.extensionActionPending()) null else "Command completed";
                 } else {
                     pending.presented = true;
                     dvui.refresh(null, @src(), null);
@@ -1095,14 +1121,15 @@ pub fn App(comptime Host: type) type {
         }
 
         fn drawBuildApproval(approval: BuildApproval, root: []const u8) void {
-            const title = if (approval.trust_required) "Confirm Workspace Build" else "Unsaved Workspace Files";
+            const title = if (approval.extension_task != null) "Confirm Extension Build" else if (approval.trust_required) "Confirm Workspace Build" else "Unsaved Workspace Files";
             var modal = dvui.floatingWindow(@src(), .{ .modal = true, .stay_above_parent_window = true }, .{
-                .min_size_content = .{ .w = 510, .h = if (approval.trust_required) 170 else 108 },
+                .min_size_content = .{ .w = 510, .h = if (approval.trust_required or approval.extension_task != null) 170 else 108 },
                 .label = .{ .text = title },
             });
             defer modal.deinit();
             dvui.labelNoFmt(@src(), title, .{}, .{ .font = .theme(.heading) });
-            if (approval.trust_required) {
+            if (approval.extension_task) |id| shapedLabel(@src(), format("Requested by  {s}", .{id}), .{});
+            if (approval.trust_required or approval.extension_task != null) {
                 shapedLabel(@src(), format("Executable  {s}", .{approval.executable}), .{});
                 shapedLabel(@src(), format("Working directory  {s}", .{root}), .{});
                 dvui.labelNoFmt(@src(), "Arguments  build -j2", .{}, .{});
@@ -1124,6 +1151,64 @@ pub fn App(comptime Host: type) type {
                 dvui.focusSubwindow(modal.data().id, null);
                 dvui.focusWidget(cancel_data.id, modal.data().id, null);
             }
+        }
+
+        fn drawExtensionConsent(approval: ui_mod.extensions.Consent) void {
+            const title = "Run Trusted Local Extension";
+            var modal = dvui.floatingWindow(@src(), .{ .modal = true, .stay_above_parent_window = true }, .{
+                .min_size_content = .{ .w = 530, .h = 180 },
+                .label = .{ .text = title },
+            });
+            defer modal.deinit();
+            dvui.labelNoFmt(@src(), title, .{}, .{ .font = .theme(.heading) });
+            shapedLabel(@src(), format("{s} · {s} {s}", .{ approval.name, approval.id, approval.version }), .{});
+            shapedLabel(@src(), format("Executable  {s}", .{approval.executable}), .{});
+            shapedLabel(@src(), format("Workspace  {s}", .{approval.workspace_name}), .{});
+            label("The executable runs with your account’s OS permissions.");
+            for (approval.permissions, 0..) |permission, index| {
+                shapedLabel(@src(), ui_mod.extensions.permissionLabel(permission), .{ .id_extra = index });
+            }
+            var buttons = dvui.box(@src(), .{ .dir = .horizontal }, .{});
+            defer buttons.deinit();
+            var cancel_data: dvui.WidgetData = undefined;
+            if (dvui.button(@src(), "Cancel", .{}, .{ .tab_index = 1, .data_out = &cancel_data })) Host.confirmExtension(false);
+            if (dvui.button(@src(), "Trust and Run", .{}, .{ .tab_index = 2 })) Host.confirmExtension(true);
+            if (!extension_prompt_visible or dvui.focusedSubwindowId() != modal.data().id) {
+                dvui.focusSubwindow(modal.data().id, null);
+                dvui.focusWidget(cancel_data.id, modal.data().id, null);
+            }
+        }
+
+        fn drawExtensionTasks(tasks: []const ui_mod.extensions.TaskOffer, source: ?[]const u8) void {
+            var modal = dvui.floatingWindow(@src(), .{ .modal = true, .stay_above_parent_window = true }, .{
+                .min_size_content = .{ .w = 400, .h = 180 },
+                .label = .{ .text = "Extension Tasks" },
+            });
+            defer modal.deinit();
+            heading("Extension Tasks");
+            if (source) |id| shapedLabel(@src(), id, .{});
+            var rows = dvui.scrollArea(@src(), .{}, .{ .expand = .both });
+            defer rows.deinit();
+            for (tasks, 0..) |item, index| {
+                if (!namedButton(@src(), item.label, .{
+                    .id_extra = index,
+                    .tab_index = @intCast(index + 1),
+                    .expand = .horizontal,
+                    .label = .{ .text = item.label },
+                })) continue;
+                Host.selectExtensionTask(index);
+                return;
+            }
+            if (dvui.button(@src(), "Cancel", .{}, .{ .tab_index = 17 })) Host.dismissExtensionTasks();
+        }
+
+        fn extensionNotice(notice: ui_mod.extensions.Notice) []const u8 {
+            const severity = switch (notice.severity) {
+                .information => "Information",
+                .warning => "Warning",
+                .@"error" => "Error",
+            };
+            return format("{s} · {s} · {s}", .{ notice.owner, severity, notice.text });
         }
 
         fn anchorButton(src: std.builtin.SourceLocation, region: ui.Region, caption: []const u8, index: u16) bool {
