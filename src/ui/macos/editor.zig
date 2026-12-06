@@ -147,6 +147,7 @@ pub fn draw(
     font: dvui.Font,
     tab_size: usize,
     allow_input: bool,
+    hover: []const u8,
 ) !dvui.Id {
     if (state.tracking != initial.id) {
         state.scroll.viewport = .{};
@@ -223,7 +224,8 @@ pub fn draw(
     const pointer_focused = allow_input and handlePointer(Host, state, wd, clip, snapshot, rendered, line_height, current);
     current = Host.cursor() orelse return wd.id;
 
-    try paint(Host, state, wd, clip, snapshot, rendered, font, line_height, current, focused or pointer_focused, line_count);
+    const hover_content = if (initial.caret == current.caret and initial.version == current.version) hover else "";
+    try paint(Host, state, wd, clip, snapshot, rendered, font, line_height, current, focused or pointer_focused, line_count, hover_content);
     if (can_page or state.column != 0) pageButtons(state, clip, can_page);
     return wd.id;
 }
@@ -505,6 +507,7 @@ fn paint(
     current: Cursor,
     focused: bool,
     line_count: usize,
+    hover: []const u8,
 ) !void {
     const win = dvui.currentWindow();
     const ak = wd.accesskit_node();
@@ -515,6 +518,7 @@ fn paint(
     var value: std.ArrayList(u8) = .empty;
     var ax_anchor: ?AX.TextPosition = null;
     var ax_focus: ?AX.TextPosition = null;
+    var hover_anchor: ?dvui.Rect = null;
     var complete = snapshot.first == 0 and rows.len == line_count and state.column == 0;
     const selection_start = @min(current.anchor, current.caret);
     const selection_end = @max(current.anchor, current.caret);
@@ -598,6 +602,7 @@ fn paint(
             const offset = row.rendered(current.caret - line.start);
             const x = rect.x + row.caret(offset, clip.s);
             const caret: dvui.Rect = .{ .x = x, .y = rect.y, .w = 1.5, .h = height };
+            hover_anchor = caret;
             const on_screen = clip.rectToPhysical(caret);
             const caret_color: dvui.Color = if (focused) .{ .r = 135, .g = 191, .b = 255, .a = 255 } else .{ .r = 123, .g = 133, .b = 147, .a = 255 };
             on_screen.fill(.square, .{ .color = .{ .color = caret_color } });
@@ -628,6 +633,59 @@ fn paint(
     }
     if (focused and win.textInputRequested() == null) {
         dvui.wantTextInput(clip.r.toNatural());
+    }
+    if (hover.len != 0 and hover_anchor != null) drawHover(state.scroll.viewport, hover_anchor.?, hover);
+}
+
+fn drawHover(viewport: dvui.Rect, caret: dvui.Rect, text: []const u8) void {
+    if (viewport.w < 100 or viewport.h < 60 or caret.y < 0 or caret.y + caret.h > viewport.h) return;
+    const width = @min(380, viewport.w - 12);
+    const rows = @min(6, std.mem.count(u8, text, "\n") + 1 + text.len / 60);
+    const height = @min(viewport.h - 12, @as(f32, @floatFromInt(rows)) * 18 + 18);
+    const below = caret.y + caret.h + 4;
+    var card = dvui.box(@src(), .{ .dir = .vertical }, .{
+        .rect = .{
+            .x = std.math.clamp(caret.x, 6, viewport.w - width - 6),
+            .y = if (below + height <= viewport.h) below else @max(6, caret.y - height - 4),
+            .w = width,
+            .h = height,
+        },
+        .role = .tooltip,
+        .label = .{ .text = text },
+        .padding = dvui.Rect.all(6),
+        .border = dvui.Rect.all(1),
+        .background = true,
+        .color_fill = .{ .color = .{ .r = 37, .g = 51, .b = 72, .a = 255 } },
+    });
+    defer card.deinit();
+    var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both });
+    defer scroll.deinit();
+    if (shaping.needsShaping(text)) {
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        const scale = dvui.parentGet().screenRectScale(.{}).s;
+        var index: usize = 0;
+        while (lines.next()) |line| : (index += 1) {
+            if (scale > 0) if (shaping.Line.init(line, dvui.Font.theme(.body).size * scale)) |rendered| {
+                defer rendered.deinit();
+                var row = dvui.overlay(@src(), .{
+                    .id_extra = index,
+                    .expand = .horizontal,
+                    .role = .none,
+                    .min_size_content = .{ .w = (rendered.width + 4) / scale, .h = @ceil((rendered.ascent + rendered.descent) / scale) },
+                });
+                defer row.deinit();
+                const rect = row.data().contentRectScale();
+                const previous = dvui.clip(rect.r);
+                defer dvui.clipSet(previous);
+                rendered.draw(rect, .white) catch {};
+                continue;
+            } else |_| {};
+            dvui.labelNoFmt(@src(), line, .{}, .{ .id_extra = index, .role = .none, .color_text = .white });
+        }
+    } else {
+        var contents = dvui.textLayout(@src(), .{}, .{ .expand = .horizontal, .role = .none, .color_text = .white });
+        contents.addText(text, .{});
+        contents.deinit();
     }
 }
 

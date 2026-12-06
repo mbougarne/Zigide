@@ -13,6 +13,24 @@ pub const std_options: std.Options = .{ .logFn = shell.logFn };
 const Configuration = application.configuration;
 const Recovery = application.recovery;
 const Editor = application.editor;
+const Lsp = adapters.LspClient;
+
+const LanguageCommand = struct { id: []const u8, title: []const u8 };
+const language_commands: std.EnumArray(Lsp.Feature, LanguageCommand) = .init(.{
+    .completion = .{ .id = "zigide.language.complete", .title = "Complete at Cursor" },
+    .hover = .{ .id = "zigide.language.hover", .title = "Show Hover Information" },
+    .definition = .{ .id = "zigide.language.definition", .title = "Go to Definition" },
+    .references = .{ .id = "zigide.language.references", .title = "Find References" },
+    .formatting = .{ .id = "zigide.language.format", .title = "Format Document" },
+    .document_symbols = .{ .id = "zigide.language.documentSymbols", .title = "Show Document Symbols" },
+    .workspace_symbols = .{ .id = "zigide.language.workspaceSymbols", .title = "Find Workspace Symbols" },
+});
+
+const LanguageTarget = struct {
+    stamp: application.FileStamp,
+    document: ?application.DocumentId,
+    version: ?u64,
+};
 const Failure = enum {
     configuration,
     resources,
@@ -76,6 +94,10 @@ const State = struct {
     pending_workbench: ?shell.WorkAction = null,
     workbench: Workbench,
     lsp: adapters.LspClient,
+    language_targets: [Lsp.max_results]?LanguageTarget = @splat(null),
+    language_received: bool = false,
+    language_feedback: ?[]const u8 = null,
+    searching_symbols: bool = false,
     selected_zls: ?[]u8 = null,
     watch: adapters.macos_watch.Watch,
     rescan_at: ?i96 = null,
@@ -179,6 +201,170 @@ const State = struct {
         _ = try self.context.commands.register("zigide.workspace.find", .{ .context = self, .title = "Find in Workspace", .call = Nav.find, .enabled = Nav.hasWorkspace });
         _ = try self.context.commands.register("zigide.workspace.build", .{ .context = self, .title = "Run Zig Build", .call = Nav.build, .enabled = Nav.hasWorkspace });
         _ = try self.context.commands.register("zigide.language.show", .{ .context = self, .title = "Show Language Server", .call = Nav.language, .enabled = Nav.hasWorkspace });
+        inline for (std.enums.values(Lsp.Feature)) |feature| {
+            const Command = struct {
+                fn enabled(raw: *anyopaque) bool {
+                    const owner: *State = @ptrCast(@alignCast(raw));
+                    return owner.languageUnavailable(feature) == null;
+                }
+                fn call(raw: *anyopaque, _: application.CommandArguments, _: foundation.cancellation.Token) !void {
+                    const owner: *State = @ptrCast(@alignCast(raw));
+                    owner.pending_workbench = switch (feature) {
+                        .hover => .hover,
+                        .formatting => .format,
+                        else => .language,
+                    };
+                    if (feature == .workspace_symbols) {
+                        if (owner.lsp.pending_probe != null) owner.lsp.cancelProbe() else owner.lsp.clearResult();
+                        owner.searching_symbols = true;
+                        owner.language_feedback = null;
+                    } else try owner.runLanguageQuery(feature, "");
+                }
+            };
+            const descriptor = language_commands.get(feature);
+            _ = try self.context.commands.register(descriptor.id, .{ .context = self, .title = descriptor.title, .call = Command.call, .enabled = Command.enabled });
+        }
+    }
+
+    fn languageUnavailable(self: *State, feature: Lsp.Feature) ?[]const u8 {
+        if (self.pending != null or self.workbench.approval or self.workspace.session.root == null) return "Open a workspace and close any active dialog";
+        const session = &self.workspace.session;
+        const view = if (session.active) |id| session.view(id) catch null else null;
+        if (view) |doc| {
+            if (doc.external_changed and feature != .workspace_symbols) return "Resolve the document’s external change first";
+        }
+        const document: ?Lsp.Document = if (view) |doc| .{
+            .id = @intFromEnum(doc.id),
+            .path = doc.resource,
+            .version = doc.model.version,
+            .saved = doc.saved_version,
+            .bytes = "",
+        } else null;
+        return self.lsp.unavailable(feature, document);
+    }
+
+    fn runLanguageQuery(self: *State, feature: Lsp.Feature, query: []const u8) !void {
+        if (self.languageUnavailable(feature) != null) return error.LanguageFeatureUnavailable;
+        const session = &self.workspace.session;
+        const view = if (feature == .workspace_symbols) null else try session.view(session.active.?);
+        var snapshot = if (view) |doc| try doc.model.snapshot(self.allocator) else null;
+        defer if (snapshot) |*owned| owned.deinit();
+        try self.lsp.query(.{
+            .feature = feature,
+            .document = if (view) |doc| .{
+                .id = @intFromEnum(doc.id),
+                .path = doc.resource,
+                .version = doc.model.version,
+                .saved = doc.saved_version,
+                .bytes = snapshot.?.bytes,
+            } else null,
+            .caret = if (view) |doc| doc.selection.active else 0,
+            .symbol_query = query,
+            .tab_size = self.editor.tab_size,
+            .insert_spaces = self.editor.insert_spaces,
+        });
+        self.language_received = false;
+        self.language_feedback = null;
+        self.searching_symbols = feature == .workspace_symbols;
+    }
+
+    fn languageDocument(self: *const State, info: Lsp.RequestInfo) ?application.DocumentId {
+        const id: application.DocumentId = @enumFromInt(info.document orelse return null);
+        if (self.workspace.session.active != id) return null;
+        const view = self.workspace.session.view(id) catch return null;
+        if (info.version != view.model.version or view.external_changed) return null;
+        if ((info.feature == .completion or info.feature == .hover) and info.caret != view.selection.active) return null;
+        return id;
+    }
+
+    fn stampLanguageResult(self: *State, target: Lsp.Location) !LanguageTarget {
+        const session = &self.workspace.session;
+        const root = session.root orelse return error.WorkspaceClosed;
+        const relative = application.work_loop.relativePath(root.path, target.path) orelse return error.OutsideWorkspace;
+        var index: usize = 0;
+        while (session.documentIdAt(index)) |id| : (index += 1) {
+            const view = try session.view(id);
+            if (!std.mem.eql(u8, view.resource, target.path)) continue;
+            if (view.external_changed or self.lsp.documentVersion(target.path) != view.model.version) return error.StaleLocation;
+            const disk = try self.tree_files.stamp(root.path, relative);
+            const base = (try session.baseStamp(id)) orelse return error.StaleLocation;
+            if (!disk.eql(base)) return error.StaleLocation;
+            return .{ .stamp = disk, .document = id, .version = view.model.version };
+        }
+        return .{ .stamp = try self.tree_files.stamp(root.path, relative), .document = null, .version = null };
+    }
+
+    fn receiveLanguage(self: *State) void {
+        const info = self.lsp.request_info orelse return;
+        if (info.document != null and self.languageDocument(info) == null) {
+            if (self.lsp.pending_probe != null) self.lsp.cancelProbe() else if (self.lsp.outcome == .result) self.lsp.clearResult();
+            return;
+        }
+        if (self.lsp.outcome != .result or self.language_received) return;
+        self.language_received = true;
+        switch (self.lsp.outcome.result) {
+            .formatting => |edits| {
+                self.applyLanguageEdits(info, edits) catch {
+                    self.language_feedback = "Formatting edits were rejected. Run Format Document again.";
+                    return;
+                };
+                self.language_feedback = if (edits.len == 0) "Document is already formatted" else "Document formatted. Undo restores the previous text.";
+                self.lsp.clearResult();
+            },
+            .items => |items| {
+                for (items.entries, 0..) |item, i| {
+                    self.language_targets[i] = if (item.location) |target| self.stampLanguageResult(target) catch null else null;
+                }
+            },
+            else => {},
+        }
+    }
+
+    fn applyLanguageEdits(self: *State, info: Lsp.RequestInfo, edits: []const Lsp.Edit) !void {
+        const id = self.languageDocument(info) orelse return error.StaleLocation;
+        const converted = try self.allocator.alloc(application.Edit, edits.len);
+        defer self.allocator.free(converted);
+        for (edits, 0..) |edit, i| converted[i] = .{ .start = edit.start, .end = edit.end, .inserted = edit.inserted };
+        self.editor.cancel();
+        const formatting = info.feature == .formatting;
+        const view = try self.workspace.session.view(id);
+        var snapshot = if (formatting) try view.model.snapshot(self.allocator) else null;
+        defer if (snapshot) |*owned| owned.deinit();
+        try self.workspace.session.transaction(id, .{
+            .version = info.version,
+            .edits = converted,
+            .after = if (snapshot) |before| application.language_edits.selection(before.bytes, view.selection, converted) else null,
+            .command = .{ .kind = if (formatting) .formatting else .command, .id = if (formatting) "zigide.language.format" else "zigide.language.complete" },
+        });
+    }
+
+    fn openLanguageTarget(self: *State, item: Lsp.Location, stamp: LanguageTarget) !void {
+        const session = &self.workspace.session;
+        const root = session.root orelse return error.WorkspaceClosed;
+        const path = application.work_loop.relativePath(root.path, item.path) orelse return error.OutsideWorkspace;
+        const expected = stamp.stamp;
+        const tree = self.tree_files.port();
+        var disk = try tree.read(tree.context, self.allocator, root.path, path);
+        defer disk.deinit();
+        if (!expected.eql(disk.stamp)) return error.StaleLocation;
+        var snapshot: ?application.Snapshot = null;
+        defer if (snapshot) |*owned| owned.deinit();
+        var index: usize = 0;
+        while (session.documentIdAt(index)) |id| : (index += 1) {
+            const view = try session.view(id);
+            if (!std.mem.eql(u8, view.resource, item.path)) continue;
+            if (view.external_changed or (stamp.document != null and stamp.document != id) or
+                (if (stamp.version) |version| version != view.model.version else view.dirty)) return error.StaleLocation;
+            snapshot = try view.model.snapshot(self.allocator);
+            break;
+        }
+        if (stamp.document != null and snapshot == null) return error.StaleLocation;
+        const range = try self.lsp.locationSpan(if (snapshot) |buffer| buffer.bytes else disk.bytes, item);
+        const document = try self.workspace.openTreeFileAtStamp(tree, path, expected);
+        const view = try session.view(document);
+        try session.select(document, .{ .version = view.model.version, .anchor = range.start, .active = range.end });
+        self.editor.cancel();
+        self.message = null;
     }
 
     fn openRecovery(self: *State, io: std.Io, arena: std.mem.Allocator, base: []const u8) !void {
@@ -283,6 +469,8 @@ const State = struct {
         self.observe_documents = null;
         self.workbench.reset(self.workspace.session.generation);
         self.lsp.stop();
+        self.searching_symbols = false;
+        self.language_feedback = null;
         self.explorer.reset(null) catch unreachable;
         self.clearWorkspaceSettings();
         switch (pending) {
@@ -300,6 +488,8 @@ const State = struct {
         if (self.workbench.generation != self.workspace.session.generation) {
             self.workbench.reset(self.workspace.session.generation);
             self.lsp.stop();
+            self.searching_symbols = false;
+            self.language_feedback = null;
         }
         self.editor.cancel();
         self.queue.invalidate();
@@ -442,7 +632,9 @@ const Host = struct {
         const now = state.clock.clock().monotonic();
         state.reconcile(now.ns);
         state.syncLanguage() catch |err| state.lsp.reportSyncFailure(err);
+        state.receiveLanguage();
         state.lsp.tick();
+        state.receiveLanguage();
         state.configuration.poll(now) catch state.setFailure(.configuration);
         state.editor.tab_size = @intCast(state.configuration.settings.get(.tab_size).value.integer);
         state.editor.insert_spaces = state.configuration.settings.get(.insert_spaces).value.boolean;
@@ -579,7 +771,17 @@ const Host = struct {
     }
 
     pub fn paletteEntries(arena: std.mem.Allocator, query: []const u8) []const application.palette.Entry {
-        return application.palette.filter(arena, &state.context.commands, query) catch &.{};
+        const entries = application.palette.filter(arena, &state.context.commands, query) catch return &.{};
+        for (entries) |*entry| {
+            if (entry.disabled == null) continue;
+            for (std.enums.values(Lsp.Feature)) |feature| {
+                if (std.mem.eql(u8, entry.command.id, language_commands.get(feature).id)) {
+                    entry.disabled = state.languageUnavailable(feature) orelse entry.disabled;
+                    break;
+                }
+            }
+        }
+        return entries;
     }
 
     pub fn paletteRun(command_id: application.palette.Command) ?[]const u8 {
@@ -605,6 +807,8 @@ const Host = struct {
             .find => "zigide.workspace.find",
             .build => "zigide.workspace.build",
             .language => "zigide.language.show",
+            .hover => language_commands.get(.hover).id,
+            .format => language_commands.get(.formatting).id,
         };
         state.context.commands.dispatch(id, .none, cancellation.token()) catch {};
     }
@@ -681,20 +885,63 @@ const Host = struct {
 
     pub fn stopLanguage() void {
         state.lsp.stop();
+        state.searching_symbols = false;
+        state.language_feedback = null;
     }
 
-    pub fn checkSymbols() void {
-        const id = state.workspace.session.active orelse return;
-        const view = state.workspace.session.view(id) catch return;
-        if (!state.lsp.hasCurrentDocument(@intFromEnum(id), view.resource, view.model.version)) return;
-        state.lsp.checkSymbols(@intFromEnum(id)) catch |err| switch (err) {
-            error.SymbolsUnavailable, error.ServerBackpressure => {},
-            else => state.lsp.reportSyncFailure(err),
+    pub fn documentSymbols() void {
+        state.runLanguageQuery(.document_symbols, "") catch {
+            state.language_feedback = "Document symbols are unavailable. Check the active document and ZLS status.";
         };
     }
 
-    pub fn cancelSymbols() void {
-        state.lsp.cancelProbe();
+    pub fn workspaceSymbols(query: []const u8) void {
+        state.runLanguageQuery(.workspace_symbols, query) catch {
+            state.language_feedback = "Workspace symbol search is unavailable.";
+        };
+    }
+
+    pub fn dismissLanguage() void {
+        if (state.lsp.pending_probe != null) state.lsp.cancelProbe() else state.lsp.clearResult();
+        state.language_feedback = null;
+    }
+
+    pub fn clearLanguageResults() void {
+        state.searching_symbols = false;
+        dismissLanguage();
+    }
+
+    pub fn dismissLanguageFromKeyboard(in_editor: bool) bool {
+        if (in_editor and (state.lsp.request_info == null or state.lsp.request_info.?.feature != .hover)) return false;
+        if (state.lsp.pending_probe != null) {
+            dismissLanguage();
+        } else if (state.lsp.request_info != null or state.searching_symbols) {
+            clearLanguageResults();
+        } else return false;
+        return true;
+    }
+
+    pub fn chooseLanguageResult(index: usize) bool {
+        const info = state.lsp.request_info orelse return false;
+        if (state.lsp.outcome != .result or state.lsp.outcome.result != .items) return false;
+        const entries = state.lsp.outcome.result.items.entries;
+        if (index >= entries.len or (info.document != null and state.languageDocument(info) == null)) return false;
+        const item = entries[index];
+        if (info.feature == .completion) {
+            state.applyLanguageEdits(info, item.edits) catch {
+                state.language_feedback = "Completion edits were rejected. Request completions again.";
+                return false;
+            };
+            state.lsp.clearResult();
+            state.language_feedback = "Completion applied";
+            return true;
+        }
+        const stamp = state.language_targets[index] orelse return false;
+        state.openLanguageTarget(item.location orelse return false, stamp) catch {
+            state.language_feedback = "This location changed or is unavailable. Run the language command again.";
+            return false;
+        };
+        return true;
     }
 
     pub fn goTo(location: application.work_loop.Location) bool {
@@ -743,7 +990,7 @@ const Host = struct {
             } else null,
             .build_lines = if (current_build) work.build.outputLines(arena) else &.{},
             .output_truncated = current_build and work.build.outputIncomplete(),
-            .language = languageModel(session.active, arena),
+            .language = languageModel(arena),
             .prompt = state.pending != null,
             .reload_prompt = if (state.pending) |intent| intent == .reload else false,
             .recovery_prompt = if (state.inspection) |inspection| switch (inspection.status) {
@@ -775,26 +1022,67 @@ const Host = struct {
         return result;
     }
 
-    fn languageModel(active: ?application.DocumentId, arena: std.mem.Allocator) shell.LanguageModel {
+    fn languageModel(arena: std.mem.Allocator) shell.LanguageModel {
         const client = &state.lsp;
         const counters = client.counters;
+        const feature = if (client.request_info) |info| info.feature else null;
+        const items = if (client.outcome == .result and client.outcome.result == .items) client.outcome.result.items else null;
+        var rows: std.ArrayList(shell.LanguageRow) = .empty;
+        var omitted: usize = 0;
+        if (items) |list| {
+            omitted = list.excluded;
+            for (list.entries, 0..) |entry, i| {
+                const title = if (entry.location) |target| title: {
+                    if (state.language_targets[i] == null) {
+                        omitted += 1;
+                        continue;
+                    }
+                    const root = state.workspace.session.root orelse continue;
+                    const path = application.work_loop.relativePath(root.path, target.path) orelse continue;
+                    const position = std.fmt.allocPrint(arena, "{s}:{d}:{d}", .{
+                        path, @as(usize, target.range.start.line) + 1, @as(usize, target.range.start.character) + 1,
+                    }) catch continue;
+                    break :title if (entry.label.len != 0) std.fmt.allocPrint(arena, "{s} · {s} · {s}", .{ entry.label, entry.kind, position }) catch continue else position;
+                } else arena.dupe(u8, entry.label) catch continue;
+                rows.append(arena, .{ .index = i, .title = title }) catch break;
+            }
+        }
+        const summary = if (items) |list| std.fmt.allocPrint(arena, "{d} {s}{s}{s}{s}", .{
+            rows.items.len,
+            if (feature == .completion) "completion" else "location",
+            if (rows.items.len == 1) "" else "s",
+            if (list.limited) " · result limit reached" else "",
+            if (omitted > 0) " · unsupported or unavailable results omitted" else "",
+        }) catch "" else "";
+        const caption = if (feature) |f| language_commands.get(f).title else "Language request";
+        const feedback = state.language_feedback orelse switch (client.outcome) {
+            .idle => "",
+            .pending => std.fmt.allocPrint(arena, "{s} · Waiting for ZLS…", .{caption}) catch "",
+            .result => |result| switch (result) {
+                .items => summary,
+                .empty => if (feature == .formatting) "ZLS returned no formatting changes" else "ZLS returned no results",
+                else => "",
+            },
+            .cancelled => "Language request cancelled",
+            .timed_out => "Language request timed out",
+            .invalid_response => "ZLS returned an invalid result",
+            .server_error => "ZLS could not complete the request",
+        };
         return .{
             .status = client.status(),
             .executable = if (client.executable) |path| path else state.selected_zls orelse state.workbench.environment.get("ZIGIDE_ZLS"),
             .version = if (client.busy()) client.version else null,
             .busy = client.busy(),
             .can_stop = client.busy() and !client.stop_wanted,
-            .can_probe = if (active) |id| client.canProbe(@intFromEnum(id)) else false,
-            .probing = client.pending_probe != null,
-            .probe_status = switch (client.outcome) {
-                .idle => "",
-                .pending => "Waiting for document symbols…",
-                .symbols => |count| std.fmt.allocPrint(arena, "ZLS returned {d} document symbols", .{count}) catch "",
-                .cancelled => "Language request cancelled",
-                .timed_out => "Language request timed out",
-                .invalid_response => "Invalid document symbols from ZLS",
-                .server_error => "ZLS could not return document symbols",
-            },
+            .document_symbols = state.languageUnavailable(.document_symbols) == null,
+            .workspace_symbols = state.searching_symbols and state.languageUnavailable(.workspace_symbols) == null,
+            .completion = feature == .completion,
+            .pending = client.pending_probe != null,
+            .probe_status = feedback,
+            .rows = rows.items,
+            .hover = if (feature == .hover and client.outcome == .result and client.outcome.result == .hover)
+                arena.dupe(u8, client.outcome.result.hover.text) catch ""
+            else if (feature == .hover) feedback else "",
             .activity = if (counters.opened +| counters.changed +| counters.saved +| counters.closed +| counters.cancelled != 0)
                 std.fmt.allocPrint(arena, "Opened {d} · Changed {d} · Saved {d} · Closed {d} · Cancelled {d}", .{
                     counters.opened, counters.changed, counters.saved, counters.closed, counters.cancelled,

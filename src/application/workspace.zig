@@ -37,6 +37,10 @@ pub const Workspace = struct {
     }
 
     pub fn openTreeFile(self: *Workspace, tree: ports.WorkspaceTree, relative: []const u8) !workspace.DocumentId {
+        return self.openTreeFileAtStamp(tree, relative, null);
+    }
+
+    pub fn openTreeFileAtStamp(self: *Workspace, tree: ports.WorkspaceTree, relative: []const u8, expected: ?ports.FileStamp) !workspace.DocumentId {
         const root = self.session.root orelse return error.WorkspaceClosed;
         if (relative.len == 0 or std.fs.path.isAbsolute(relative)) return error.InvalidPath;
         const allocator = self.session.allocator;
@@ -46,11 +50,16 @@ pub const Workspace = struct {
         defer resource.deinit();
         if (!root.contains(resource)) return error.OutsideWorkspace;
         if (self.session.lookup(resource)) |id| {
+            if (expected) |stamp| {
+                const current = (try self.session.baseStamp(id)) orelse return error.StaleLocation;
+                if (!stamp.eql(current)) return error.StaleLocation;
+            }
             try self.session.activate(id);
             return id;
         }
         var data = try tree.read(tree.context, allocator, root.path, relative);
         defer data.deinit();
+        if (expected) |stamp| if (!stamp.eql(data.stamp)) return error.StaleLocation;
         const id = try self.session.openDocument(resource, data.bytes);
         try self.session.setBaseStamp(id, data.stamp);
         return id;

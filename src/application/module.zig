@@ -22,6 +22,9 @@ test {
 pub const WorkspacePrompt = @import("workspace").lifecycle.Prompt;
 pub const WorkspaceDecision = @import("workspace").lifecycle.Decision;
 pub const DocumentId = @import("workspace").DocumentId;
+pub const Edit = @import("workspace").Edit;
+pub const Snapshot = @import("workspace").Snapshot;
+pub const FileStamp = @import("workspace").FileStamp;
 pub const CommandArguments = @import("commands").Arguments;
 
 pub const viewport = @import("viewport.zig");
@@ -35,10 +38,12 @@ pub const explorer = @import("explorer.zig");
 pub const palette = @import("palette.zig");
 pub const status = @import("status.zig");
 pub const work_loop = @import("work_loop.zig");
+pub const language_edits = @import("language_edits.zig");
 test {
     _ = editor;
     _ = explorer;
     _ = palette;
     _ = status;
     _ = work_loop;
+    _ = language_edits;
 }

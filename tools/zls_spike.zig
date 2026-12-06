@@ -9,9 +9,12 @@ pub fn main(init: std.process.Init) !void {
     const cwd = std.Io.Dir.cwd();
     var random: [16]u8 = undefined;
     io.random(&random);
-    const name = ".zig-cache/zls-lifecycle-" ++ std.fmt.bytesToHex(random, .lower);
-    var workspace = try cwd.createDirPathOpen(io, name, .{});
-    defer cwd.deleteTree(io, name) catch {};
+    const name = "zigide-zls-integration-" ++ std.fmt.bytesToHex(random, .lower);
+    const temporary = try std.Io.Dir.openDirAbsolute(io, init.environ_map.get("TMPDIR") orelse "/tmp", .{});
+    defer temporary.close(io);
+    try temporary.createDir(io, name, .fromMode(0o700));
+    defer temporary.deleteTree(io, name) catch {};
+    var workspace = try temporary.openDir(io, name, .{});
     defer workspace.close(io);
     try workspace.createDir(io, "src", .default_dir);
     var source: []const u8 = undefined;
@@ -24,7 +27,7 @@ pub fn main(init: std.process.Init) !void {
         try workspace.writeFile(io, .{ .sub_path = path, .data = bytes });
         if (std.mem.eql(u8, path, "src/نص.zig")) source = bytes;
     }
-    const root = try cwd.realPathFileAlloc(io, name, a);
+    const root = try temporary.realPathFileAlloc(io, name, a);
     defer a.free(root);
     const filename = try std.fs.path.join(a, &.{ root, "src", "نص.zig" });
     defer a.free(filename);
@@ -42,30 +45,35 @@ pub fn main(init: std.process.Init) !void {
     defer client.deinit();
     try client.start(config);
     try waitPhase(&client, .ready);
-    if (client.pipe == null or client.version == null or client.canProbe(1) or client.counters.opened != 0)
+    var arabic: Client.Document = .{ .id = 1, .path = filename, .version = 1, .saved = 1, .bytes = source };
+    if (client.pipe == null or client.version == null or client.unavailable(.document_symbols, arabic) == null or client.counters.opened != 0)
         return error.InvalidStartupState;
 
-    try client.sync(.{ .id = 1, .path = filename, .version = 1, .saved = 1, .bytes = source });
-    try client.checkSymbols(1);
+    try client.sync(arabic);
+    try client.query(.{ .feature = .document_symbols, .document = arabic });
     const original = try waitSymbols(&client);
     if (original == 0) return error.MissingArabicFixtureSymbols;
-    try client.sync(.{ .id = 1, .path = filename, .version = 2, .saved = 1, .bytes = changed });
-    try client.checkSymbols(1);
+    arabic.version = 2;
+    arabic.bytes = changed;
+    try client.sync(arabic);
+    try client.query(.{ .feature = .document_symbols, .document = arabic });
     const updated = try waitSymbols(&client);
     if (updated != original + 1) return error.UnsavedArabicChangeNotObserved;
 
     try workspace.writeFile(io, .{ .sub_path = "src/نص.zig", .data = changed });
-    try client.sync(.{ .id = 1, .path = filename, .version = 2, .saved = 2, .bytes = changed, .saved_bytes = changed });
-    try client.checkSymbols(1);
+    arabic.saved = 2;
+    arabic.saved_bytes = changed;
+    try client.sync(arabic);
+    try client.query(.{ .feature = .document_symbols, .document = arabic });
     client.cancelProbe();
     client.tick();
     if (client.outcome != .cancelled or client.pending_probe != null or client.requests.count() != 0)
         return error.LanguageRequestNotCancelled;
-    try client.checkSymbols(1);
+    try client.query(.{ .feature = .document_symbols, .document = arabic });
     if (try waitSymbols(&client) != updated) return error.CancelledRequestDisplacedCurrentResult;
-    try waitForProbeDeadline(&client);
+    try waitForProbeDeadline(&client, arabic);
     try client.endSync(&.{});
-    if (client.canProbe(1) or client.counters.closed != 1) return error.ClosedDocumentStillTracked;
+    if (client.unavailable(.document_symbols, arabic) == null or client.counters.closed != 1) return error.ClosedDocumentStillTracked;
     client.stop();
     try waitPhase(&client, .stopped);
     if (client.pipe != null or client.requests.count() != 0 or client.counters.opened != 1 or client.counters.changed != 1 or client.counters.saved != 1 or client.counters.cancelled != 2)
@@ -73,6 +81,7 @@ pub fn main(init: std.process.Init) !void {
 
     try client.start(config);
     try waitPhase(&client, .ready);
+    try verifyFeatures(&client, file_arena.allocator(), fixture, root, arabic);
     const old_pid = client.pipe.?.child.id.?;
     try std.posix.kill(old_pid, .KILL);
     try waitPhase(&client, .restart_wait);
@@ -86,13 +95,13 @@ pub fn main(init: std.process.Init) !void {
     std.debug.print("ZLS lifecycle PASS: Arabic didOpen/didChange/didSave/didClose; symbols {d} to {d}; cancellation; timeout; clean shutdown; one restart\n", .{ original, updated });
 }
 
-fn waitForProbeDeadline(client: *Client) !void {
+fn waitForProbeDeadline(client: *Client, document: Client.Document) !void {
     const pid = client.pipe.?.child.id.?;
     try std.posix.kill(pid, .STOP);
     defer if (client.pipe) |pipe| {
         if (pipe.child.id == pid) std.posix.kill(pid, .CONT) catch {};
     };
-    try client.checkSymbols(1);
+    try client.query(.{ .feature = .document_symbols, .document = document });
     const until = std.Io.Clock.awake.now(client.io).nanoseconds + 7 * std.time.ns_per_s;
     while (std.Io.Clock.awake.now(client.io).nanoseconds < until) {
         client.tick();
@@ -115,18 +124,92 @@ fn waitPhase(client: *Client, target: Client.Phase) !void {
 }
 
 fn waitSymbols(client: *Client) !usize {
+    const result = try waitResult(client);
+    return switch (result) {
+        .items => |items| items.entries.len,
+        else => error.MissingSymbolResult,
+    };
+}
+
+fn waitResult(client: *Client) !Client.Result {
     const until = std.Io.Clock.awake.now(client.io).nanoseconds + 8 * std.time.ns_per_s;
     while (std.Io.Clock.awake.now(client.io).nanoseconds < until) {
         client.tick();
         if (client.phase == .failed or client.phase == .restart_wait) return client.failure orelse error.SymbolRequestLost;
         switch (client.outcome) {
             .pending => {},
-            .symbols => |count| return count,
-            .invalid_response => return error.InvalidSymbolResult,
-            .server_error => return error.SymbolRequestFailed,
-            else => return error.SymbolRequestLost,
+            .result => |result| return result,
+            .invalid_response => return error.InvalidLanguageResult,
+            .server_error => return error.LanguageRequestFailed,
+            else => return error.LanguageRequestLost,
         }
         try std.Io.sleep(client.io, .fromMilliseconds(5), .awake);
     }
     return error.FixtureDeadlineExceeded;
+}
+
+fn verifyFeatures(client: *Client, a: std.mem.Allocator, fixture: std.Io.Dir, root: []const u8, arabic: Client.Document) !void {
+    const greeting_path = try std.fs.path.join(a, &.{ root, "src", "greeting.zig" });
+    const greeting = try fixture.readFileAlloc(client.io, "src/greeting.zig", a, .limited(16384));
+    var document: Client.Document = .{ .id = 2, .path = greeting_path, .version = 1, .saved = 1, .bytes = greeting };
+    try client.sync(arabic);
+    try client.sync(document);
+    const message = std.mem.indexOf(u8, greeting, "arabic.message") orelse return error.MissingFixtureTarget;
+    const caret = message + "arabic.".len + 1;
+    const welcome = std.mem.indexOf(u8, greeting, "fn welcome") orelse return error.MissingFixtureTarget;
+    try client.query(.{ .feature = .hover, .document = document, .caret = welcome + "fn w".len });
+    try client.query(.{ .feature = .hover, .document = document, .caret = caret });
+    const hover = try waitResult(client);
+    if (hover != .hover or std.mem.indexOf(u8, hover.hover.text, "message") == null) return error.MissingArabicHover;
+    if (client.counters.cancelled != 1 or client.requests.count() != 0) return error.SupersededHoverNotCancelled;
+
+    try client.query(.{ .feature = .definition, .document = document, .caret = caret });
+    const definition = try waitResult(client);
+    if (definition != .items or definition.items.entries.len == 0) return error.MissingArabicDefinition;
+    const target = definition.items.entries[0].location orelse return error.MissingArabicDefinition;
+    if (!std.mem.eql(u8, target.path, arabic.path)) return error.WrongArabicDefinition;
+    const at = try client.locationSpan(arabic.bytes, target);
+    if (!std.mem.startsWith(u8, arabic.bytes[at.start..], "message")) return error.WrongArabicDefinitionRange;
+
+    try client.query(.{ .feature = .references, .document = document, .caret = caret });
+    const references = try waitResult(client);
+    if (references != .items or references.items.entries.len < 2) return error.MissingArabicReferences;
+
+    try client.query(.{ .feature = .completion, .document = document, .caret = message + "arabic.".len });
+    const completions = try waitResult(client);
+    if (completions != .items) return error.MissingArabicCompletion;
+    for (completions.items.entries) |item| {
+        if (std.mem.eql(u8, item.label, "message") and item.edits.len > 0) break;
+    } else return error.MissingArabicCompletion;
+    try client.query(.{ .feature = .completion, .document = document, .caret = message + "arabic.".len });
+    client.observeDocument(document.id, document.path, document.version + 1);
+    client.tick();
+    if (client.outcome != .cancelled or client.requests.count() != 0) return error.StaleCompletionStillCurrent;
+
+    try client.query(.{ .feature = .workspace_symbols, .symbol_query = "message" });
+    const workspace_symbols = try waitResult(client);
+    if (workspace_symbols != .items) return error.MissingWorkspaceSymbols;
+    for (workspace_symbols.items.entries) |item| {
+        if (std.mem.eql(u8, item.label, "message") and item.location != null and std.mem.eql(u8, item.location.?.path, arabic.path)) break;
+    } else return error.MissingWorkspaceSymbols;
+    try client.query(.{ .feature = .workspace_symbols, .symbol_query = "zigide_fixture_symbol_that_does_not_exist" });
+    const empty = try waitResult(client);
+    if (empty != .empty and (empty != .items or empty.items.entries.len != 0)) return error.ExpectedEmptyWorkspaceSymbols;
+
+    document.bytes = "const arabic=@import(\"نص.zig\");\npub const message=arabic.message;\n";
+    document.version = 2;
+    try client.sync(document);
+    try client.query(.{ .feature = .formatting, .document = document });
+    const formatting = try waitResult(client);
+    if (formatting != .formatting or formatting.formatting.len == 0) return error.MissingArabicFormatting;
+    var rendered: std.ArrayList(u8) = .empty;
+    var cursor: usize = 0;
+    for (formatting.formatting) |edit| {
+        try rendered.appendSlice(a, document.bytes[cursor..edit.start]);
+        try rendered.appendSlice(a, edit.inserted);
+        cursor = edit.end;
+    }
+    try rendered.appendSlice(a, document.bytes[cursor..]);
+    if (!std.mem.eql(u8, rendered.items, "const arabic = @import(\"نص.zig\");\npub const message = arabic.message;\n")) return error.InvalidArabicFormatting;
+    std.debug.print("ZLS features PASS: Arabic hover, definition, references, completion, formatting, and workspace symbols; superseded hover, stale completion, and empty results\n", .{});
 }
