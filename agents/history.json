@@ -2527,11 +2527,23 @@
       "timestamp": "2026-12-05T11:04:18Z",
       "kind": "configuration-and-keybindings",
       "summary": "Implement validated settings and keybindings, versioned reloads, safe persistence, and headless configuration commands for ZIT-071 through ZIT-076",
-      "intentTags": ["Zig", "settings", "keybindings", "atomic-save", "headless"],
+      "intentTags": [
+        "Zig",
+        "settings",
+        "keybindings",
+        "atomic-save",
+        "headless"
+      ],
       "conversation": "conversations/2026-12-05-11-04-18-0439b7a4-0099-4afc-ac2a-c881f19462a3.md",
       "research": "researches/2026-12-05-11-04-18-0439b7a4-0099-4afc-ac2a-c881f19462a3.md",
       "commands": "commands/2026-12-05-11-04-18-0439b7a4-0099-4afc-ac2a-c881f19462a3.md",
-      "artifacts": ["src/application/configuration.zig", "src/application/config/", "src/composition/config_cli.zig", "tests/configuration.zig", "docs/configuration-and-keybindings.md"],
+      "artifacts": [
+        "src/application/configuration.zig",
+        "src/application/config/",
+        "src/composition/config_cli.zig",
+        "tests/configuration.zig",
+        "docs/configuration-and-keybindings.md"
+      ],
       "decisions": [
         "Use one PR for the six Configuration and Keybindings tickets",
         "Apply valid siblings and keep the last usable layer when the whole document fails",
@@ -2551,11 +2563,23 @@
       "timestamp": "2026-12-05T14:40:52Z",
       "kind": "macos-application-shell",
       "summary": "Implement the native Zig shell and record target-device input, VoiceOver, and window evidence for ZIT-084 through ZIT-089",
-      "intentTags": ["Zig", "macOS", "DVUI", "shell", "qualification"],
+      "intentTags": [
+        "Zig",
+        "macOS",
+        "DVUI",
+        "shell",
+        "qualification"
+      ],
       "conversation": "conversations/2026-12-05-14-40-52-087412e8-c557-448f-997a-831b4cc019dd.md",
       "research": "researches/2026-12-05-14-40-52-087412e8-c557-448f-997a-831b4cc019dd.md",
       "commands": "commands/2026-12-05-14-40-52-087412e8-c557-448f-997a-831b4cc019dd.md",
-      "artifacts": ["src/composition/native_main.zig", "src/ui/macos/", "src/ui/shell.zig", "docs/macos-application-shell.md", "tickets/macos-application-shell.md"],
+      "artifacts": [
+        "src/composition/native_main.zig",
+        "src/ui/macos/",
+        "src/ui/shell.zig",
+        "docs/macos-application-shell.md",
+        "tickets/macos-application-shell.md"
+      ],
       "decisions": [
         "Keep DVUI and the AppKit activation hook at the native UI boundary",
         "Use a bounded read-only document preview before the editor input phase",
@@ -2577,11 +2601,22 @@
       "timestamp": "2026-12-05T15:31:57Z",
       "kind": "editor-input-rendering-and-accessibility",
       "summary": "Continue PR 20 with native editing, bounded rendering, and on-device Kana cancellation",
-      "intentTags": ["Zig", "macOS", "editor", "IME", "accessibility"],
+      "intentTags": [
+        "Zig",
+        "macOS",
+        "editor",
+        "IME",
+        "accessibility"
+      ],
       "conversation": "conversations/2026-12-05-15-31-57-3d9bc3da-4fdd-4bdd-b337-48ef7a0939fd.md",
       "research": "researches/2026-12-05-15-31-57-3d9bc3da-4fdd-4bdd-b337-48ef7a0939fd.md",
       "commands": "commands/2026-12-05-15-31-57-3d9bc3da-4fdd-4bdd-b337-48ef7a0939fd.md",
-      "artifacts": ["src/application/editor.zig", "src/application/viewport.zig", "src/ui/macos/editor.zig", "tickets/editor-input-rendering-and-accessibility.md"],
+      "artifacts": [
+        "src/application/editor.zig",
+        "src/application/viewport.zig",
+        "src/ui/macos/editor.zig",
+        "tickets/editor-input-rendering-and-accessibility.md"
+      ],
       "decisions": [
         "Keep marked text outside the document and undo history",
         "Use a small app-local Cocoa hook for Escape",
@@ -2602,11 +2637,20 @@
       "timestamp": "2026-12-05T17:13:07Z",
       "kind": "editor-input-rendering-and-accessibility",
       "summary": "Retest PR 20 and preserve the first Kana composition after Escape",
-      "intentTags": ["Zig", "macOS", "editor", "IME", "regression"],
+      "intentTags": [
+        "Zig",
+        "macOS",
+        "editor",
+        "IME",
+        "regression"
+      ],
       "conversation": "conversations/2026-12-05-17-13-07-37998660-216c-41f7-833d-987138e7c2ae.md",
       "research": "researches/2026-12-05-17-13-07-37998660-216c-41f7-833d-987138e7c2ae.md",
       "commands": "commands/2026-12-05-17-13-07-37998660-216c-41f7-833d-987138e7c2ae.md",
-      "artifacts": ["src/ui/macos/shell.zig", "tickets/editor-input-rendering-and-accessibility.md"],
+      "artifacts": [
+        "src/ui/macos/shell.zig",
+        "tickets/editor-input-rendering-and-accessibility.md"
+      ],
       "decisions": [
         "Defer the Cocoa reset until after native key dispatch",
         "Keep Escape in input order and skip resets superseded by newer editing events"
@@ -2627,11 +2671,24 @@
       "timestamp": "2026-12-05T17:28:35Z",
       "kind": "explorer-command-palette-status",
       "summary": "Implement the native workbench navigation phase and first Arabic editor support",
-      "intentTags": ["Zig", "Explorer", "command-palette", "event-driven-status", "Arabic", "RTL"],
+      "intentTags": [
+        "Zig",
+        "Explorer",
+        "command-palette",
+        "event-driven-status",
+        "Arabic",
+        "RTL"
+      ],
       "conversation": "conversations/2026-12-05-17-28-35-240fd535-9c87-4f0d-bdae-1823652dc0aa.md",
       "research": "researches/2026-12-05-17-28-35-240fd535-9c87-4f0d-bdae-1823652dc0aa.md",
       "commands": "commands/2026-12-05-17-28-35-240fd535-9c87-4f0d-bdae-1823652dc0aa.md",
-      "artifacts": ["src/application/explorer.zig", "src/application/palette.zig", "src/application/status.zig", "src/ui/macos/shaping.zig", "tickets/explorer-command-palette-and-status.md"],
+      "artifacts": [
+        "src/application/explorer.zig",
+        "src/application/palette.zig",
+        "src/application/status.zig",
+        "src/ui/macos/shaping.zig",
+        "tickets/explorer-command-palette-and-status.md"
+      ],
       "decisions": [
         "Use bounded directory reads under a no-follow workspace boundary",
         "Dispatch palette entries through current registration identities",
@@ -2652,11 +2709,22 @@
       "timestamp": "2026-12-05T18:01:48Z",
       "kind": "zig-work-loop",
       "summary": "Run the Arabic fixture through search, navigation and build diagnostics in Zigide",
-      "intentTags": ["Zig", "workspace-search", "Arabic", "build", "diagnostics"],
+      "intentTags": [
+        "Zig",
+        "workspace-search",
+        "Arabic",
+        "build",
+        "diagnostics"
+      ],
       "conversation": "conversations/2026-12-05-18-01-48-7528b29d-2f5c-4a12-aa93-4f782eac6f4c.md",
       "research": "researches/2026-12-05-18-01-48-7528b29d-2f5c-4a12-aa93-4f782eac6f4c.md",
       "commands": "commands/2026-12-05-18-01-48-7528b29d-2f5c-4a12-aa93-4f782eac6f4c.md",
-      "artifacts": ["src/application/work_loop.zig", "src/adapters/local_build.zig", "src/composition/workbench.zig", "tests/fixtures/zig-work-loop/README.md"],
+      "artifacts": [
+        "src/application/work_loop.zig",
+        "src/adapters/local_build.zig",
+        "src/composition/workbench.zig",
+        "tests/fixtures/zig-work-loop/README.md"
+      ],
       "decisions": [
         "Search saved files with the existing no-follow workspace adapter",
         "Use the installed Zig executable after a workspace confirmation",
@@ -2678,11 +2746,22 @@
       "timestamp": "2026-12-05T20:13:32Z",
       "kind": "workspace-search-and-file-watching",
       "summary": "Complete bounded search and reconcile external file changes in the native workbench",
-      "intentTags": ["Zig", "macOS", "Arabic", "workspace-search", "file-watching"],
+      "intentTags": [
+        "Zig",
+        "macOS",
+        "Arabic",
+        "workspace-search",
+        "file-watching"
+      ],
       "conversation": "conversations/2026-12-05-20-13-32-e9544b6d-f43b-4dae-b4ed-b48699ca66a6.md",
       "research": "researches/2026-12-05-20-13-32-e9544b6d-f43b-4dae-b4ed-b48699ca66a6.md",
       "commands": "commands/2026-12-05-20-13-32-e9544b6d-f43b-4dae-b4ed-b48699ca66a6.md",
-      "artifacts": ["src/adapters/macos_watch.zig", "src/application/work_loop.zig", "src/composition/workbench.zig", "tickets/workspace-search-and-file-watching.md"],
+      "artifacts": [
+        "src/adapters/macos_watch.zig",
+        "src/application/work_loop.zig",
+        "src/composition/workbench.zig",
+        "tickets/workspace-search-and-file-watching.md"
+      ],
       "decisions": [
         "Reconcile FSEvents invalidation hints through scoped workspace reads",
         "Admit search snapshots only for the active search operation and workspace"
@@ -2703,11 +2782,19 @@
       "timestamp": "2026-12-05T20:20:16Z",
       "kind": "workbench-readiness",
       "summary": "Assess product readiness against the actual backlog and release-like journey",
-      "intentTags": ["workbench", "design", "roadmap", "acceptance"],
+      "intentTags": [
+        "workbench",
+        "design",
+        "roadmap",
+        "acceptance"
+      ],
       "conversation": "conversations/2026-12-05-20-20-16-03b7d773-c82f-4fa0-9d81-eb553feb7d8d.md",
       "research": "researches/2026-12-05-20-20-16-03b7d773-c82f-4fa0-9d81-eb553feb7d8d.md",
       "commands": "commands/2026-12-05-20-20-16-03b7d773-c82f-4fa0-9d81-eb553feb7d8d.md",
-      "artifacts": ["tickets/backlog.md", "tests/dependable_editor/README.md"],
+      "artifacts": [
+        "tickets/backlog.md",
+        "tests/dependable_editor/README.md"
+      ],
       "decisions": [
         "Use a continuous project journey to assess readiness of the everyday workbench"
       ],
@@ -2725,11 +2812,22 @@
       "timestamp": "2026-12-05T20:49:47Z",
       "kind": "task-and-process-service",
       "summary": "Clarify save choices and verify the Arabic compiler repair loop with keyboard and VoiceOver",
-      "intentTags": ["Zig", "macOS", "Arabic", "build", "VoiceOver"],
+      "intentTags": [
+        "Zig",
+        "macOS",
+        "Arabic",
+        "build",
+        "VoiceOver"
+      ],
       "conversation": "conversations/2026-12-05-20-49-47-5c7cdda9-a02a-404c-93b4-d9dc6b601b47.md",
       "research": "researches/2026-12-05-20-49-47-5c7cdda9-a02a-404c-93b4-d9dc6b601b47.md",
       "commands": "commands/2026-12-05-20-49-47-5c7cdda9-a02a-404c-93b4-d9dc6b601b47.md",
-      "artifacts": ["src/composition/native_main.zig", "src/composition/workbench.zig", "src/ui/macos/shell.zig", "tests/fixtures/zig-work-loop/README.md"],
+      "artifacts": [
+        "src/composition/native_main.zig",
+        "src/composition/workbench.zig",
+        "src/ui/macos/shell.zig",
+        "tests/fixtures/zig-work-loop/README.md"
+      ],
       "decisions": [
         "Keep first-run trust and offer explicit workspace save choices before launching",
         "Focus the first navigable diagnostic from the Problems shortcut"
@@ -2750,11 +2848,23 @@
       "timestamp": "2026-12-05T21:08:03Z",
       "kind": "task-and-process-service-completion",
       "summary": "Complete bounded build streaming, process groups, and task deadlines",
-      "intentTags": ["Zig", "macOS", "task", "process-group", "timeout", "Arabic"],
+      "intentTags": [
+        "Zig",
+        "macOS",
+        "task",
+        "process-group",
+        "timeout",
+        "Arabic"
+      ],
       "conversation": "conversations/2026-12-05-21-08-03-9b095fee-5fa1-4931-915b-06b9d319c784.md",
       "research": "researches/2026-12-05-21-08-03-9b095fee-5fa1-4931-915b-06b9d319c784.md",
       "commands": "commands/2026-12-05-21-08-03-9b095fee-5fa1-4931-915b-06b9d319c784.md",
-      "artifacts": ["src/adapters/local_build.zig", "src/adapters/macos_process_group.zig", "tests/fixtures/task-process/README.md", "tickets/task-and-process-service.md"],
+      "artifacts": [
+        "src/adapters/local_build.zig",
+        "src/adapters/macos_process_group.zig",
+        "tests/fixtures/task-process/README.md",
+        "tickets/task-and-process-service.md"
+      ],
       "decisions": [
         "Keep the process group leader waitable while draining output and stopping group members",
         "Preserve observed output order and document per-stream and display limits"
@@ -2775,11 +2885,23 @@
       "timestamp": "2026-12-05T22:24:53Z",
       "kind": "lsp-client-lifecycle",
       "summary": "Integrate ZLS startup, Arabic document sync, cancellation, and graceful shutdown",
-      "intentTags": ["Zig", "ZLS", "LSP", "macOS", "Arabic"],
+      "intentTags": [
+        "Zig",
+        "ZLS",
+        "LSP",
+        "macOS",
+        "Arabic"
+      ],
       "conversation": "conversations/2026-12-05-22-24-53-93feb764-8382-4a3f-ab8d-e6c13a884457.md",
       "research": "researches/2026-12-05-22-24-53-93feb764-8382-4a3f-ab8d-e6c13a884457.md",
       "commands": "commands/2026-12-05-22-24-53-93feb764-8382-4a3f-ab8d-e6c13a884457.md",
-      "artifacts": ["src/adapters/lsp_client.zig", "src/adapters/lsp_wire.zig", "src/adapters/protocol/live_pipe.zig", "tools/zls_spike.zig", "tickets/lsp-client-lifecycle.md"],
+      "artifacts": [
+        "src/adapters/lsp_client.zig",
+        "src/adapters/lsp_wire.zig",
+        "src/adapters/protocol/live_pipe.zig",
+        "tools/zls_spike.zig",
+        "tickets/lsp-client-lifecycle.md"
+      ],
       "decisions": [
         "Keep request correlation and wire positions inside the language adapter",
         "Bound process restart to one attempt after an established session exits"
@@ -2799,13 +2921,32 @@
       "timestamp": "2026-12-06T10:35:05Z",
       "kind": "zls-language-features",
       "summary": "Deliver ZLS editing and navigation commands and verify the Arabic fixture",
-      "intentTags": ["Zig", "ZLS", "LSP", "macOS", "Arabic"],
+      "intentTags": [
+        "Zig",
+        "ZLS",
+        "LSP",
+        "macOS",
+        "Arabic"
+      ],
       "conversation": "conversations/2026-12-06-10-35-05-9149d996-e35f-4203-8040-a0b94daf4206.md",
       "research": "researches/2026-12-06-10-35-05-9149d996-e35f-4203-8040-a0b94daf4206.md",
       "commands": "commands/2026-12-06-10-35-05-9149d996-e35f-4203-8040-a0b94daf4206.md",
-      "artifacts": ["src/adapters/lsp_results.zig", "src/application/language_edits.zig", "src/composition/native_main.zig", "tools/zls_spike.zig", "tickets/zls-language-features.md"],
-      "decisions": ["Validate result ranges against synchronized text", "Recheck workspace locations on open and apply edits through history"],
-      "verification": ["198 local tests passed", "Pinned ZLS verified all seven requests with the Arabic fixture", "Signed app passed keyboard and macOS accessibility tree checks, including stale navigation rejection"],
+      "artifacts": [
+        "src/adapters/lsp_results.zig",
+        "src/application/language_edits.zig",
+        "src/composition/native_main.zig",
+        "tools/zls_spike.zig",
+        "tickets/zls-language-features.md"
+      ],
+      "decisions": [
+        "Validate result ranges against synchronized text",
+        "Recheck workspace locations on open and apply edits through history"
+      ],
+      "verification": [
+        "198 local tests passed",
+        "Pinned ZLS verified all seven requests with the Arabic fixture",
+        "Signed app passed keyboard and macOS accessibility tree checks, including stale navigation rejection"
+      ],
       "publication": {
         "committed": false,
         "pushed": false
@@ -2816,13 +2957,33 @@
       "timestamp": "2026-12-06T11:04:31Z",
       "kind": "diagnostics-problems-output",
       "summary": "Add versioned diagnostic batches, the Problems view, and bounded Output channels",
-      "intentTags": ["Zig", "ZLS", "diagnostics", "macOS", "Arabic"],
+      "intentTags": [
+        "Zig",
+        "ZLS",
+        "diagnostics",
+        "macOS",
+        "Arabic"
+      ],
       "conversation": "conversations/2026-12-06-11-04-31-ef5a289d-7513-472c-8e7b-63427224490e.md",
       "research": "researches/2026-12-06-11-04-31-ef5a289d-7513-472c-8e7b-63427224490e.md",
       "commands": "commands/2026-12-06-11-04-31-ef5a289d-7513-472c-8e7b-63427224490e.md",
-      "artifacts": ["src/application/diagnostics.zig", "src/application/output.zig", "src/adapters/lsp_diagnostics.zig", "src/ui/macos/shell.zig", "tickets/diagnostics-problems-and-output.md"],
-      "decisions": ["Keep diagnostics keyed by producer and resource", "Require file stamps or matching document revisions for navigation", "Show bounded structured Output by default"],
-      "verification": ["205 local tests passed including native shaping", "Real ZLS verified unsaved Arabic syntax diagnostics and cleanup", "Signed Mac app opened the Arabic build location and rejected it after renaming the file"],
+      "artifacts": [
+        "src/application/diagnostics.zig",
+        "src/application/output.zig",
+        "src/adapters/lsp_diagnostics.zig",
+        "src/ui/macos/shell.zig",
+        "tickets/diagnostics-problems-and-output.md"
+      ],
+      "decisions": [
+        "Keep diagnostics keyed by producer and resource",
+        "Require file stamps or matching document revisions for navigation",
+        "Show bounded structured Output by default"
+      ],
+      "verification": [
+        "205 local tests passed including native shaping",
+        "Real ZLS verified unsaved Arabic syntax diagnostics and cleanup",
+        "Signed Mac app opened the Arabic build location and rejected it after renaming the file"
+      ],
       "publication": {
         "committed": false,
         "pushed": false
@@ -2833,13 +2994,33 @@
       "timestamp": "2026-12-06T12:11:30Z",
       "kind": "extension-minimum",
       "summary": "Define extension release gates and trust boundaries and keep Arabic in the Zig preflight",
-      "intentTags": ["Zig", "extensions", "protocol", "macOS", "Arabic"],
+      "intentTags": [
+        "Zig",
+        "extensions",
+        "protocol",
+        "macOS",
+        "Arabic"
+      ],
       "conversation": "conversations/2026-12-06-12-11-30-5ec43b52-e1c4-4dc2-850d-59dd76699bc4.md",
       "research": "researches/2026-12-06-12-11-30-5ec43b52-e1c4-4dc2-850d-59dd76699bc4.md",
       "commands": "commands/2026-12-06-12-11-30-5ec43b52-e1c4-4dc2-850d-59dd76699bc4.md",
-      "artifacts": ["tests/extension_minimum/README.md", "docs/architecture/03-extension-model.md", "tests/protocol_transport.zig", "build.zig", "tickets/extension-minimum.md"],
-      "decisions": ["Keep private preflight evidence separate from production extension release gates", "Define the scope of IDE grants and account permissions", "Preserve the language-neutral protocol for future scripting"],
-      "verification": ["22 preflight integration tests and pinned ZLS passed", "Arabic fixture produced its exact greeting", "Signed Mac app opened the Arabic symbol by keyboard and built the fixture"],
+      "artifacts": [
+        "tests/extension_minimum/README.md",
+        "docs/architecture/03-extension-model.md",
+        "tests/protocol_transport.zig",
+        "build.zig",
+        "tickets/extension-minimum.md"
+      ],
+      "decisions": [
+        "Keep private preflight evidence separate from production extension release gates",
+        "Define the scope of IDE grants and account permissions",
+        "Preserve the language-neutral protocol for future scripting"
+      ],
+      "verification": [
+        "22 preflight integration tests and pinned ZLS passed",
+        "Arabic fixture produced its exact greeting",
+        "Signed Mac app opened the Arabic symbol by keyboard and built the fixture"
+      ],
       "publication": {
         "committed": false,
         "pushed": false
@@ -2850,13 +3031,33 @@
       "timestamp": "2026-12-06T12:23:41Z",
       "kind": "extension-manifest-and-protocol",
       "summary": "Publish the extension manifest and v1 RPC contract with Arabic conformance cases",
-      "intentTags": ["Zig", "extensions", "protocol", "macOS", "Arabic"],
+      "intentTags": [
+        "Zig",
+        "extensions",
+        "protocol",
+        "macOS",
+        "Arabic"
+      ],
       "conversation": "conversations/2026-12-06-12-23-41-e16528e9-df7f-4499-8825-af48e9954493.md",
       "research": "researches/2026-12-06-12-23-41-e16528e9-df7f-4499-8825-af48e9954493.md",
       "commands": "commands/2026-12-06-12-23-41-e16528e9-df7f-4499-8825-af48e9954493.md",
-      "artifacts": ["docs/architecture/decisions/0005-extension-protocol-version.md", "extensions/v1/README.md", "extensions/v1/manifest.schema.json", "extensions/v1/rpc.schema.json", "tests/extension_minimum/protocol_spec.zig"],
-      "decisions": ["Use structured version pairs throughout initialization", "Validate results against the originating RPC method", "Defer the extension scripting language"],
-      "verification": ["206 repository and preflight tests passed on macOS", "Both schemas passed strict validation of positive and negative fixtures", "ReleaseSafe contract tests, native shaping, and shell smoke passed"],
+      "artifacts": [
+        "docs/architecture/decisions/0005-extension-protocol-version.md",
+        "extensions/v1/README.md",
+        "extensions/v1/manifest.schema.json",
+        "extensions/v1/rpc.schema.json",
+        "tests/extension_minimum/protocol_spec.zig"
+      ],
+      "decisions": [
+        "Use structured version pairs throughout initialization",
+        "Validate results against the originating RPC method",
+        "Defer the extension scripting language"
+      ],
+      "verification": [
+        "206 repository and preflight tests passed on macOS",
+        "Both schemas passed strict validation of positive and negative fixtures",
+        "ReleaseSafe contract tests, native shaping, and shell smoke passed"
+      ],
       "publication": {
         "committed": false,
         "pushed": false
@@ -3101,6 +3302,39 @@
         "ZLS 0.16.0 returned document and workspace symbols on the native app and the Arabic document symbol opened at line 5",
         "Final Arabic query value and result were verified, while the final device screenshot was limited to the macOS window thumbnail",
         "Repository check, native shell smoke, and native shaping tests passed"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
+    },
+    {
+      "id": "165185ee-b8a0-4785-b63d-82614519f1e5",
+      "timestamp": "2026-12-06T17:07:08Z",
+      "kind": "implementation",
+      "summary": "Unify the macOS title bar and match the workbench bottom panel to the prototype",
+      "intentTags": [
+        "Zig",
+        "DVUI",
+        "macOS",
+        "UI-fidelity",
+        "Arabic"
+      ],
+      "conversation": "conversations/2026-12-06-17-07-08-165185ee-b8a0-4785-b63d-82614519f1e5.md",
+      "research": "researches/2026-12-06-17-07-08-165185ee-b8a0-4785-b63d-82614519f1e5.md",
+      "commands": "commands/2026-12-06-17-07-08-165185ee-b8a0-4785-b63d-82614519f1e5.md",
+      "artifacts": [],
+      "decisions": [
+        "Keep the actual macOS window controls",
+        "Reuse workspace approval and process services for built-in Zig steps",
+        "Keep reference and diagnostic navigation on stamped locations"
+      ],
+      "verification": [
+        "Compared the live Ember prototype and signed Mac app with the same Arabic source",
+        "Observed real compiler output and file-grouped Problems in the copied prototype project",
+        "Verified panel maximize, restore, close, and reopen on the Mac",
+        "Final signed Mac build opened the Arabic fixture and displayed its real compiler error at line 2, column 25",
+        "Repository checks, native shell smoke, and native shaping tests passed"
       ],
       "publication": {
         "committed": false,

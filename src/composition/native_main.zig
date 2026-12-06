@@ -254,6 +254,7 @@ const State = struct {
                 fn call(raw: *anyopaque, _: application.CommandArguments, _: foundation.cancellation.Token) !void {
                     const owner: *State = @ptrCast(@alignCast(raw));
                     owner.pending_workbench = switch (feature) {
+                        .references => .references,
                         .hover => .hover,
                         .formatting => .format,
                         else => .language,
@@ -953,6 +954,7 @@ const Host = struct {
         const id = switch (action) {
             .find => "zigide.workspace.find",
             .build => "zigide.workspace.build",
+            .references => language_commands.get(.references).id,
             .language => "zigide.language.show",
             .hover => language_commands.get(.hover).id,
             .format => language_commands.get(.formatting).id,
@@ -1008,12 +1010,12 @@ const Host = struct {
         return true;
     }
 
-    pub fn beginBuild() void {
+    pub fn beginBuild(task: ui.ZigTask) void {
         const root = state.workspace.session.root orelse return;
         state.message = null;
         const dirty = workspaceEdits(root.path, false) catch unreachable;
         const timeout = state.configuration.settings.get(.build_timeout_seconds).value.integer;
-        state.workbench.beginBuild(root.path, dirty != 0, @intCast(timeout));
+        state.workbench.beginBuild(root.path, dirty != 0, @intCast(timeout), task);
     }
 
     pub fn confirmBuild(choice: shell.BuildChoice) void {
@@ -1296,8 +1298,9 @@ const Host = struct {
             .quick_status = work.quick_open.searchStatus(),
             .problem_count = problem_count,
             .build_status = work.buildStatus(arena),
-            .build_running = current_build and work.build.state == .running,
+            .build_running = current_build and work.build.child != null,
             .build_approval = if (work.approval) .{
+                .task = work.requested_task,
                 .executable = work.executable.?,
                 .trust_required = work.trusted != session.generation,
                 .unsaved = workspaceEdits(session.root.?.path, false) catch unreachable,
@@ -1415,6 +1418,7 @@ const Host = struct {
             .document_symbols = state.languageUnavailable(.document_symbols) == null,
             .workspace_symbols = state.searching_symbols and state.languageUnavailable(.workspace_symbols) == null,
             .completion = feature == .completion,
+            .references = feature == .references,
             .symbol_scope = if (feature) |current| switch (current) {
                 .document_symbols => .document,
                 .workspace_symbols => .workspace,

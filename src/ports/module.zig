@@ -32,6 +32,20 @@ pub const Process = struct {
     terminate: *const fn (*anyopaque, ProcessId) Error!void,
 };
 
+pub const ZigTask = enum {
+    build,
+    @"test",
+    run,
+
+    pub fn name(self: ZigTask) []const u8 {
+        return switch (self) {
+            .build => "Build",
+            .@"test" => "Test",
+            .run => "Run",
+        };
+    }
+};
+
 pub const TaskOutput = struct {
     pub const Stream = enum { stdout, stderr };
     pub const Line = struct { stream: Stream, bytes: []const u8 };
