@@ -54,9 +54,13 @@ pub const Fixtures = struct {
     }
 
     pub fn executable(self: *Fixtures, package: []const u8, bytes: []const u8, mode: u16) !void {
+        try self.executableAt(package, "arabic", bytes, mode);
+    }
+
+    pub fn executableAt(self: *Fixtures, package: []const u8, name: []const u8, bytes: []const u8, mode: u16) !void {
         const dir = self.temp.dir;
         try dir.createDirPath(io, try self.path(&.{ package, "bin" }));
-        const file = try dir.createFile(io, try self.path(&.{ package, "bin/arabic" }), .{ .permissions = .fromMode(mode) });
+        const file = try dir.createFile(io, try self.path(&.{ package, "bin", name }), .{ .permissions = .fromMode(mode) });
         defer file.close(io);
         try file.writePositionalAll(io, bytes, 0);
     }

@@ -2974,6 +2974,43 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "9ba6c0e0-6161-4d99-98f8-e8e63648bbdf",
+      "timestamp": "2026-12-06T14:56:16Z",
+      "kind": "zig-extension-sdk-and-examples",
+      "summary": "Publish the standalone Zig v1 extension SDK and verify both locally built examples in Zigide",
+      "intentTags": [
+        "Zig",
+        "SDK",
+        "extensions",
+        "macOS",
+        "Arabic"
+      ],
+      "conversation": "conversations/2026-12-06-14-56-16-9ba6c0e0-6161-4d99-98f8-e8e63648bbdf.md",
+      "research": "researches/2026-12-06-14-56-16-9ba6c0e0-6161-4d99-98f8-e8e63648bbdf.md",
+      "commands": "commands/2026-12-06-14-56-16-9ba6c0e0-6161-4d99-98f8-e8e63648bbdf.md",
+      "artifacts": [
+        "extensions/sdk/build.zig",
+        "extensions/sdk/src/session.zig",
+        "extensions/examples/command/zigide-extension.json",
+        "extensions/examples/arabic-diagnostics/zigide-extension.json",
+        "tickets/zig-extension-sdk-and-examples.md"
+      ],
+      "decisions": [
+        "Keep the example build graphs independent from the application",
+        "Share bounded Content-Length framing through the standalone package",
+        "Serialize SDK callbacks and process cancellation through controlled checkpoints"
+      ],
+      "verification": [
+        "229 repository and Arabic preflight tests passed",
+        "SDK and both examples built in a detached directory",
+        "Signed Mac app selected the four-byte Arabic diagnostic span and cleared the diagnostic at owner stop"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }

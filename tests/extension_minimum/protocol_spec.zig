@@ -149,3 +149,67 @@ test "published RPC cases frame correctly and preserve the Arabic document and d
     }
     try std.testing.expect(saw_limits and saw_arabic_result and saw_arabic_range);
 }
+
+test "ZIT-178 and ZIT-179 SDK handshake and shutdown match the published v1 fixture" {
+    const sdk = @import("extension_sdk");
+    const a = std.testing.allocator;
+    const parsed = try std.json.parseFromSlice(Value, a, fixtures, .{});
+    defer parsed.deinit();
+    const requests = (try value(parsed.value, "validRequests")).array.items;
+    const notices = (try value(parsed.value, "validNotifications")).array.items;
+    const published = [_]Value{
+        try fixtureMethod(requests, "initialize"),
+        try fixtureMethod(notices, "initialized"),
+        try fixtureMethod(requests, "shutdown"),
+        try fixtureMethod(notices, "exit"),
+    };
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const scratch = arena.allocator();
+    const after_write = [_]usize{ 0, 1, 1, 2 };
+    var input: [after_write.len]sdk.testing.Fragment = undefined;
+    for (published, after_write, &input) |frame, after, *fragment| {
+        const json = try std.json.Stringify.valueAlloc(scratch, frame, .{});
+        fragment.* = .{ .bytes = try sdk.framing.encode(scratch, json, .{}), .after_write = after };
+    }
+    const parameters = try value(published[0], "params");
+    const possible = (try value(parameters, "declared")).array.items;
+    const offered = try scratch.alloc([]const u8, possible.len);
+    for (possible, offered) |item, *name| name.* = item.string;
+    var io: sdk.testing.Memory = .{ .allocator = a, .input = &input };
+    defer io.deinit();
+    var session = try sdk.Session.init(a, io.transport(), .{
+        .identity = .{ .id = "example.arabic", .version = "0.1.0" },
+        .declared = offered,
+        .required = &.{"documents:read"},
+    });
+    defer session.deinit();
+    try session.run();
+    try std.testing.expectEqual(@as(usize, 2), io.writes);
+    var decoder = sdk.framing.Decoder.init(scratch, .{});
+    defer decoder.deinit();
+    const chunk = try decoder.feed(io.output.items);
+    const emitted = try std.json.parseFromSliceLeaky(Value, scratch, chunk.payload.?, .{});
+    const fixture_results = (try value(parsed.value, "validResults")).array.items;
+    const expected = try value(try fixtureMethod(fixture_results, "initialize"), "message");
+    const Handshake = struct {
+        jsonrpc: []const u8,
+        id: u64,
+        result: struct { extension: sdk.Identity, protocol: sdk.Protocol, accepted: []const []const u8 },
+    };
+    try std.testing.expectEqualDeep(
+        try std.json.parseFromValueLeaky(Handshake, scratch, expected, .{}),
+        try std.json.parseFromValueLeaky(Handshake, scratch, emitted, .{}),
+    );
+    const stop = try decoder.feed(io.output.items[chunk.consumed..]);
+    const shutdown = try std.json.parseFromSliceLeaky(Value, scratch, stop.payload.?, .{});
+    try std.testing.expectEqual(@as(i64, 8), (try value(shutdown, "id")).integer);
+    try std.testing.expectEqual(Value.null, try value(shutdown, "result"));
+}
+
+fn fixtureMethod(rows: []const Value, method: []const u8) !Value {
+    for (rows) |row| {
+        if (std.mem.eql(u8, (try value(row, "method")).string, method)) return row;
+    }
+    return error.InvalidFixture;
+}

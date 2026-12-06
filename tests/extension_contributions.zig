@@ -266,3 +266,77 @@ test "ZIT-173 and ZIT-176 denies ungranted reads and rejects unsupported contrib
     try wait(&manager);
     try std.testing.expect(manager.consent() == null);
 }
+
+test "ZIT-182 standalone SDK packages activate through the host and clear owned Arabic diagnostics" {
+    try mac();
+    const build = @import("build_options");
+    const examples = .{
+        .{ "dev/arabic", "zigide-arabic-diagnostics", build.extension_example_arabic, @embedFile("example_arabic_manifest") },
+        .{ "dev/hello", "zigide-hello", build.extension_example_command, @embedFile("example_command_manifest") },
+    };
+    var f = try Fixtures.init();
+    defer f.deinit();
+    inline for (examples) |example| {
+        const image = try std.Io.Dir.cwd().readFileAlloc(io, example[2], f.arena.allocator(), .limited(8 * 1024 * 1024));
+        try f.manifest(example[0], example[3]);
+        try f.executableAt(example[0], example[1], image, 0o700);
+    }
+    var catalog = try f.catalog();
+    defer catalog.deinit();
+    try std.testing.expectEqual(@as(usize, 2), catalog.entries.len);
+    for (catalog.entries) |entry| try std.testing.expectEqual(.inactive, entry.status);
+
+    var resources: adapters.LocalResources = .{ .io = io };
+    var files: adapters.LocalFiles = .{ .io = io };
+    var app = application.Workspace.init(a, resources.port());
+    defer app.deinit();
+    defer app.close(.{ .context = &app, .decide = discard }) catch unreachable;
+    app.files = files.port();
+    _ = try openWorkspace(&f, &app);
+    var registry = commands.Registry.init(a);
+    defer registry.deinit();
+    var store: diagnostic.Store = .{ .a = a };
+    defer store.reset();
+    const clock: adapters.SystemClock = .{ .io = io };
+    var factory: adapters.LocalExtensionProcess = .{ .io = io };
+    var manager: extension.Manager = .{
+        .a = a,
+        .registry = &registry,
+        .session = &app.session,
+        .problems = &store,
+        .clock = clock.clock(),
+        .factory = factory.factory(),
+        .ide_version = "0.0.0",
+    };
+    defer manager.deinit();
+    try manager.install(&catalog, .{ .user = f.user, .development = f.dev });
+    const command = "example.arabic-diagnostics.inspect";
+    const original = try registry.lookup(command);
+    var cancellation: foundation.cancellation.Source = .{};
+    try original.dispatch(.none, cancellation.token());
+    try std.testing.expect(manager.consent() != null);
+    try std.testing.expect(!manager.busy());
+    manager.confirm(false);
+    try std.testing.expect(!manager.busy());
+
+    try approve(&manager, &registry, "example.hello.sayHello", cancellation.token());
+    try std.testing.expectEqualStrings("Hello from the Zig extension SDK.", manager.notice().?.text);
+    try approve(&manager, &registry, command, cancellation.token());
+    try std.testing.expectEqual(@as(usize, 1), count(&store, .extension));
+    const row = store.sets[0].?.rows[0];
+    const span = row.target.?.buffer.span;
+    try std.testing.expectEqualStrings("نص", source_text[span.start..span.end]);
+    try std.testing.expectEqualStrings("تم العثور على نص عربي", row.entry.message);
+    const log = manager.outputView(f.arena.allocator());
+    try std.testing.expect(std.mem.indexOf(u8, log.lines[0], "نشر مثال Zig") != null);
+    try registry.dispatch("zigide.extensions.stop.example.arabic-diagnostics", .none, cancellation.token());
+    try wait(&manager);
+    try std.testing.expectError(error.UnknownCommand, original.dispatch(.none, cancellation.token()));
+    try std.testing.expectEqual(@as(usize, 0), count(&store, .extension));
+    try registry.dispatch("example.hello.sayHello", .none, cancellation.token());
+    try wait(&manager);
+    try std.testing.expectEqualStrings("example.hello", manager.notice().?.owner);
+    manager.stopAll();
+    try wait(&manager);
+    try std.testing.expect(!manager.busy());
+}

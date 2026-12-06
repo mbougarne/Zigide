@@ -7,6 +7,10 @@ state, and filesystem rules. The [fixtures](fixtures.json) and
 [compatibility cases](compatibility.json) exercise the public contract.
 Discovery, supervision, and the SDK use this contract as they are implemented.
 
+The [standalone Zig SDK](../sdk/README.md) and its
+[command and Arabic diagnostics examples](../examples/README.md) use this
+contract over standard I/O.
+
 ## Package manifest
 
 Read UTF-8 JSON from `zigide-extension.json` at the root of an approved local

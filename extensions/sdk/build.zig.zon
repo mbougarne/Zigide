@@ -1,0 +1,7 @@
+.{
+    .name = .zigide_extension_sdk,
+    .version = "0.1.0",
+    .fingerprint = 0xfa5a2dd20edb12ee,
+    .minimum_zig_version = "0.16.0",
+    .paths = .{ "build.zig", "build.zig.zon", "src", "README.md", "LICENSE" },
+}

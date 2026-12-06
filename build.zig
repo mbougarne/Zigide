@@ -21,6 +21,9 @@ const product_modules = [_]ModuleSpec{
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const extension_sdk = b.dependency("extension_sdk", .{ .target = target, .optimize = optimize });
+    const example_command = b.dependency("extension_example_command", .{ .target = target, .optimize = optimize }).artifact("zigide-hello");
+    const example_arabic = b.dependency("extension_example_arabic", .{ .target = target, .optimize = optimize }).artifact("zigide-arabic-diagnostics");
 
     var modules = std.StringHashMap(*std.Build.Module).init(b.allocator);
     for (product_modules) |spec| {
@@ -37,6 +40,7 @@ pub fn build(b: *std.Build) void {
             module.addImport(import_name, modules.get(import_name).?);
         }
     }
+    modules.get("adapters").?.addImport("extension_framing", extension_sdk.module("framing"));
     const project = b.addOptions();
     project.addOption([]const u8, "version", @import("build.zig.zon").version);
     modules.get("composition").?.addOptions("project", project);
@@ -114,7 +118,7 @@ pub fn build(b: *std.Build) void {
     });
 
     const fmt_check = b.addFmt(.{
-        .paths = &.{ "build.zig", "build.zig.zon", "src", "tests", "tools", "spikes/ui-native/build.zig", "spikes/ui-native/build.zig.zon" },
+        .paths = &.{ "build.zig", "build.zig.zon", "src", "tests", "tools", "extensions", "spikes/ui-native/build.zig", "spikes/ui-native/build.zig.zon" },
         .check = true,
     });
 
@@ -152,6 +156,7 @@ pub fn build(b: *std.Build) void {
     const adapter_test_module = b.createModule(.{ .root_source_file = b.path("src/adapters/module.zig"), .target = target, .optimize = optimize });
     adapter_test_module.addImport("foundation", modules.get("foundation").?);
     adapter_test_module.addImport("ports", modules.get("ports").?);
+    adapter_test_module.addImport("extension_framing", extension_sdk.module("framing"));
     if (target.result.os.tag == .macos) {
         adapter_test_module.linkFramework("CoreServices", .{});
         adapter_test_module.linkFramework("CoreFoundation", .{});
@@ -237,6 +242,8 @@ pub fn build(b: *std.Build) void {
     integration_options.addOptionPath("zigide_executable", zigide.getEmittedBin());
     integration_options.addOptionPath("extension_probe", extension_probe.getEmittedBin());
     integration_options.addOptionPath("extension_worker", extension_worker.getEmittedBin());
+    integration_options.addOptionPath("extension_example_command", example_command.getEmittedBin());
+    integration_options.addOptionPath("extension_example_arabic", example_arabic.getEmittedBin());
     const integration_module = b.createModule(.{
         .root_source_file = b.path("tests/integration.zig"),
         .target = target,
@@ -251,6 +258,8 @@ pub fn build(b: *std.Build) void {
     integration_module.addImport("workspace", modules.get("workspace").?);
     integration_module.addAnonymousImport("arabic_sample", .{ .root_source_file = b.path("tests/fixtures/zig-work-loop/src/نص.zig") });
     integration_module.addAnonymousImport("extension_fixtures", .{ .root_source_file = b.path("extensions/v1/fixtures.json") });
+    integration_module.addAnonymousImport("example_command_manifest", .{ .root_source_file = b.path("extensions/examples/command/zigide-extension.json") });
+    integration_module.addAnonymousImport("example_arabic_manifest", .{ .root_source_file = b.path("extensions/examples/arabic-diagnostics/zigide-extension.json") });
     const integration_tests = b.addTest(.{ .root_module = integration_module });
     const run_integration_tests = b.addRunArtifact(integration_tests);
     run_integration_tests.setCwd(b.path("."));
@@ -372,7 +381,12 @@ pub fn build(b: *std.Build) void {
     arabic_sample.addOptions("fixture_options", arabic_options);
     const run_arabic = b.addRunArtifact(b.addExecutable(.{ .name = "extension-preflight-arabic", .root_module = arabic_sample }));
     run_arabic.expectStdOutEqual("أهلًا من Zig ١٢٣\n");
-    const extension_preflight = b.step("extension-preflight", "Check private transport and the Arabic Zig/ZLS regression baseline, before extension qualification");
+    const sdk_tests = b.step("extension-sdk-test", "Test the standalone Zig SDK and its framed transport");
+    sdk_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = extension_sdk.module("zigide_extension_sdk") })).step);
+    sdk_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = extension_sdk.module("framing") })).step);
+    test_step.dependOn(sdk_tests);
+    const extension_preflight = b.step("extension-preflight", "Check the extension SDK, live examples, and the Arabic Zig/ZLS regression baseline");
+    extension_preflight.dependOn(sdk_tests);
     extension_preflight.dependOn(&run_integration_tests.step);
     extension_preflight.dependOn(&run_spike.step);
     extension_preflight.dependOn(&run_arabic.step);
@@ -383,6 +397,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     extension_spec.addImport("adapters", modules.get("adapters").?);
+    extension_spec.addImport("extension_sdk", extension_sdk.module("zigide_extension_sdk"));
     extension_spec.addAnonymousImport("extension_fixtures", .{ .root_source_file = b.path("extensions/v1/fixtures.json") });
     extension_spec.addAnonymousImport("extension_compatibility", .{ .root_source_file = b.path("extensions/v1/compatibility.json") });
     extension_spec.addAnonymousImport("extension_manifest_schema", .{ .root_source_file = b.path("extensions/v1/manifest.schema.json") });
