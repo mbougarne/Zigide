@@ -175,6 +175,36 @@ const Interrupt = struct {
     }
 };
 
+test "changing one setting preserves siblings and detects concurrent disk edits" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    try f.write(.user_settings, "{\"editor.tabSize\": 3}");
+    try f.write(.workspace_settings, "{\"editor.tabSize\": 6,\"editor.insertSpaces\": false}");
+    try f.tick();
+
+    try f.configuration.saveSetting(.workspace, .tab_size, .{ .integer = 8 });
+    try f.effective(.tab_size, .{ .integer = 8 }, .workspace);
+    try f.effective(.insert_spaces, .{ .boolean = false }, .workspace);
+    try f.configuration.saveSetting(.workspace, .tab_size, null);
+    try f.effective(.tab_size, .{ .integer = 3 }, .user);
+    try f.effective(.insert_spaces, .{ .boolean = false }, .workspace);
+
+    const concurrent = "{\"editor.tabSize\": 11,\"editor.insertSpaces\": true}";
+    try f.write(.workspace_settings, concurrent);
+    try std.testing.expectError(error.ExternalChange, f.configuration.saveSetting(.workspace, .tab_size, .{ .integer = 12 }));
+    try f.disk(.workspace_settings, concurrent);
+    try f.tick();
+    try f.effective(.tab_size, .{ .integer = 11 }, .workspace);
+
+    const invalid = "{\"editor.tabSize\": 11,\"unknown.example\": true}";
+    try f.write(.workspace_settings, invalid);
+    try f.tick();
+    try std.testing.expectError(error.InvalidExistingConfiguration, f.configuration.saveSetting(.workspace, .tab_size, .{ .integer = 12 }));
+    try f.disk(.workspace_settings, invalid);
+}
+
 test "interrupted configuration writes leave the last valid settings and bindings readable" {
     var f: Fixture = undefined;
     try f.init();

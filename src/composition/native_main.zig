@@ -243,6 +243,10 @@ const State = struct {
                 const self_ptr: *State = @ptrCast(@alignCast(raw));
                 self_ptr.pending_workbench = .toggle_appearance;
             }
+            fn settings(raw: *anyopaque, _: application.CommandArguments, _: foundation.cancellation.Token) !void {
+                const self_ptr: *State = @ptrCast(@alignCast(raw));
+                self_ptr.pending_workbench = .settings;
+            }
         };
         _ = try self.context.commands.register("zigide.file.open", .{ .context = self, .title = "Open File…", .call = Nav.openFile });
         _ = try self.context.commands.register("zigide.folder.open", .{ .context = self, .title = "Open Folder…", .call = Nav.openFolder });
@@ -255,6 +259,7 @@ const State = struct {
         _ = try self.context.commands.register("zigide.workspace.output", .{ .context = self, .title = "Show Output", .call = Nav.output, .enabled = Nav.hasWorkspace });
         _ = try self.context.commands.register("zigide.theme.select", .{ .context = self, .title = "Color Theme…", .call = Nav.appearance });
         _ = try self.context.commands.register("zigide.theme.toggle", .{ .context = self, .title = "Toggle Light and Dark Theme", .call = Nav.toggleAppearance });
+        _ = try self.context.commands.register("zigide.configuration.editUser", .{ .context = self, .title = "Settings…", .call = Nav.settings });
         inline for (std.enums.values(Lsp.Feature)) |feature| {
             const Command = struct {
                 fn enabled(raw: *anyopaque) bool {
@@ -855,6 +860,45 @@ const Host = struct {
         state.message = null;
     }
 
+    fn settingsResource(layer: Configuration.settings.Layer) Configuration.Resource {
+        return if (layer == .user) .user_settings else .workspace_settings;
+    }
+
+    pub fn settingsView(layer: Configuration.settings.Layer) shell.SettingsView {
+        const config = &state.configuration;
+        var effective: std.EnumArray(Configuration.settings.Key, Configuration.settings.Effective) = undefined;
+        for (std.enums.values(Configuration.settings.Key)) |key| effective.set(key, config.settings.get(key));
+        return .{
+            .file = config.file(settingsResource(layer)),
+            .overrides = if (layer == .user) config.settings.user else config.settings.workspace,
+            .effective = effective,
+        };
+    }
+
+    pub fn openSettingsFile(layer: Configuration.settings.Layer) bool {
+        const path = state.configuration.file(settingsResource(layer)).path orelse return false;
+        _ = state.workspace.openFile(path) catch return false;
+        return true;
+    }
+
+    pub fn writeSetting(layer: Configuration.settings.Layer, key: Configuration.settings.Key, value: ?Configuration.settings.Value) ?[]const u8 {
+        const config = &state.configuration;
+        const path = config.file(settingsResource(layer)).path orelse return "Choose a workspace to edit its settings.";
+        const session = &state.workspace.session;
+        for (0..session.documents.items.len) |index| {
+            const document = session.view(session.documentIdAt(index).?) catch continue;
+            if (document.dirty and std.mem.eql(u8, document.resource, path))
+                return "Save or close the unsaved settings file, then try again.";
+        }
+        config.saveSetting(layer, key, value) catch |err| return switch (err) {
+            error.InvalidExistingConfiguration => "Fix the current settings JSON before saving a setting.",
+            error.ExternalChange, error.DestinationExists => "The settings file changed. Wait for it to reload, then try again.",
+            error.InvalidConfiguration => "Check the setting’s value and scope.",
+            else => "Could not save the settings file. Check its permissions.",
+        };
+        return null;
+    }
+
     pub fn inspectRecovery(index: usize) void {
         if (state.pending != null or state.inspection != null) return;
         const catalogue = state.catalogue orelse return;
@@ -967,6 +1011,7 @@ const Host = struct {
             .references => language_commands.get(.references).id,
             .appearance => "zigide.theme.select",
             .toggle_appearance => "zigide.theme.toggle",
+            .settings => "zigide.configuration.editUser",
             .language => "zigide.language.show",
             .hover => language_commands.get(.hover).id,
             .format => language_commands.get(.formatting).id,

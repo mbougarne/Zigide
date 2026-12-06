@@ -16,6 +16,8 @@ pub const diagnostics = @import("application").diagnostics;
 pub const extensions = @import("application").extension_contributions;
 pub const output = @import("application").output;
 pub const keybindings = @import("application").configuration.keybindings;
+pub const settings = @import("application").configuration.settings;
+pub const ConfigurationFile = @import("application").configuration.FileView;
 pub const Clipboard = @import("ports").Clipboard;
 pub const TaskOutput = @import("ports").TaskOutput;
 
