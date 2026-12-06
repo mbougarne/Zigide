@@ -40,6 +40,7 @@ pub const status = @import("status.zig");
 pub const work_loop = @import("work_loop.zig");
 pub const language_edits = @import("language_edits.zig");
 pub const diagnostics = @import("diagnostics.zig");
+pub const extension_discovery = @import("extension_discovery.zig");
 pub const output = @import("output.zig");
 test {
     _ = editor;
