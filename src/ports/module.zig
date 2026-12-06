@@ -135,3 +135,5 @@ pub const RecoveryStore = struct {
     remove: *const fn (*anyopaque, RecoveryId, FileStamp) anyerror!void,
     prune: *const fn (*anyopaque, RecoveryStage, i96) anyerror!bool,
 };
+
+pub const extension_process = @import("extension_process.zig");

@@ -23,16 +23,23 @@ pub const Pipe = struct {
     extern "c" fn waitid(kind: c_int, id: u32, info: *std.c.siginfo_t, flags: c_int) c_int;
 
     pub fn start(a: std.mem.Allocator, io: std.Io, argv: []const []const u8, env: *const std.process.Environ.Map) !Pipe {
+        return startAt(a, io, argv, env, .{ .path = "/" });
+    }
+
+    pub fn startAt(a: std.mem.Allocator, io: std.Io, argv: []const []const u8, env: *const std.process.Environ.Map, cwd: std.process.Child.Cwd) !Pipe {
         var child = try std.process.spawn(io, .{
             .argv = argv,
-            .cwd = .{ .path = "/" },
+            .cwd = cwd,
             .environ_map = env,
             .pgid = 0,
             .stdin = .pipe,
             .stdout = .pipe,
             .stderr = .pipe,
         });
-        errdefer child.kill(io);
+        errdefer {
+            if (child.id) |pid| posix.kill(-pid, .KILL) catch {};
+            child.kill(io);
+        }
         const input_fd = child.stdin.?.handle;
         const no_sigpipe = 73; // Darwin F_SETNOSIGPIPE
         if (builtin.os.tag == .macos and posix.errno(posix.system.fcntl(input_fd, no_sigpipe, @as(c_int, 1))) != .SUCCESS)
@@ -50,6 +57,14 @@ pub const Pipe = struct {
         }
         self.decoder.deinit();
         self.output.deinit(self.a);
+    }
+
+    pub fn killGroup(self: *Pipe) !void {
+        const pid = self.child.id orelse return;
+        posix.kill(-pid, .KILL) catch |err| switch (err) {
+            error.ProcessNotFound => {},
+            else => return err,
+        };
     }
 
     pub fn send(self: *Pipe, payload: []const u8) !void {

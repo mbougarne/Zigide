@@ -37,6 +37,9 @@ pub fn build(b: *std.Build) void {
             module.addImport(import_name, modules.get(import_name).?);
         }
     }
+    const project = b.addOptions();
+    project.addOption([]const u8, "version", @import("build.zig.zon").version);
+    modules.get("composition").?.addOptions("project", project);
     if (target.result.os.tag == .macos) {
         const adapters = modules.get("adapters").?;
         adapters.linkFramework("CoreServices", .{});
@@ -224,10 +227,15 @@ pub fn build(b: *std.Build) void {
         .name = "extension-discovery-probe",
         .root_module = b.createModule(.{ .root_source_file = b.path("tests/fixtures/extension_probe.zig"), .target = target, .optimize = optimize }),
     });
+    const extension_worker_module = b.createModule(.{ .root_source_file = b.path("tests/fixtures/extension_worker.zig"), .target = target, .optimize = optimize });
+    extension_worker_module.addImport("adapters", modules.get("adapters").?);
+    extension_worker_module.addAnonymousImport("arabic_sample", .{ .root_source_file = b.path("tests/fixtures/zig-work-loop/src/نص.zig") });
+    const extension_worker = b.addExecutable(.{ .name = "extension-worker", .root_module = extension_worker_module });
     const integration_options = b.addOptions();
     integration_options.addOptionPath("protocol_child", protocol_child.getEmittedBin());
     integration_options.addOptionPath("zigide_executable", zigide.getEmittedBin());
     integration_options.addOptionPath("extension_probe", extension_probe.getEmittedBin());
+    integration_options.addOptionPath("extension_worker", extension_worker.getEmittedBin());
     const integration_module = b.createModule(.{
         .root_source_file = b.path("tests/integration.zig"),
         .target = target,

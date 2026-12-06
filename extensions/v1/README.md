@@ -100,9 +100,38 @@ and file identities. Rescanning replaces the snapshot. Opening the catalog
 does not start a process or load a library.
 
 On macOS arm64, `zig build extension-preflight -Dzls=/absolute/path/to/zls`
-checks filesystem packages and the Arabic Zig sample. The
-[supervisor phase](../../tickets/extension-supervisor.md#zit-162-launch-extension-processes-with-a-restricted-environment)
-covers launch-time revalidation and approval.
+checks filesystem packages, process supervision, and the Arabic Zig sample.
+
+## Supervised execution on macOS
+
+Run `zig build run -- zigide.extensions.probe <package-id> [development-root]`
+to review the executable and its requested capabilities. Place `--trust`
+before the package ID to run the startup and shutdown probe. The probe
+grants zero IDE capabilities. Packages that require a grant need a caller
+that explicitly approves the capability and its scope.
+
+The supervisor reopens the package and rechecks the catalog's manifest and
+executable identities before every launch, including a restart. It launches
+the package-relative executable with the opened package directory as the
+child's working directory. The child receives its executable as its only
+argument and `PATH=/usr/bin:/bin` as its only environment entry. Code runs
+with the OS account's permissions.
+
+One supervisor owns one package, its process group, its pending calls,
+and its output. Startup moves to active after the identity, version, and
+effective grants are verified and the `initialized` frame is queued.
+EOF and broken pipes fail pending calls. One unexpected failure after
+activation allows one restart with a fresh handshake. Pending calls end
+with a disconnection result and the next session accepts new calls.
+An explicit stop or initialization failure requires a fresh start.
+Stop sends `shutdown`, waits for `null`, sends `exit`, and reaps the child.
+A worker that misses the deadline is force-terminated with its process
+group, and the supervisor reports the failure.
+
+The application owner drains the transport at each tick. Stderr is drained
+and counted with its contents redacted. Granted `output/write` requests
+can add bounded text to the package's Output channel. The host removes
+the extension's owned state before it allows a replacement session.
 
 ## Framing and negotiation
 
