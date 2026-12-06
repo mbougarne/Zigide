@@ -53,7 +53,33 @@ sequenceDiagram
     I->>E: shutdown
 ```
 
-The initial threat model treats installed extensions as trusted local programs. A process boundary provides crash containment and API discipline, not a security sandbox. Permission declarations inform users and allow future enforcement, but must not be described as protection until operating-system controls enforce them.
+## Version 1 trust boundary
+
+Install and launch native extensions only as trusted local software. The
+extension process runs with the signed-in user's operating-system permissions.
+It can access whatever files, network endpoints, and programs that account is
+allowed to access through the operating system.
+
+| Control | Version 1 responsibility |
+| --- | --- |
+| Local approval | Show the package identity, executable, and requested permissions before enabling code. Discovery and manifest indexing read data only. Opening a project cannot grant launch approval. |
+| Process isolation | Use a supervised child process and framed communication. Bound startup, requests, cancellation, shutdown, output, and automatic restart. Remove that owner's contributions and close and reap its owned processes on exit. |
+| Environment restriction | Launch with an explicit, minimal set of environment entries and direct arguments. Keep inherited environment values, secrets, credentials, and application internals outside the launch configuration. Document and test the exact entries when implementing the supervisor. |
+| Permission declarations | The manifest describes the IDE capabilities the package requests. Display those capabilities as requests for access through Zigide. |
+| Runtime grants | Validate the extension identity, message, resource, and active grant at each host-mediated operation. Reject undeclared, ungranted, unsupported, stale, or out-of-workspace requests before they affect the editor. These grants govern Zigide RPC. Operating-system permissions still govern direct system operations by the executable. |
+| Logs and diagnostics | Bound and attribute records to their owner. Keep document contents, credentials, environment dumps, and raw protocol payloads out of default logs. Inspect extension-provided content as data. |
+
+Use wording such as **Run trusted local extension** at activation. Explain
+that the executable runs with the user's account permissions, then list the
+IDE capabilities that will be granted. A manifest, a clean handshake, or a
+restricted environment supplies no approval to trust unknown code.
+
+The [exit suite](../../tests/extension_minimum/README.md#release-gates)
+requires denial, crash, deadline, and cleanup evidence. The detailed
+[permissions specification](../../tickets/extension-manifest-and-protocol-spec.md#zit-152-specify-permissions-and-grants),
+[supervisor launch policy](../../tickets/extension-supervisor.md#zit-162-launch-extension-processes-with-a-restricted-environment),
+and [public security policy](../../tickets/user-extension-security-and-contribution-docs.md#zit-199-publish-the-security-policy)
+must use the same trust boundary.
 
 ## Protocol
 

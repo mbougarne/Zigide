@@ -235,6 +235,7 @@ pub fn build(b: *std.Build) void {
     integration_module.addImport("commands", modules.get("commands").?);
     integration_module.addImport("ports", modules.get("ports").?);
     integration_module.addImport("workspace", modules.get("workspace").?);
+    integration_module.addAnonymousImport("arabic_sample", .{ .root_source_file = b.path("tests/fixtures/zig-work-loop/src/نص.zig") });
     const integration_tests = b.addTest(.{ .root_module = integration_module });
     const run_integration_tests = b.addRunArtifact(integration_tests);
     run_integration_tests.setCwd(b.path("."));
@@ -345,6 +346,21 @@ pub fn build(b: *std.Build) void {
     const run_spike = b.addRunArtifact(spike);
     run_spike.setCwd(b.path("."));
     b.step("zls-spike", "Validate initialize/shutdown against real ZLS 0.16.0 (requires -Dzls=/absolute/path)").dependOn(&run_spike.step);
+
+    const arabic_options = b.addOptions();
+    arabic_options.addOption(bool, "fail_build", false);
+    const arabic_sample = b.createModule(.{
+        .root_source_file = b.path("tests/fixtures/zig-work-loop/src/main.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    arabic_sample.addOptions("fixture_options", arabic_options);
+    const run_arabic = b.addRunArtifact(b.addExecutable(.{ .name = "extension-preflight-arabic", .root_module = arabic_sample }));
+    run_arabic.expectStdOutEqual("أهلًا من Zig ١٢٣\n");
+    const extension_preflight = b.step("extension-preflight", "Check private transport and the Arabic Zig/ZLS regression baseline, before extension qualification");
+    extension_preflight.dependOn(&run_integration_tests.step);
+    extension_preflight.dependOn(&run_spike.step);
+    extension_preflight.dependOn(&run_arabic.step);
 
     const benchmark_module = b.createModule(.{ .root_source_file = b.path("tools/text_benchmark.zig"), .target = target, .optimize = optimize });
     benchmark_module.addImport("text", modules.get("text").?);
