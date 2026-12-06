@@ -3,6 +3,7 @@
 const std = @import("std");
 const dvui = @import("dvui");
 const theme = @import("theme.zig");
+const syntax = @import("syntax.zig");
 const ui = @import("ui");
 const actions = ui.editor;
 const c = dvui.backend.c;
@@ -59,6 +60,7 @@ const Text = struct {
     font: dvui.Font,
     tabs: []const Tab = &.{},
     shaped: ?shaping.Line = null,
+    highlights: []const syntax.Span = &.{},
 
     const Tab = struct { original: usize, rendered: usize, width: usize };
 
@@ -145,8 +147,9 @@ pub fn draw(
     state: *State,
     initial: Cursor,
     line_count: usize,
-    font: dvui.Font,
+    editor_font: dvui.Font,
     tab_size: usize,
+    highlight_zig: bool,
     allow_input: bool,
     hover: []const u8,
 ) !dvui.Id {
@@ -155,9 +158,22 @@ pub fn draw(
         state.column = 0;
         state.tracking = initial.id;
     }
+    const font = editor_font.withSize(editor_font.size * theme.cap_height_fraction);
     const fallback = font.withFamily(fallback_family);
-    const fallback_height = if (fallback.findSource() != null) fallback.lineHeight() else 0;
-    const line_height = @max(1, @ceil(font.lineHeight()), @ceil(fallback_height));
+    const fallback_height = if (fallback.findSource() != null) fallback.textHeight() else 0;
+    const line_height = @ceil(@max(editor_font.size * 1.5, font.textHeight(), fallback_height));
+    var body = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both });
+    defer body.deinit();
+    const parent_clip = dvui.clipGet();
+    var gutter = dvui.overlay(@src(), .{
+        .expand = .vertical,
+        .min_size_content = .{ .w = theme.editor_gutter_width },
+        .role = .none,
+        .background = true,
+        .color_fill = .{ .color = theme.editor },
+    });
+    const gutter_rect = gutter.data().contentRectScale();
+    gutter.deinit();
     state.scroll.virtual_size.h = @as(f32, @floatFromInt(line_count)) * line_height;
     var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &state.scroll }, .{
         .expand = .both,
@@ -203,7 +219,11 @@ pub fn draw(
     var can_page = false;
     for (snapshot.lines, rendered) |line, *out| {
         out.* = try Text.prepare(arena, line.text, fontFor(font, line.text), tab_size);
-        if (clip.s > 0 and shaping.needsShaping(out.bytes)) out.shaped = shaping.Line.source(out.bytes, font.size * clip.s) catch null;
+        if (highlight_zig and state.column == 0) out.highlights = syntax.spans(arena, out.bytes) catch &.{};
+        if (clip.s > 0 and shaping.needsShaping(out.bytes)) {
+            out.shaped = shaping.Line.sourceStyled(out.bytes, editor_font.size * clip.s, out.highlights) catch
+                shaping.Line.source(out.bytes, editor_font.size * clip.s) catch null;
+        }
         prepared += 1;
         virtual_width = @max(virtual_width, out.width(clip.s) + 12);
         can_page = can_page or line.clipped;
@@ -226,9 +246,55 @@ pub fn draw(
     current = Host.cursor() orelse return wd.id;
 
     const hover_content = if (initial.caret == current.caret and initial.version == current.version) hover else "";
+    drawLineNumbers(gutter_rect, clip, parent_clip, snapshot, state.scroll.viewport.y, font, line_height, current.line);
     try paint(Host, state, wd, clip, snapshot, rendered, font, line_height, current, focused or pointer_focused, line_count, hover_content);
     if (can_page or state.column != 0) pageButtons(state, clip, can_page);
     return wd.id;
+}
+
+fn drawLineNumbers(gutter: dvui.RectScale, code: dvui.RectScale, parent_clip: dvui.Rect.Physical, snapshot: ui.viewport.Snapshot, scroll_y: f32, font: dvui.Font, height: f32, active: usize) void {
+    const previous = dvui.clipGet();
+    dvui.clipSet(gutter.r.intersect(parent_clip));
+    defer dvui.clipSet(previous);
+    const numbers = font.withSize(@min(font.size, 13));
+    for (snapshot.lines, snapshot.first..) |_, index| {
+        const y = code.r.y + (@as(f32, @floatFromInt(index)) * height - scroll_y) * code.s;
+        const rect: dvui.Rect.Physical = .{ .x = gutter.r.x, .y = y, .w = gutter.r.w, .h = height * code.s };
+        if (index == active) rect.fill(.square, .{ .color = .{ .color = theme.current_line } });
+        var digits: [24]u8 = undefined;
+        const label = std.fmt.bufPrint(&digits, "{d}", .{index + 1}) catch continue;
+        const x = rect.x + rect.w - (10 + numbers.textSize(label).w) * code.s;
+        dvui.renderText(.{
+            .font = numbers,
+            .text = label,
+            .rs = .{ .r = .{ .x = x, .y = y, .w = rect.w, .h = rect.h }, .s = code.s },
+            .color = if (index == active) theme.text else theme.faint,
+        }) catch {};
+    }
+}
+
+fn syntaxGradient(row: Text, scale: dvui.RectScale) ?dvui.Gradient {
+    if (row.highlights.len == 0 or scale.r.w <= 0) return null;
+    const stops = dvui.currentWindow().arena().alloc(dvui.Gradient.Stop, row.highlights.len * 4 + 1) catch return null;
+    stops[0] = .{ .color = theme.text, .offset = 0 };
+    var next: usize = 1;
+    var previous: usize = 0;
+    var advance: f32 = 0;
+    for (row.highlights) |span| {
+        advance += row.font.textSize(row.bytes[previous..span.start]).w;
+        const start = advance * scale.s / scale.r.w;
+        advance += row.font.textSize(row.bytes[span.start..span.end]).w;
+        const end = advance * scale.s / scale.r.w;
+        stops[next..][0..4].* = .{
+            .{ .color = theme.text, .offset = start },
+            .{ .color = span.color, .offset = start },
+            .{ .color = span.color, .offset = end },
+            .{ .color = theme.text, .offset = end },
+        };
+        next += 4;
+        previous = span.end;
+    }
+    return .{ .linear = .{ .stops = stops, .angle_degrees = 0 } };
 }
 
 const page_step = ui.viewport.max_line_bytes / 2;
@@ -535,6 +601,10 @@ fn paint(
             .h = height,
         };
         const scale: dvui.RectScale = .{ .r = clip.rectToPhysical(rect), .s = clip.s };
+        if (index == current.line) {
+            const highlight: dvui.Rect.Physical = .{ .x = clip.r.x, .y = scale.r.y, .w = clip.r.w, .h = scale.r.h };
+            highlight.fill(.square, .{ .color = .{ .color = theme.current_line } });
+        }
         var run: ?*dvui.OverlayWidget = null;
         if (ak != null) run = dvui.overlay(@src(), .{ .rect = rect, .id_extra = index, .role = .text_run });
         defer if (run) |node| node.deinit();
@@ -593,6 +663,7 @@ fn paint(
                 .text = rendered,
                 .rs = scale,
                 .color = foreground,
+                .gradient = syntaxGradient(row, scale),
                 .sel_start = if (from < to) from else null,
                 .sel_end = if (from < to) to else null,
                 .sel_color = selection_color,

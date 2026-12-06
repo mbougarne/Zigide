@@ -971,11 +971,41 @@ const Host = struct {
     pub fn find(query: []const u8, mode: application.work_loop.SearchMode) void {
         const root = state.workspace.session.root orelse return;
         state.message = null;
-        state.workbench.search(root.path, query, mode);
+        state.workbench.workspace_search.search(root.path, query, mode);
     }
 
     pub fn cancelSearch() void {
-        state.workbench.cancelSearch();
+        state.workbench.workspace_search.cancelSearch();
+    }
+
+    pub fn quickOpen(query: []const u8) void {
+        const root = state.workspace.session.root orelse return;
+        state.workbench.quick_open.search(root.path, query, .filenames);
+    }
+
+    pub fn closeQuickOpen() void {
+        state.workbench.quick_open.reset(state.workspace.session.generation);
+    }
+
+    pub fn quickSymbols(scope: shell.SymbolScope, query: []const u8) ?[]const u8 {
+        const feature: Lsp.Feature = switch (scope) {
+            .document => .document_symbols,
+            .workspace => .workspace_symbols,
+        };
+        if (state.languageUnavailable(feature)) |reason| return reason;
+        state.runLanguageQuery(feature, query) catch return "ZLS could not start the symbol request.";
+        return null;
+    }
+
+    pub fn goToLine(number: usize) bool {
+        if (number == 0) return false;
+        const session = &state.workspace.session;
+        const id = session.active orelse return false;
+        const view = session.view(id) catch return false;
+        const line = view.model.lineRange(number - 1) catch return false;
+        state.editor.cancel();
+        session.select(id, .{ .version = view.model.version, .anchor = line.start, .active = line.start }) catch return false;
+        return true;
     }
 
     pub fn beginBuild() void {
@@ -1258,10 +1288,12 @@ const Host = struct {
             .message = if (state.message) |status| status.message() else null,
             .status = state.status.document,
             .tree = state.explorer.rows(arena) catch &.{},
-            .matches = work.searchResults(arena),
-            .search_result_mode = work.last_search_mode,
-            .search_status = work.searchStatus(),
-            .search_running = work.query_job != null,
+            .matches = work.workspace_search.searchResults(arena),
+            .search_result_mode = work.workspace_search.last_search_mode,
+            .search_status = work.workspace_search.searchStatus(),
+            .search_running = work.workspace_search.query_job != null,
+            .quick_matches = work.quick_open.searchResults(arena),
+            .quick_status = work.quick_open.searchStatus(),
             .problem_count = problem_count,
             .build_status = work.buildStatus(arena),
             .build_running = current_build and work.build.state == .running,
@@ -1299,7 +1331,15 @@ const Host = struct {
         for (items, 0..) |*item, index| {
             const id = session.documentIdAt(index).?;
             const view = session.view(id) catch unreachable;
-            item.* = .{ .id = @intFromEnum(id), .name = std.fs.path.basename(view.resource), .dirty = view.dirty, .external = view.external_changed };
+            const path = if (session.root) |root| application.work_loop.relativePath(root.path, view.resource) orelse view.resource else view.resource;
+            item.* = .{
+                .id = @intFromEnum(id),
+                .name = std.fs.path.basename(view.resource),
+                .path = path,
+                .dirty = view.dirty,
+                .external = view.external_changed,
+            };
+            if (session.active == id) result.active_path = path;
         }
         result.files = items;
         if (state.catalogue) |catalogue| {
@@ -1375,6 +1415,11 @@ const Host = struct {
             .document_symbols = state.languageUnavailable(.document_symbols) == null,
             .workspace_symbols = state.searching_symbols and state.languageUnavailable(.workspace_symbols) == null,
             .completion = feature == .completion,
+            .symbol_scope = if (feature) |current| switch (current) {
+                .document_symbols => .document,
+                .workspace_symbols => .workspace,
+                else => null,
+            } else null,
             .pending = client.pending_probe != null,
             .probe_status = feedback,
             .rows = rows.items,
