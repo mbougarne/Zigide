@@ -362,6 +362,21 @@ pub fn build(b: *std.Build) void {
     extension_preflight.dependOn(&run_spike.step);
     extension_preflight.dependOn(&run_arabic.step);
 
+    const extension_spec = b.createModule(.{
+        .root_source_file = b.path("tests/extension_minimum/protocol_spec.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    extension_spec.addImport("adapters", modules.get("adapters").?);
+    extension_spec.addAnonymousImport("extension_fixtures", .{ .root_source_file = b.path("extensions/v1/fixtures.json") });
+    extension_spec.addAnonymousImport("extension_compatibility", .{ .root_source_file = b.path("extensions/v1/compatibility.json") });
+    extension_spec.addAnonymousImport("extension_manifest_schema", .{ .root_source_file = b.path("extensions/v1/manifest.schema.json") });
+    extension_spec.addAnonymousImport("extension_arabic_source", .{ .root_source_file = b.path("tests/fixtures/zig-work-loop/src/نص.zig") });
+    const run_extension_spec = b.addRunArtifact(b.addTest(.{ .root_module = extension_spec }));
+    b.step("extension-spec-test", "Check the published RPC, negotiation and Arabic protocol fixtures").dependOn(&run_extension_spec.step);
+    extension_preflight.dependOn(&run_extension_spec.step);
+    test_step.dependOn(&run_extension_spec.step);
+
     const benchmark_module = b.createModule(.{ .root_source_file = b.path("tools/text_benchmark.zig"), .target = target, .optimize = optimize });
     benchmark_module.addImport("text", modules.get("text").?);
     const benchmark_tests = b.addTest(.{ .root_module = benchmark_module });

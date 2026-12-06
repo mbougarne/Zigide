@@ -1,0 +1,188 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/mbougarne/Zigide/main/extensions/v1/manifest.schema.json",
+  "title": "Zigide extension manifest, generation 1",
+  "type": "object",
+  "properties": {
+    "manifestVersion": {"const":1},
+    "id": {"$ref":"#/$defs/packageId"},
+    "version": {"$ref":"#/$defs/packageVersion"},
+    "displayName": {"$ref":"#/$defs/label"},
+    "description": {"type":"string","minLength":1,"maxLength":600,"pattern":"^[^\\x00-\\x1f\\x7f]+$"},
+    "protocol": {"$ref":"#/$defs/version"},
+    "entrypoints": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 8,
+      "propertyNames": {"pattern":"^[a-z][a-z0-9]{0,15}-[a-z0-9_]{1,12}$"},
+      "additionalProperties": {"$ref":"#/$defs/path"}
+    },
+    "activationEvents": {
+      "type": "array",
+      "items": {
+        "anyOf": [
+          {"const":"onStartup"},
+          {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 132,
+            "pattern": "^onCommand:[A-Za-z][A-Za-z0-9_-]*(?:\\.[A-Za-z][A-Za-z0-9_-]*)+$"
+          },
+          {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 43,
+            "pattern": "^onLanguage:[a-z][a-z0-9-]{0,31}$"
+          }
+        ]
+      },
+      "maxItems": 32,
+      "uniqueItems": true
+    },
+    "contributes": {
+      "type": "object",
+      "properties": {
+        "commands": {"type":"array","items":{"$ref":"#/$defs/command"},"maxItems":32},
+        "keybindings": {"type":"array","items":{"$ref":"#/$defs/keybinding"},"maxItems":32},
+        "languages": {"type":"array","items":{"$ref":"#/$defs/language"},"maxItems":16},
+        "taskProviders": {"type":"array","items":{"$ref":"#/$defs/task"},"maxItems":16}
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "permissions": {"type":"array","items":{"$ref":"#/$defs/capability"},"maxItems":16,"uniqueItems":true},
+    "requiredPermissions": {"type":"array","items":{"$ref":"#/$defs/capability"},"maxItems":16,"uniqueItems":true},
+    "metadata": {"$ref":"#/$defs/metadata"}
+  },
+  "required": ["manifestVersion","id","version","displayName","protocol","contributes"],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {"type":"object","required":["entrypoints"],"properties":{"entrypoints":true}},
+      "then": {"type":"object","required":["activationEvents"],"properties":{"activationEvents":{"type":"array","minItems":1}}},
+      "else": {
+        "type": "object",
+        "properties": {
+          "activationEvents": {"type":"array","maxItems":0},
+          "permissions": {"type":"array","maxItems":0},
+          "requiredPermissions": {"type":"array","maxItems":0},
+          "contributes": {
+            "type": "object",
+            "properties": {
+              "commands": {"type":"array","maxItems":0},
+              "taskProviders": {"type":"array","maxItems":0},
+              "keybindings": {"type":"array","maxItems":0}
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "version": {
+      "type": "object",
+      "properties": {
+        "major": {"type":"integer","minimum":1,"maximum":65535},
+        "minor": {"type":"integer","minimum":0,"maximum":65535}
+      },
+      "required": ["major","minor"],
+      "additionalProperties": false
+    },
+    "packageVersion": {
+      "type": "string",
+      "minLength": 5,
+      "maxLength": 64,
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-((?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$"
+    },
+    "packageId": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 96,
+      "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?:\\.[a-z][a-z0-9]*(?:-[a-z0-9]+)*)+$"
+    },
+    "contributionId": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 120,
+      "pattern": "^[A-Za-z][A-Za-z0-9_-]*(?:\\.[A-Za-z][A-Za-z0-9_-]*)+$"
+    },
+    "languageId": {"type":"string","minLength":1,"maxLength":32,"pattern":"^[a-z][a-z0-9-]*$"},
+    "label": {"type":"string","minLength":1,"maxLength":160,"pattern":"^[^\\x00-\\x1f\\x7f]+$"},
+    "path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "^(?:(?!(?:\\.|\\.\\.)(?:/|$))[^/\\\\:\\x00-\\x1f\\x7f]+/)*(?!(?:\\.|\\.\\.)$)[^/\\\\:\\x00-\\x1f\\x7f]+$"
+    },
+    "capability": {"type":"string","minLength":3,"maxLength":64,"pattern":"^[a-z][a-z0-9-]*:[a-z][a-z0-9-]*$"},
+    "knownCapability": {
+      "enum": [
+        "commands:execute",
+        "tasks:provide",
+        "documents:read",
+        "diagnostics:publish",
+        "notifications:show",
+        "output:write"
+      ]
+    },
+    "metadata": {
+      "type": "object",
+      "maxProperties": 8,
+      "propertyNames": {"pattern":"^x-[a-z][a-z0-9-]{0,29}$"},
+      "additionalProperties": {
+        "anyOf": [
+          {"type":"string","minLength":0,"maxLength":128,"pattern":"^[^\\x00-\\x1f\\x7f]*$"},
+          {"type":"integer","minimum":0,"maximum":2147483647},
+          {"type":"boolean"},
+          {"type":"null"}
+        ]
+      }
+    },
+    "command": {
+      "type": "object",
+      "properties": {"id":{"$ref":"#/$defs/contributionId"},"title":{"$ref":"#/$defs/label"}},
+      "required": ["id","title"],
+      "additionalProperties": false
+    },
+    "keybinding": {
+      "type": "object",
+      "properties": {
+        "command": {"$ref":"#/$defs/contributionId"},
+        "key": {"type":"string","minLength":1,"maxLength":48,"pattern":"^[a-z0-9+_-]+$"}
+      },
+      "required": ["command","key"],
+      "additionalProperties": false
+    },
+    "language": {
+      "type": "object",
+      "properties": {
+        "id": {"$ref":"#/$defs/languageId"},
+        "name": {"$ref":"#/$defs/label"},
+        "extensions": {
+          "type": "array",
+          "items": {"type":"string","minLength":2,"maxLength":24,"pattern":"^\\.[a-zA-Z0-9][a-zA-Z0-9._-]*$"},
+          "maxItems": 16,
+          "uniqueItems": true
+        },
+        "filenames": {
+          "type": "array",
+          "items": {"type":"string","minLength":1,"maxLength":128,"pattern":"^[^/\\\\:\\x00-\\x1f\\x7f]+$"},
+          "maxItems": 16,
+          "uniqueItems": true
+        }
+      },
+      "required": ["id","name"],
+      "additionalProperties": false,
+      "anyOf": [
+        {"type":"object","required":["extensions"],"properties":{"extensions":{"type":"array","minItems":1}}},
+        {"type":"object","required":["filenames"],"properties":{"filenames":{"type":"array","minItems":1}}}
+      ]
+    },
+    "task": {
+      "type": "object",
+      "properties": {"id":{"$ref":"#/$defs/contributionId"},"title":{"$ref":"#/$defs/label"}},
+      "required": ["id","title"],
+      "additionalProperties": false
+    }
+  }
+}

@@ -2844,6 +2844,23 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "e16528e9-df7f-4499-8825-af48e9954493",
+      "timestamp": "2026-12-06T12:23:41Z",
+      "kind": "extension-manifest-and-protocol",
+      "summary": "Publish the extension manifest and v1 RPC contract with Arabic conformance cases",
+      "intentTags": ["Zig", "extensions", "protocol", "macOS", "Arabic"],
+      "conversation": "conversations/2026-12-06-12-23-41-e16528e9-df7f-4499-8825-af48e9954493.md",
+      "research": "researches/2026-12-06-12-23-41-e16528e9-df7f-4499-8825-af48e9954493.md",
+      "commands": "commands/2026-12-06-12-23-41-e16528e9-df7f-4499-8825-af48e9954493.md",
+      "artifacts": ["docs/architecture/decisions/0005-extension-protocol-version.md", "extensions/v1/README.md", "extensions/v1/manifest.schema.json", "extensions/v1/rpc.schema.json", "tests/extension_minimum/protocol_spec.zig"],
+      "decisions": ["Use structured version pairs throughout initialization", "Validate results against the originating RPC method", "Defer the extension scripting language"],
+      "verification": ["206 repository and preflight tests passed on macOS", "Both schemas passed strict validation of positive and negative fixtures", "ReleaseSafe contract tests, native shaping, and shell smoke passed"],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }

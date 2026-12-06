@@ -10,7 +10,7 @@ VS Code extensions are not compatible. Zigide uses its own smaller protocol.
 
 An unpacked extension directory contains a declarative `zigide-extension.json` manifest and an executable entry point when code is required.
 
-Illustrative manifest:
+Version 1 example
 
 ```json
 {
@@ -18,22 +18,24 @@ Illustrative manifest:
   "id": "example.word-count",
   "version": "0.1.0",
   "displayName": "Word Count",
-  "protocol": "1.0",
-  "entrypoint": "bin/word-count",
-  "activationEvents": ["onCommand:example.wordCount"],
+  "protocol": {"major": 1, "minor": 0},
+  "entrypoints": {"macos-arm64": "bin/word-count"},
+  "activationEvents": ["onCommand:example.word-count.inspect"],
   "contributes": {
     "commands": [
       {
-        "id": "example.wordCount",
+        "id": "example.word-count.inspect",
         "title": "Count Words"
       }
     ]
   },
-  "permissions": ["documents:read"]
+  "permissions": ["commands:execute", "documents:read"],
+  "requiredPermissions": ["commands:execute", "documents:read"]
 }
 ```
 
-This is a design example, not a frozen schema. The implementation ADR must define JSON Schema, path rules, platform executable selection, validation errors, and the protocol version representation (the `"1.0"` string above versus explicit major/minor fields) so the manifest and the initialization handshake use one consistent form before packages are accepted.
+The [version 1 contract](../../extensions/v1/README.md) defines manifest and
+RPC schemas, filesystem rules, grants, limits, and compatibility fixtures.
 
 ## Runtime Boundary
 
@@ -46,11 +48,12 @@ sequenceDiagram
     participant E as Extension process
     I->>S: activate extension for command
     S->>E: launch with restricted environment
-    E-->>S: initialize(protocol, capabilities)
-    S-->>E: initialized(workspace grants)
+    S->>E: initialize(protocol, offered grants, roots, limits)
+    E-->>S: result(selected protocol, accepted grants)
+    S->>E: initialized
     I->>E: command/execute
     E-->>I: command result
-    I->>E: shutdown
+    S->>E: shutdown then exit
 ```
 
 ## Version 1 trust boundary
@@ -93,7 +96,9 @@ Every session begins with initialization that negotiates:
 * workspace roots exposed to the extension;
 * message-size and timeout limits.
 
-Major versions may break compatibility. Minor versions add optional capabilities. Unknown fields are ignored only where the schema explicitly allows it.
+Major versions may break compatibility. Minor versions add optional
+capabilities. [ADR-0005](decisions/0005-extension-protocol-version.md) defines
+the shared version representation, minor selection, and optional fields.
 
 ## Initial Contribution Points
 

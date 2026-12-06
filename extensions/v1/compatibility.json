@@ -1,0 +1,68 @@
+[
+  {
+    "name": "shipping 1.0",
+    "host": {"major":1,"minor":0},
+    "extension": {"major":1,"minor":0},
+    "declared": ["documents:read"],
+    "required": ["documents:read"],
+    "approved": ["documents:read"],
+    "selected": {"major":1,"minor":0},
+    "grants": ["documents:read"]
+  },
+  {
+    "name": "future package falls back to 1.0",
+    "host": {"major":1,"minor":0},
+    "extension": {"major":1,"minor":3},
+    "declared": ["documents:read","future:optional"],
+    "required": [],
+    "approved": ["documents:read","future:optional"],
+    "selected": {"major":1,"minor":0},
+    "grants": ["documents:read"]
+  },
+  {
+    "name": "different major",
+    "host": {"major":1,"minor":0},
+    "extension": {"major":2,"minor":0},
+    "declared": [],
+    "required": [],
+    "approved": [],
+    "error": -32001
+  },
+  {
+    "name": "new capability required",
+    "host": {"major":1,"minor":0},
+    "extension": {"major":1,"minor":3},
+    "declared": ["future:optional"],
+    "required": ["future:optional"],
+    "approved": ["future:optional"],
+    "error": -32002
+  },
+  {
+    "name": "known capability required but denied",
+    "host": {"major":1,"minor":0},
+    "extension": {"major":1,"minor":0},
+    "declared": ["documents:read"],
+    "required": ["documents:read"],
+    "approved": [],
+    "error": -32002
+  },
+  {
+    "name": "known capability optional and denied",
+    "host": {"major":1,"minor":0},
+    "extension": {"major":1,"minor":0},
+    "declared": ["documents:read"],
+    "required": [],
+    "approved": ["output:write"],
+    "selected": {"major":1,"minor":0},
+    "grants": []
+  },
+  {
+    "name": "required capability must be declared",
+    "host": {"major":1,"minor":0},
+    "extension": {"major":1,"minor":0},
+    "declared": [],
+    "required": ["documents:read"],
+    "approved": ["documents:read"],
+    "error": -32602
+  }
+]

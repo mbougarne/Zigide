@@ -1,0 +1,420 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/mbougarne/Zigide/main/extensions/v1/rpc.schema.json",
+  "title": "Zigide extension protocol 1.0",
+  "oneOf": [
+    {"$ref":"#/$defs/request"},
+    {"$ref":"#/$defs/notification"},
+    {"$ref":"#/$defs/result"},
+    {"$ref":"#/$defs/error"}
+  ],
+  "$defs": {
+    "id": {"type":"integer","minimum":1,"maximum":9007199254740991},
+    "empty": {"type":"object","properties":{},"required":[],"additionalProperties":false},
+    "package": {
+      "type": "object",
+      "properties": {
+        "id": {"$ref":"manifest.schema.json#/$defs/packageId"},
+        "version": {"$ref":"manifest.schema.json#/$defs/packageVersion"}
+      },
+      "required": ["id","version"],
+      "additionalProperties": false
+    },
+    "rootId": {"type":"string","minLength":1,"maxLength":64,"pattern":"^[a-zA-Z0-9_-]+$"},
+    "root": {
+      "type": "object",
+      "properties": {"id":{"$ref":"#/$defs/rootId"},"name":{"$ref":"manifest.schema.json#/$defs/label"}},
+      "required": ["id","name"],
+      "additionalProperties": false
+    },
+    "document": {
+      "type": "object",
+      "properties": {
+        "root": {"$ref":"#/$defs/rootId"},
+        "path": {"$ref":"manifest.schema.json#/$defs/path"},
+        "version": {"type":"integer","minimum":1,"maximum":9007199254740991}
+      },
+      "required": ["root","path","version"],
+      "additionalProperties": false
+    },
+    "range": {
+      "type": "object",
+      "properties": {
+        "startByte": {"type":"integer","minimum":0,"maximum":131072},
+        "endByte": {"type":"integer","minimum":0,"maximum":131072}
+      },
+      "required": ["startByte","endByte"],
+      "additionalProperties": false
+    },
+    "diagnostic": {
+      "type": "object",
+      "properties": {
+        "severity": {"enum":["error","warning","information","hint"]},
+        "message": {"type":"string","minLength":1,"maxLength":600,"pattern":"^[^\\x00-\\x1f\\x7f]+$"},
+        "code": {"type":"string","minLength":1,"maxLength":64,"pattern":"^[^\\x00-\\x1f\\x7f]+$"},
+        "range": {"$ref":"#/$defs/range"}
+      },
+      "required": ["severity","message","range"],
+      "additionalProperties": false
+    },
+    "limits": {
+      "type": "object",
+      "properties": {
+        "headerBytes": {"const":8192},
+        "messageBytes": {"const":1048576},
+        "pendingPerDirection": {"const":32},
+        "jsonDepth": {"const":24},
+        "startupMs": {"const":5000},
+        "requestMs": {"const":5000},
+        "cancelGraceMs": {"const":250},
+        "shutdownMs": {"const":2000},
+        "restartLimit": {"const":1},
+        "documentBytes": {"const":131072},
+        "diagnosticsPerSet": {"const":32},
+        "taskCount": {"const":16},
+        "logBytes": {"const":16384},
+        "logEntries": {"const":40},
+        "logLineBytes": {"const":240},
+        "notificationCount": {"const":8},
+        "notificationWindowMs": {"const":10000}
+      },
+      "required": [
+        "headerBytes",
+        "messageBytes",
+        "pendingPerDirection",
+        "jsonDepth",
+        "startupMs",
+        "requestMs",
+        "cancelGraceMs",
+        "shutdownMs",
+        "restartLimit",
+        "documentBytes",
+        "diagnosticsPerSet",
+        "taskCount",
+        "logBytes",
+        "logEntries",
+        "logLineBytes",
+        "notificationCount",
+        "notificationWindowMs"
+      ],
+      "additionalProperties": false
+    },
+    "initialize": {
+      "type": "object",
+      "properties": {
+        "protocol": {"$ref":"manifest.schema.json#/$defs/version"},
+        "ide": {
+          "type": "object",
+          "properties": {
+            "name": {"const":"Zigide"},
+            "version": {"$ref":"manifest.schema.json#/$defs/packageVersion"}
+          },
+          "required": ["name","version"],
+          "additionalProperties": false
+        },
+        "extension": {"$ref":"#/$defs/package"},
+        "declared": {
+          "type": "array",
+          "items": {"$ref":"manifest.schema.json#/$defs/capability"},
+          "maxItems": 16,
+          "uniqueItems": true
+        },
+        "required": {
+          "type": "array",
+          "items": {"$ref":"manifest.schema.json#/$defs/capability"},
+          "maxItems": 16,
+          "uniqueItems": true
+        },
+        "offered": {
+          "type": "array",
+          "items": {"$ref":"manifest.schema.json#/$defs/knownCapability"},
+          "maxItems": 16,
+          "uniqueItems": true
+        },
+        "roots": {"type":"array","items":{"$ref":"#/$defs/root"},"maxItems":16},
+        "limits": {"$ref":"#/$defs/limits"},
+        "metadata": {"$ref":"manifest.schema.json#/$defs/metadata"}
+      },
+      "required": ["protocol","ide","extension","declared","required","offered","roots","limits"],
+      "additionalProperties": false
+    },
+    "initializeResult": {
+      "type": "object",
+      "properties": {
+        "protocol": {"$ref":"manifest.schema.json#/$defs/version"},
+        "extension": {"$ref":"#/$defs/package"},
+        "accepted": {
+          "type": "array",
+          "items": {"$ref":"manifest.schema.json#/$defs/knownCapability"},
+          "maxItems": 16,
+          "uniqueItems": true
+        },
+        "metadata": {"$ref":"manifest.schema.json#/$defs/metadata"}
+      },
+      "required": ["protocol","extension","accepted"],
+      "additionalProperties": false
+    },
+    "command": {
+      "type": "object",
+      "properties": {
+        "command": {"$ref":"manifest.schema.json#/$defs/contributionId"},
+        "document": {"$ref":"#/$defs/document"}
+      },
+      "required": ["command"],
+      "additionalProperties": false
+    },
+    "task": {
+      "type": "object",
+      "properties": {
+        "provider": {"$ref":"manifest.schema.json#/$defs/contributionId"},
+        "root": {"$ref":"#/$defs/rootId"}
+      },
+      "required": ["provider","root"],
+      "additionalProperties": false
+    },
+    "taskResult": {
+      "type": "object",
+      "properties": {
+        "tasks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {"$ref":"manifest.schema.json#/$defs/contributionId"},
+              "label": {"$ref":"manifest.schema.json#/$defs/label"},
+              "root": {"$ref":"#/$defs/rootId"},
+              "kind": {"const":"zig.build"}
+            },
+            "required": ["id","label","root","kind"],
+            "additionalProperties": false
+          },
+          "maxItems": 16
+        }
+      },
+      "required": ["tasks"],
+      "additionalProperties": false
+    },
+    "read": {
+      "type": "object",
+      "properties": {"document":{"$ref":"#/$defs/document"}},
+      "required": ["document"],
+      "additionalProperties": false
+    },
+    "readResult": {
+      "type": "object",
+      "properties": {
+        "document": {"$ref":"#/$defs/document"},
+        "text": {"type":"string","minLength":0,"maxLength":131072}
+      },
+      "required": ["document","text"],
+      "additionalProperties": false
+    },
+    "publish": {
+      "type": "object",
+      "properties": {
+        "document": {"$ref":"#/$defs/document"},
+        "diagnostics": {"type":"array","items":{"$ref":"#/$defs/diagnostic"},"maxItems":32}
+      },
+      "required": ["document","diagnostics"],
+      "additionalProperties": false
+    },
+    "show": {
+      "type": "object",
+      "properties": {
+        "severity": {"enum":["information","warning","error"]},
+        "message": {"type":"string","minLength":1,"maxLength":240,"pattern":"^[^\\x00-\\x1f\\x7f]+$"}
+      },
+      "required": ["severity","message"],
+      "additionalProperties": false
+    },
+    "write": {
+      "type": "object",
+      "properties": {"line":{"type":"string","minLength":1,"maxLength":240,"pattern":"^[^\\x00-\\x1f\\x7f]+$"}},
+      "required": ["line"],
+      "additionalProperties": false
+    },
+    "cancel": {
+      "type": "object",
+      "properties": {"id":{"$ref":"#/$defs/id"}},
+      "required": ["id"],
+      "additionalProperties": false
+    },
+    "rpcError": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "enum": [
+            -32700,
+            -32600,
+            -32601,
+            -32602,
+            -32603,
+            -32001,
+            -32002,
+            -32003,
+            -32004,
+            -32005,
+            -32006,
+            -32007,
+            -32008,
+            -32800
+          ]
+        },
+        "message": {"type":"string","minLength":1,"maxLength":160,"pattern":"^[^\\x00-\\x1f\\x7f]+$"}
+      },
+      "required": ["code","message"],
+      "additionalProperties": false
+    },
+    "request": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {"const":"2.0"},
+            "id": {"$ref":"#/$defs/id"},
+            "method": {"const":"initialize"},
+            "params": {"$ref":"#/$defs/initialize"}
+          },
+          "required": ["jsonrpc","id","method","params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {"const":"2.0"},
+            "id": {"$ref":"#/$defs/id"},
+            "method": {"const":"command/execute"},
+            "params": {"$ref":"#/$defs/command"}
+          },
+          "required": ["jsonrpc","id","method","params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {"const":"2.0"},
+            "id": {"$ref":"#/$defs/id"},
+            "method": {"const":"task/provide"},
+            "params": {"$ref":"#/$defs/task"}
+          },
+          "required": ["jsonrpc","id","method","params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {"const":"2.0"},
+            "id": {"$ref":"#/$defs/id"},
+            "method": {"const":"document/read"},
+            "params": {"$ref":"#/$defs/read"}
+          },
+          "required": ["jsonrpc","id","method","params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {"const":"2.0"},
+            "id": {"$ref":"#/$defs/id"},
+            "method": {"const":"diagnostics/publish"},
+            "params": {"$ref":"#/$defs/publish"}
+          },
+          "required": ["jsonrpc","id","method","params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {"const":"2.0"},
+            "id": {"$ref":"#/$defs/id"},
+            "method": {"const":"notification/show"},
+            "params": {"$ref":"#/$defs/show"}
+          },
+          "required": ["jsonrpc","id","method","params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {"const":"2.0"},
+            "id": {"$ref":"#/$defs/id"},
+            "method": {"const":"output/write"},
+            "params": {"$ref":"#/$defs/write"}
+          },
+          "required": ["jsonrpc","id","method","params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {"const":"2.0"},
+            "id": {"$ref":"#/$defs/id"},
+            "method": {"const":"shutdown"},
+            "params": {"$ref":"#/$defs/empty"}
+          },
+          "required": ["jsonrpc","id","method","params"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "notification": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {"const":"2.0"},
+            "method": {"const":"initialized"},
+            "params": {"$ref":"#/$defs/empty"}
+          },
+          "required": ["jsonrpc","method","params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {"const":"2.0"},
+            "method": {"const":"$/cancelRequest"},
+            "params": {"$ref":"#/$defs/cancel"}
+          },
+          "required": ["jsonrpc","method","params"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"jsonrpc":{"const":"2.0"},"method":{"const":"exit"},"params":{"$ref":"#/$defs/empty"}},
+          "required": ["jsonrpc","method","params"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "result": {
+      "type": "object",
+      "properties": {"jsonrpc":{"const":"2.0"},"id":{"$ref":"#/$defs/id"},"result":true},
+      "required": ["jsonrpc","id","result"],
+      "additionalProperties": false
+    },
+    "error": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {"const":"2.0"},
+        "id": {"anyOf":[{"$ref":"#/$defs/id"},{"type":"null"}]},
+        "error": {"$ref":"#/$defs/rpcError"}
+      },
+      "required": ["jsonrpc","id","error"],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {"type":"object","properties":{"id":{"type":"null"}}},
+          "then": {
+            "type": "object",
+            "properties": {"error":{"type":"object","properties":{"code":{"enum":[-32700,-32600]}}}}
+          }
+        },
+        {
+          "if": {"type":"object","properties":{"error":{"type":"object","properties":{"code":{"const":-32700}}}}},
+          "then": {"type":"object","properties":{"id":{"type":"null"}}}
+        }
+      ]
+    }
+  }
+}

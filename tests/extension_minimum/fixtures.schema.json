@@ -1,0 +1,330 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/mbougarne/Zigide/main/tests/extension_minimum/fixtures.schema.json",
+  "type": "object",
+  "properties": {
+    "validManifests": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "https://raw.githubusercontent.com/mbougarne/Zigide/main/extensions/v1/manifest.schema.json"
+      }
+    },
+    "invalidManifests": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "not": {
+          "$ref": "https://raw.githubusercontent.com/mbougarne/Zigide/main/extensions/v1/manifest.schema.json"
+        }
+      }
+    },
+    "validRequests": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "https://raw.githubusercontent.com/mbougarne/Zigide/main/extensions/v1/rpc.schema.json#/$defs/request"
+      }
+    },
+    "invalidRequests": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "not": {
+          "$ref": "https://raw.githubusercontent.com/mbougarne/Zigide/main/extensions/v1/rpc.schema.json#/$defs/request"
+        }
+      }
+    },
+    "validNotifications": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "https://raw.githubusercontent.com/mbougarne/Zigide/main/extensions/v1/rpc.schema.json#/$defs/notification"
+      }
+    },
+    "invalidNotifications": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "not": {
+          "$ref": "https://raw.githubusercontent.com/mbougarne/Zigide/main/extensions/v1/rpc.schema.json#/$defs/notification"
+        }
+      }
+    },
+    "validResults": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/matchReply"
+      }
+    },
+    "invalidResults": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "not": {
+          "$ref": "#/$defs/matchReply"
+        }
+      }
+    },
+    "validErrors": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "https://raw.githubusercontent.com/mbougarne/Zigide/main/extensions/v1/rpc.schema.json#/$defs/error"
+      }
+    },
+    "invalidErrors": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "not": {
+          "$ref": "https://raw.githubusercontent.com/mbougarne/Zigide/main/extensions/v1/rpc.schema.json#/$defs/error"
+        }
+      }
+    }
+  },
+  "required": [
+    "validManifests",
+    "invalidManifests",
+    "validRequests",
+    "invalidRequests",
+    "validNotifications",
+    "invalidNotifications",
+    "validResults",
+    "invalidResults",
+    "validErrors",
+    "invalidErrors"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "matchReply": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "const": "initialize"
+            },
+            "message": {
+              "allOf": [
+                {
+                  "$ref": "https://raw.githubusercontent.com/mbougarne/Zigide/main/extensions/v1/rpc.schema.json#/$defs/result"
+                },
+                {
+                  "properties": {
+                    "result": {
+                      "$ref": "https://raw.githubusercontent.com/mbougarne/Zigide/main/extensions/v1/rpc.schema.json#/$defs/initializeResult"
+                    }
+                  },
+                  "type": "object"
+                }
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "message"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "const": "command/execute"
+            },
+            "message": {
+              "allOf": [
+                {
+                  "$ref": "https://raw.githubusercontent.com/mbougarne/Zigide/main/extensions/v1/rpc.schema.json#/$defs/result"
+                },
+                {
+                  "properties": {
+                    "result": {
+                      "$ref": "https://raw.githubusercontent.com/mbougarne/Zigide/main/extensions/v1/rpc.schema.json#/$defs/empty"
+                    }
+                  },
+                  "type": "object"
+                }
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "message"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "const": "task/provide"
+            },
+            "message": {
+              "allOf": [
+                {
+                  "$ref": "https://raw.githubusercontent.com/mbougarne/Zigide/main/extensions/v1/rpc.schema.json#/$defs/result"
+                },
+                {
+                  "properties": {
+                    "result": {
+                      "$ref": "https://raw.githubusercontent.com/mbougarne/Zigide/main/extensions/v1/rpc.schema.json#/$defs/taskResult"
+                    }
+                  },
+                  "type": "object"
+                }
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "message"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "const": "document/read"
+            },
+            "message": {
+              "allOf": [
+                {
+                  "$ref": "https://raw.githubusercontent.com/mbougarne/Zigide/main/extensions/v1/rpc.schema.json#/$defs/result"
+                },
+                {
+                  "properties": {
+                    "result": {
+                      "$ref": "https://raw.githubusercontent.com/mbougarne/Zigide/main/extensions/v1/rpc.schema.json#/$defs/readResult"
+                    }
+                  },
+                  "type": "object"
+                }
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "message"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "const": "diagnostics/publish"
+            },
+            "message": {
+              "allOf": [
+                {
+                  "$ref": "https://raw.githubusercontent.com/mbougarne/Zigide/main/extensions/v1/rpc.schema.json#/$defs/result"
+                },
+                {
+                  "properties": {
+                    "result": {
+                      "$ref": "https://raw.githubusercontent.com/mbougarne/Zigide/main/extensions/v1/rpc.schema.json#/$defs/empty"
+                    }
+                  },
+                  "type": "object"
+                }
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "message"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "const": "notification/show"
+            },
+            "message": {
+              "allOf": [
+                {
+                  "$ref": "https://raw.githubusercontent.com/mbougarne/Zigide/main/extensions/v1/rpc.schema.json#/$defs/result"
+                },
+                {
+                  "properties": {
+                    "result": {
+                      "$ref": "https://raw.githubusercontent.com/mbougarne/Zigide/main/extensions/v1/rpc.schema.json#/$defs/empty"
+                    }
+                  },
+                  "type": "object"
+                }
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "message"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "const": "output/write"
+            },
+            "message": {
+              "allOf": [
+                {
+                  "$ref": "https://raw.githubusercontent.com/mbougarne/Zigide/main/extensions/v1/rpc.schema.json#/$defs/result"
+                },
+                {
+                  "properties": {
+                    "result": {
+                      "$ref": "https://raw.githubusercontent.com/mbougarne/Zigide/main/extensions/v1/rpc.schema.json#/$defs/empty"
+                    }
+                  },
+                  "type": "object"
+                }
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "message"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "const": "shutdown"
+            },
+            "message": {
+              "allOf": [
+                {
+                  "$ref": "https://raw.githubusercontent.com/mbougarne/Zigide/main/extensions/v1/rpc.schema.json#/$defs/result"
+                },
+                {
+                  "properties": {
+                    "result": {
+                      "type": "null"
+                    }
+                  },
+                  "type": "object"
+                }
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "message"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
+}
