@@ -5,7 +5,7 @@ const builtin = @import("builtin");
 const posix = std.posix;
 const TaskOutput = @import("ports").TaskOutput;
 
-pub const arguments = [_][]const u8{ "build", "-j2" };
+pub const Task = @import("ports").ZigTask;
 const grace_ns = 300 * std.time.ns_per_ms;
 const drain_ns = 500 * std.time.ns_per_ms;
 
@@ -56,6 +56,10 @@ pub const Build = struct {
     }
 
     pub fn start(self: *Build, allocator: std.mem.Allocator, executable: []const u8, root: []const u8, parent: *const std.process.Environ.Map, timeout_ns: ?i96) !void {
+        return self.startTask(allocator, executable, root, parent, timeout_ns, .build);
+    }
+
+    pub fn startTask(self: *Build, allocator: std.mem.Allocator, executable: []const u8, root: []const u8, parent: *const std.process.Environ.Map, timeout_ns: ?i96, task: Task) !void {
         if (self.child != null) return error.BuildInProgress;
         if (!std.fs.path.isAbsolute(executable) or !std.fs.path.isAbsolute(root)) return error.InvalidBuildPath;
         const directory = std.Io.Dir.openDirAbsolute(self.io, root, .{ .follow_symlinks = false }) catch |err| switch (err) {
@@ -81,8 +85,9 @@ pub const Build = struct {
         try env.put("PATH", "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin");
         try env.put("NO_COLOR", "1");
         try env.put("TERM", "dumb");
-        const argv = [_][]const u8{executable} ++ arguments;
-        self.spawn(&argv, .{ .dir = directory }, &env, timeout_ns) catch |err| switch (err) {
+        const argv = [_][]const u8{ executable, "build", "-j2", @tagName(task) };
+        const args = if (task == .build) argv[0..3] else &argv;
+        self.spawn(args, .{ .dir = directory }, &env, timeout_ns) catch |err| switch (err) {
             error.FileNotFound, error.NotDir => return error.BuildExecutableMissing,
             error.AccessDenied, error.PermissionDenied => return error.BuildExecutableDenied,
             error.InvalidExe, error.IsDir => return error.InvalidBuildExecutable,

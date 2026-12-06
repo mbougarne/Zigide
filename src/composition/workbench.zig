@@ -16,6 +16,8 @@ pub const Workbench = struct {
     workspace_search: Search,
     quick_open: Search,
     build: adapters.LocalBuild.Build,
+    build_task: adapters.LocalBuild.Task = .build,
+    requested_task: adapters.LocalBuild.Task = .build,
     build_generation: ?u64 = null,
     build_started_at: i96 = 0,
     build_timeout_seconds: u16 = 120,
@@ -66,17 +68,18 @@ pub const Workbench = struct {
         self.quick_open.invalidateSearch();
     }
 
-    pub fn beginBuild(self: *Workbench, root: []const u8, has_unsaved_files: bool, timeout_seconds: u16) void {
-        self.prepareBuild(root, has_unsaved_files, timeout_seconds, false);
+    pub fn beginBuild(self: *Workbench, root: []const u8, has_unsaved_files: bool, timeout_seconds: u16, task: adapters.LocalBuild.Task) void {
+        self.prepareBuild(root, has_unsaved_files, timeout_seconds, false, task);
     }
 
     pub fn beginExtensionBuild(self: *Workbench, root: []const u8, has_unsaved_files: bool, timeout_seconds: u16) void {
-        self.prepareBuild(root, has_unsaved_files, timeout_seconds, true);
+        self.prepareBuild(root, has_unsaved_files, timeout_seconds, true, .build);
     }
 
-    fn prepareBuild(self: *Workbench, root: []const u8, has_unsaved_files: bool, timeout_seconds: u16, ask: bool) void {
+    fn prepareBuild(self: *Workbench, root: []const u8, has_unsaved_files: bool, timeout_seconds: u16, ask: bool, task: adapters.LocalBuild.Task) void {
         if (self.build.child != null or self.approval) return;
         self.build_failure = null;
+        self.requested_task = task;
         self.build_timeout_seconds = timeout_seconds;
         if (self.executable == null) {
             self.executable = adapters.LocalBuild.findZig(self.allocator, self.io, self.environment) catch |err| {
@@ -101,9 +104,10 @@ pub const Workbench = struct {
 
     fn startBuild(self: *Workbench, root: []const u8) void {
         self.build_generation = null;
+        self.build_task = self.requested_task;
         self.build_started_at = std.Io.Clock.real.now(self.io).nanoseconds;
         const timeout_ns: ?i96 = if (self.build_timeout_seconds == 0) null else @as(i96, self.build_timeout_seconds) * std.time.ns_per_s;
-        self.build.start(self.allocator, self.executable.?, root, self.environment, timeout_ns) catch |err| {
+        self.build.startTask(self.allocator, self.executable.?, root, self.environment, timeout_ns, self.build_task) catch |err| {
             self.build_failure = err;
             return;
         };
@@ -111,7 +115,8 @@ pub const Workbench = struct {
         self.problems.clearOwner(.build);
         self.problem_failure = false;
         self.output.clear(.task);
-        self.output.record(.task, "Zig Build started");
+        var buffer: [32]u8 = undefined;
+        self.output.record(.task, std.fmt.bufPrint(&buffer, "Zig {s} started", .{self.build_task.name()}) catch unreachable);
     }
 
     pub fn tick(self: *Workbench, tree: *adapters.LocalTree, root: ?[]const u8) void {
@@ -167,20 +172,25 @@ pub const Workbench = struct {
             else => "Unable to start or collect the Zig build.",
         };
         if (self.build_generation != self.generation) return "No build run";
+        const task = self.build_task.name();
         return switch (self.build.state) {
             .idle => "No build run",
-            .running => "Building saved files…",
-            .stopping => if (self.build.timedOut()) "Build deadline reached. Stopping…" else "Stopping build…",
+            .running => taskStatus(a, task, "running on saved files…"),
+            .stopping => taskStatus(a, task, if (self.build.timedOut()) "deadline reached. Stopping…" else "stopping…"),
             .finished => switch (self.build.completion orelse unreachable) {
-                .exited => |code| if (code == 0) "Build succeeded" else std.fmt.allocPrint(a, "Build failed (exit {d})", .{code}) catch "Build failed",
-                .signal => |code| std.fmt.allocPrint(a, "Build stopped (signal {d})", .{code}) catch "Build stopped",
-                .cancelled => |forced| if (forced) "Build cancelled (forced stop)" else "Build cancelled (graceful stop)",
-                .timed_out => |forced| if (forced) "Build timed out (forced stop)" else "Build timed out (graceful stop)",
+                .exited => |code| if (code == 0) taskStatus(a, task, "succeeded") else std.fmt.allocPrint(a, "{s} failed (exit {d})", .{ task, code }) catch "Zig task failed",
+                .signal => |code| std.fmt.allocPrint(a, "{s} stopped (signal {d})", .{ task, code }) catch "Zig task stopped",
+                .cancelled => |forced| taskStatus(a, task, if (forced) "cancelled (forced stop)" else "cancelled (graceful stop)"),
+                .timed_out => |forced| taskStatus(a, task, if (forced) "timed out (forced stop)" else "timed out (graceful stop)"),
                 .failed => "Could not complete the build process.",
             },
         };
     }
 };
+
+fn taskStatus(allocator: std.mem.Allocator, name: []const u8, state: []const u8) []const u8 {
+    return std.fmt.allocPrint(allocator, "{s} {s}", .{ name, state }) catch state;
+}
 
 pub const Search = struct {
     io: std.Io,

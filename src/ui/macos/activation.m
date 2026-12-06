@@ -1,6 +1,22 @@
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 
+void zigide_configure_titlebar(void *window) {
+    NSWindow *target = (__bridge NSWindow *)window;
+    target.styleMask |= NSWindowStyleMaskFullSizeContentView;
+    target.titleVisibility = NSWindowTitleHidden;
+    target.titlebarAppearsTransparent = YES;
+    target.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
+    target.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+}
+
+float zigide_titlebar_inset(void *window) {
+    NSWindow *target = (__bridge NSWindow *)window;
+    NSButton *zoom = [target standardWindowButton:NSWindowZoomButton];
+    if (zoom == nil || (target.styleMask & NSWindowStyleMaskFullScreen)) return 76;
+    return MAX(76, NSMaxX([zoom convertRect:zoom.bounds toView:nil]) + 8);
+}
+
 void *zigide_watch_escape(void *window, bool (*cancel)(void)) {
     NSWindow *target = (__bridge NSWindow *)window;
     id monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown
