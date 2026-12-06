@@ -1,0 +1,552 @@
+{
+  "validManifests": [
+    {
+      "manifestVersion": 1,
+      "id": "example.arabic",
+      "version": "0.1.0",
+      "displayName": "العربية",
+      "protocol": {"major":1,"minor":0},
+      "contributes": {"languages":[{"id":"arabic-text","name":"نص عربي","extensions":[".ar"]}]}
+    },
+    {
+      "manifestVersion": 1,
+      "id": "example.arabic",
+      "version": "0.1.0",
+      "displayName": "العربية",
+      "protocol": {"major":1,"minor":0},
+      "contributes": {
+        "languages": [{"id":"arabic-text","name":"نص عربي","extensions":[".ar"]}],
+        "commands": [{"id":"example.arabic.inspect","title":"Inspect Arabic"}],
+        "keybindings": [{"command":"example.arabic.inspect","key":"cmd+shift+i"}],
+        "taskProviders": [{"id":"example.arabic.build","title":"Arabic build"}]
+      },
+      "entrypoints": {"macos-arm64":"bin/arabic"},
+      "activationEvents": ["onCommand:example.arabic.inspect","onLanguage:arabic-text"],
+      "permissions": [
+        "commands:execute",
+        "tasks:provide",
+        "documents:read",
+        "diagnostics:publish",
+        "notifications:show",
+        "output:write"
+      ],
+      "requiredPermissions": ["documents:read"]
+    },
+    {
+      "manifestVersion": 1,
+      "id": "example.arabic",
+      "version": "0.1.0",
+      "displayName": "العربية",
+      "protocol": {"major":1,"minor":2},
+      "contributes": {
+        "languages": [{"id":"arabic-text","name":"نص عربي","extensions":[".ar"]}],
+        "commands": [{"id":"example.arabic.inspect","title":"Inspect Arabic"}],
+        "keybindings": [{"command":"example.arabic.inspect","key":"cmd+shift+i"}],
+        "taskProviders": [{"id":"example.arabic.build","title":"Arabic build"}]
+      },
+      "entrypoints": {"macos-arm64":"bin/arabic","linux-x86_64":"bin/arabic-linux"},
+      "activationEvents": ["onCommand:example.arabic.inspect","onLanguage:arabic-text"],
+      "permissions": [
+        "commands:execute",
+        "tasks:provide",
+        "documents:read",
+        "diagnostics:publish",
+        "notifications:show",
+        "output:write",
+        "future:optional"
+      ],
+      "requiredPermissions": ["documents:read"],
+      "metadata": {"x-preview":true}
+    }
+  ],
+  "invalidManifests": [
+    {
+      "manifestVersion": 1,
+      "id": "example.arabic",
+      "version": "0.1.0",
+      "displayName": "العربية",
+      "protocol": "1.0",
+      "contributes": {"languages":[{"id":"arabic-text","name":"نص عربي","extensions":[".ar"]}]}
+    },
+    {
+      "manifestVersion": 1,
+      "id": "example",
+      "version": "0.1.0",
+      "displayName": "العربية",
+      "protocol": {"major":1,"minor":0},
+      "contributes": {"languages":[{"id":"arabic-text","name":"نص عربي","extensions":[".ar"]}]}
+    },
+    {
+      "manifestVersion": 1,
+      "id": "example.arabic",
+      "version": "01.0.0",
+      "displayName": "العربية",
+      "protocol": {"major":1,"minor":0},
+      "contributes": {"languages":[{"id":"arabic-text","name":"نص عربي","extensions":[".ar"]}]}
+    },
+    {
+      "manifestVersion": 1,
+      "id": "example.arabic",
+      "version": "0.1.0",
+      "displayName": "العربية",
+      "protocol": {"major":1,"minor":0},
+      "contributes": {"languages":[{"id":"arabic-text","name":"نص عربي","extensions":[".ar"]}]},
+      "unknown": true
+    },
+    {
+      "manifestVersion": 1,
+      "id": "example.arabic",
+      "version": "0.1.0",
+      "displayName": "العربية",
+      "protocol": {"major":1,"minor":0},
+      "contributes": {
+        "languages": [{"id":"arabic-text","name":"نص عربي","extensions":[".ar"]}],
+        "commands": [{"id":"example.arabic.inspect","title":"Inspect Arabic"}],
+        "keybindings": [{"command":"example.arabic.inspect","key":"cmd+shift+i"}],
+        "taskProviders": [{"id":"example.arabic.build","title":"Arabic build"}]
+      },
+      "entrypoints": {"macos-arm64":"/bin/arabic"},
+      "activationEvents": ["onCommand:example.arabic.inspect","onLanguage:arabic-text"],
+      "permissions": [
+        "commands:execute",
+        "tasks:provide",
+        "documents:read",
+        "diagnostics:publish",
+        "notifications:show",
+        "output:write"
+      ],
+      "requiredPermissions": ["documents:read"]
+    },
+    {
+      "manifestVersion": 1,
+      "id": "example.arabic",
+      "version": "0.1.0",
+      "displayName": "العربية",
+      "protocol": {"major":1,"minor":0},
+      "contributes": {
+        "languages": [{"id":"arabic-text","name":"نص عربي","extensions":[".ar"]}],
+        "commands": [{"id":"example.arabic.inspect","title":"Inspect Arabic"}],
+        "keybindings": [{"command":"example.arabic.inspect","key":"cmd+shift+i"}],
+        "taskProviders": [{"id":"example.arabic.build","title":"Arabic build"}]
+      },
+      "entrypoints": {"macos-arm64":"bin/../arabic"},
+      "activationEvents": ["onCommand:example.arabic.inspect","onLanguage:arabic-text"],
+      "permissions": [
+        "commands:execute",
+        "tasks:provide",
+        "documents:read",
+        "diagnostics:publish",
+        "notifications:show",
+        "output:write"
+      ],
+      "requiredPermissions": ["documents:read"]
+    },
+    {
+      "manifestVersion": 1,
+      "id": "example.arabic",
+      "version": "0.1.0",
+      "displayName": "العربية",
+      "protocol": {"major":1,"minor":0},
+      "contributes": {
+        "languages": [{"id":"arabic-text","name":"نص عربي","extensions":[".ar"]}],
+        "commands": [{"id":"example.arabic.inspect","title":"Inspect Arabic"}],
+        "keybindings": [{"command":"example.arabic.inspect","key":"cmd+shift+i"}],
+        "taskProviders": [{"id":"example.arabic.build","title":"Arabic build"}]
+      },
+      "entrypoints": {"macos-arm64":"bin//arabic"},
+      "activationEvents": ["onCommand:example.arabic.inspect","onLanguage:arabic-text"],
+      "permissions": [
+        "commands:execute",
+        "tasks:provide",
+        "documents:read",
+        "diagnostics:publish",
+        "notifications:show",
+        "output:write"
+      ],
+      "requiredPermissions": ["documents:read"]
+    },
+    {
+      "manifestVersion": 1,
+      "id": "example.arabic",
+      "version": "0.1.0",
+      "displayName": "العربية",
+      "protocol": {"major":1,"minor":0},
+      "contributes": {
+        "languages": [{"id":"arabic-text","name":"نص عربي","extensions":[".ar"]}],
+        "commands": [{"id":"example.arabic.inspect","title":"Inspect Arabic"}],
+        "keybindings": [{"command":"example.arabic.inspect","key":"cmd+shift+i"}],
+        "taskProviders": [{"id":"example.arabic.build","title":"Arabic build"}]
+      },
+      "entrypoints": {"macos-arm64":"bin\\arabic"},
+      "activationEvents": ["onCommand:example.arabic.inspect","onLanguage:arabic-text"],
+      "permissions": [
+        "commands:execute",
+        "tasks:provide",
+        "documents:read",
+        "diagnostics:publish",
+        "notifications:show",
+        "output:write"
+      ],
+      "requiredPermissions": ["documents:read"]
+    },
+    {
+      "manifestVersion": 1,
+      "id": "example.arabic",
+      "version": "0.1.0",
+      "displayName": "العربية",
+      "protocol": {"major":1,"minor":0},
+      "contributes": {
+        "languages": [{"id":"arabic-text","name":"نص عربي","extensions":[".ar"]}],
+        "commands": [{"id":"example.arabic.inspect","title":"Inspect Arabic"}],
+        "keybindings": [{"command":"example.arabic.inspect","key":"cmd+shift+i"}],
+        "taskProviders": [{"id":"example.arabic.build","title":"Arabic build"}]
+      },
+      "entrypoints": {"macos-arm64":"./bin/arabic"},
+      "activationEvents": ["onCommand:example.arabic.inspect","onLanguage:arabic-text"],
+      "permissions": [
+        "commands:execute",
+        "tasks:provide",
+        "documents:read",
+        "diagnostics:publish",
+        "notifications:show",
+        "output:write"
+      ],
+      "requiredPermissions": ["documents:read"]
+    },
+    {
+      "manifestVersion": 1,
+      "id": "example.arabic",
+      "version": "0.1.0",
+      "displayName": "العربية",
+      "protocol": {"major":1,"minor":0},
+      "contributes": {
+        "languages": [{"id":"arabic-text","name":"نص عربي","extensions":[".ar"]}],
+        "commands": [{"id":"example.arabic.inspect","title":"Inspect Arabic"}],
+        "keybindings": [{"command":"example.arabic.inspect","key":"cmd+shift+i"}],
+        "taskProviders": [{"id":"example.arabic.build","title":"Arabic build"}]
+      },
+      "entrypoints": {"macos-arm64":"bin/arabic"},
+      "activationEvents": [],
+      "permissions": [
+        "commands:execute",
+        "tasks:provide",
+        "documents:read",
+        "diagnostics:publish",
+        "notifications:show",
+        "output:write"
+      ],
+      "requiredPermissions": ["documents:read"]
+    }
+  ],
+  "validRequests": [
+    {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "initialize",
+      "params": {
+        "protocol": {"major":1,"minor":0},
+        "ide": {"name":"Zigide","version":"0.1.0"},
+        "extension": {"id":"example.arabic","version":"0.1.0"},
+        "declared": [
+          "commands:execute",
+          "tasks:provide",
+          "documents:read",
+          "diagnostics:publish",
+          "notifications:show",
+          "output:write"
+        ],
+        "required": ["documents:read"],
+        "offered": [
+          "commands:execute",
+          "tasks:provide",
+          "documents:read",
+          "diagnostics:publish",
+          "notifications:show",
+          "output:write"
+        ],
+        "roots": [{"id":"sample","name":"Arabic sample"}],
+        "limits": {
+          "headerBytes": 8192,
+          "messageBytes": 1048576,
+          "pendingPerDirection": 32,
+          "jsonDepth": 24,
+          "startupMs": 5000,
+          "requestMs": 5000,
+          "cancelGraceMs": 250,
+          "shutdownMs": 2000,
+          "restartLimit": 1,
+          "documentBytes": 131072,
+          "diagnosticsPerSet": 32,
+          "taskCount": 16,
+          "logBytes": 16384,
+          "logEntries": 40,
+          "logLineBytes": 240,
+          "notificationCount": 8,
+          "notificationWindowMs": 10000
+        },
+        "metadata": {"x-docs-example":true}
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "id": 2,
+      "method": "command/execute",
+      "params": {
+        "command": "example.arabic.inspect",
+        "document": {"root":"sample","path":"src/نص.zig","version":7}
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "id": 3,
+      "method": "task/provide",
+      "params": {"provider":"example.arabic.build","root":"sample"}
+    },
+    {
+      "jsonrpc": "2.0",
+      "id": 4,
+      "method": "document/read",
+      "params": {"document":{"root":"sample","path":"src/نص.zig","version":7}}
+    },
+    {
+      "jsonrpc": "2.0",
+      "id": 5,
+      "method": "diagnostics/publish",
+      "params": {
+        "document": {"root":"sample","path":"src/نص.zig","version":7},
+        "diagnostics": [
+          {
+            "severity": "information",
+            "message": "تحقق من النص",
+            "code": "AR-1",
+            "range": {"startByte":3,"endByte":7}
+          }
+        ]
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "id": 6,
+      "method": "notification/show",
+      "params": {"severity":"information","message":"أهلًا من Zig ١٢٣"}
+    },
+    {"jsonrpc":"2.0","id":7,"method":"output/write","params":{"line":"أهلًا من Zig ١٢٣"}},
+    {"jsonrpc":"2.0","id":8,"method":"shutdown","params":{}}
+  ],
+  "invalidRequests": [
+    {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "initialize",
+      "params": {
+        "protocol": "1.0",
+        "ide": {"name":"Zigide","version":"0.1.0"},
+        "extension": {"id":"example.arabic","version":"0.1.0"},
+        "declared": [
+          "commands:execute",
+          "tasks:provide",
+          "documents:read",
+          "diagnostics:publish",
+          "notifications:show",
+          "output:write"
+        ],
+        "required": ["documents:read"],
+        "offered": [
+          "commands:execute",
+          "tasks:provide",
+          "documents:read",
+          "diagnostics:publish",
+          "notifications:show",
+          "output:write"
+        ],
+        "roots": [{"id":"sample","name":"Arabic sample"}],
+        "limits": {
+          "headerBytes": 8192,
+          "messageBytes": 1048576,
+          "pendingPerDirection": 32,
+          "jsonDepth": 24,
+          "startupMs": 5000,
+          "requestMs": 5000,
+          "cancelGraceMs": 250,
+          "shutdownMs": 2000,
+          "restartLimit": 1,
+          "documentBytes": 131072,
+          "diagnosticsPerSet": 32,
+          "taskCount": 16,
+          "logBytes": 16384,
+          "logEntries": 40,
+          "logLineBytes": 240,
+          "notificationCount": 8,
+          "notificationWindowMs": 10000
+        },
+        "metadata": {"x-docs-example":true}
+      }
+    },
+    {"jsonrpc":"2.0","id":1,"method":"command/execute","params":{"command":"inspect"}},
+    {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "task/provide",
+      "params": {"provider":"example.arabic.build","root":"../../sample"}
+    },
+    {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "document/read",
+      "params": {"document":{"root":"sample","path":"../نص.zig","version":7}}
+    },
+    {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "diagnostics/publish",
+      "params": {
+        "document": {"root":"sample","path":"src/نص.zig","version":7},
+        "diagnostics": [{"severity":"fatal","message":"x","range":{"startByte":0,"endByte":1}}]
+      }
+    },
+    {"jsonrpc":"2.0","id":1,"method":"notification/show","params":{"severity":"info","message":"x"}},
+    {"jsonrpc":"2.0","id":1,"method":"output/write","params":{"line":"first\nsecond"}},
+    {"jsonrpc":"2.0","id":1,"method":"shutdown","params":{"force":true}},
+    {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "document/write",
+      "params": {"document":{"root":"sample","path":"src/نص.zig","version":7},"text":"x"}
+    },
+    {"jsonrpc":"2.0","id":0,"method":"shutdown","params":{}}
+  ],
+  "validNotifications": [
+    {"jsonrpc":"2.0","method":"initialized","params":{}},
+    {"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":7}},
+    {"jsonrpc":"2.0","method":"exit","params":{}}
+  ],
+  "invalidNotifications": [
+    {"jsonrpc":"2.0","method":"initialized","params":{"force":true}},
+    {"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":0}},
+    {"jsonrpc":"2.0","id":1,"method":"exit","params":{}}
+  ],
+  "validResults": [
+    {
+      "method": "initialize",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "protocol": {"major":1,"minor":0},
+          "extension": {"id":"example.arabic","version":"0.1.0"},
+          "accepted": [
+            "commands:execute",
+            "tasks:provide",
+            "documents:read",
+            "diagnostics:publish",
+            "notifications:show",
+            "output:write"
+          ]
+        }
+      }
+    },
+    {"method":"command/execute","message":{"jsonrpc":"2.0","id":2,"result":{}}},
+    {
+      "method": "task/provide",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "result": {
+          "tasks": [
+            {
+              "id": "example.arabic.check",
+              "label": "Build Arabic sample",
+              "root": "sample",
+              "kind": "zig.build"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "method": "document/read",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 4,
+        "result": {
+          "document": {"root":"sample","path":"src/نص.zig","version":7},
+          "text": "// نص عربي لاختبار العرض والبحث.\npub const message = \"أهلًا من Zig ١٢٣\";\n"
+        }
+      }
+    },
+    {"method":"diagnostics/publish","message":{"jsonrpc":"2.0","id":5,"result":{}}},
+    {"method":"notification/show","message":{"jsonrpc":"2.0","id":6,"result":{}}},
+    {"method":"output/write","message":{"jsonrpc":"2.0","id":7,"result":{}}},
+    {"method":"shutdown","message":{"jsonrpc":"2.0","id":8,"result":null}}
+  ],
+  "invalidResults": [
+    {
+      "method": "initialize",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "protocol": {"major":1,"minor":0},
+          "extension": {"id":"example.arabic","version":"0.1.0"},
+          "accepted": ["future:optional"]
+        }
+      }
+    },
+    {
+      "method": "command/execute",
+      "message": {"jsonrpc":"2.0","id":1,"result":{"uri":"file:///tmp/work"}}
+    },
+    {
+      "method": "task/provide",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "tasks": [
+            {
+              "id": "example.arabic.check",
+              "label": "Build Arabic sample",
+              "root": "sample",
+              "kind": "shell"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "method": "document/read",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {"document":{"root":"sample","path":"src/نص.zig","version":7},"text":["wrong"]}
+      }
+    },
+    {"method":"diagnostics/publish","message":{"jsonrpc":"2.0","id":1,"result":null}},
+    {"method":"notification/show","message":{"jsonrpc":"2.0","id":1,"result":{"shown":true}}},
+    {"method":"output/write","message":{"jsonrpc":"2.0","id":1,"result":{"bytes":8}}},
+    {"method":"shutdown","message":{"jsonrpc":"2.0","id":1,"result":{}}}
+  ],
+  "validErrors": [
+    {"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Request failed"}},
+    {"jsonrpc":"2.0","id":9,"error":{"code":-32600,"message":"Request failed"}},
+    {"jsonrpc":"2.0","id":9,"error":{"code":-32601,"message":"Request failed"}},
+    {"jsonrpc":"2.0","id":9,"error":{"code":-32602,"message":"Request failed"}},
+    {"jsonrpc":"2.0","id":9,"error":{"code":-32603,"message":"Request failed"}},
+    {"jsonrpc":"2.0","id":9,"error":{"code":-32001,"message":"Request failed"}},
+    {"jsonrpc":"2.0","id":9,"error":{"code":-32002,"message":"Request failed"}},
+    {"jsonrpc":"2.0","id":9,"error":{"code":-32003,"message":"Request failed"}},
+    {"jsonrpc":"2.0","id":9,"error":{"code":-32004,"message":"Request failed"}},
+    {"jsonrpc":"2.0","id":9,"error":{"code":-32005,"message":"Request failed"}},
+    {"jsonrpc":"2.0","id":9,"error":{"code":-32006,"message":"Request failed"}},
+    {"jsonrpc":"2.0","id":9,"error":{"code":-32007,"message":"Request failed"}},
+    {"jsonrpc":"2.0","id":9,"error":{"code":-32008,"message":"Request failed"}},
+    {"jsonrpc":"2.0","id":9,"error":{"code":-32800,"message":"Request failed"}}
+  ],
+  "invalidErrors": [
+    {"jsonrpc":"2.0","id":0,"error":{"code":-32003,"message":"Permission denied"}},
+    {"jsonrpc":"2.0","id":9,"result":null,"error":{"code":-32003,"message":"Permission denied"}},
+    {"jsonrpc":"2.0","id":null,"error":{"code":-32003,"message":"Permission denied"}},
+    {"jsonrpc":"2.0","id":9,"error":{"code":-32700,"message":"Parse error"}},
+    {"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"Unknown error"}}
+  ]
+}

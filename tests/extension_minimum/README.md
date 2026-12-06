@@ -21,8 +21,8 @@ governs installation, activation, grants, and failure reporting.
 The approved schema, wire messages, version and capability rules, observable
 error semantics, and SDK surface define compatibility. Internal state
 representation, native process APIs, module paths, queue implementation, and
-widget identities may change. The version representation and numeric limits
-are owned by [ZIT-147 and ZIT-153](../../tickets/extension-manifest-and-protocol-spec.md).
+widget identities may change. The [v1 protocol](../../extensions/v1/README.md)
+defines the version representation and numeric limits.
 
 A missing or failed release gate blocks milestone exit. In particular, a crash
 that reaches the editor, a deadline that fails to complete, any surviving owned
