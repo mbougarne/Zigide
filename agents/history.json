@@ -2793,6 +2793,23 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "9149d996-e35f-4203-8040-a0b94daf4206",
+      "timestamp": "2026-12-06T10:35:05Z",
+      "kind": "zls-language-features",
+      "summary": "Deliver ZLS editing and navigation commands and verify the Arabic fixture",
+      "intentTags": ["Zig", "ZLS", "LSP", "macOS", "Arabic"],
+      "conversation": "conversations/2026-12-06-10-35-05-9149d996-e35f-4203-8040-a0b94daf4206.md",
+      "research": "researches/2026-12-06-10-35-05-9149d996-e35f-4203-8040-a0b94daf4206.md",
+      "commands": "commands/2026-12-06-10-35-05-9149d996-e35f-4203-8040-a0b94daf4206.md",
+      "artifacts": ["src/adapters/lsp_results.zig", "src/application/language_edits.zig", "src/composition/native_main.zig", "tools/zls_spike.zig", "tickets/zls-language-features.md"],
+      "decisions": ["Validate result ranges against synchronized text", "Recheck workspace locations on open and apply edits through history"],
+      "verification": ["198 local tests passed", "Pinned ZLS verified all seven requests with the Arabic fixture", "Signed app passed keyboard and macOS accessibility tree checks, including stale navigation rejection"],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }

@@ -20,11 +20,12 @@ pub const Intent = union(enum) { close, quit, document: u64, reload: u64 };
 pub const Choice = enum { cancel, save, discard };
 pub const BuildChoice = enum { cancel, saved, save };
 pub const Pick = enum { folder, file, zls };
-pub const WorkAction = enum { find, build, language };
+pub const WorkAction = enum { find, build, language, hover, format };
 const Panel = enum { search, problems, output, language };
 pub const File = struct { id: u64, name: []const u8, dirty: bool, external: bool = false };
 pub const Cursor = editor_ui.Cursor;
 pub const RecoveryFile = struct { index: usize, name: []const u8 };
+pub const LanguageRow = struct { index: usize, title: []const u8 };
 pub const LanguageModel = struct {
     status: []const u8 = "",
     executable: ?[]const u8 = null,
@@ -33,8 +34,12 @@ pub const LanguageModel = struct {
     probe_status: []const u8 = "",
     busy: bool = false,
     can_stop: bool = false,
-    can_probe: bool = false,
-    probing: bool = false,
+    document_symbols: bool = false,
+    workspace_symbols: bool = false,
+    completion: bool = false,
+    pending: bool = false,
+    rows: []const LanguageRow = &.{},
+    hover: []const u8 = "",
 };
 const BuildApproval = struct {
     executable: []const u8,
@@ -131,6 +136,9 @@ pub fn App(comptime Host: type) type {
         var palette_message: ?[]const u8 = null;
         var panel: Panel = .output;
         var search_query: [ui_mod.work_loop.max_query]u8 = @splat(0);
+        var symbol_query: [256]u8 = @splat(0);
+        var completion_filter: [256]u8 = @splat(0);
+        var focus_language_results = false;
         var search_mode: ui_mod.work_loop.SearchMode = .text;
         var focus_search = false;
         var focus_problem = false;
@@ -242,6 +250,10 @@ pub fn App(comptime Host: type) type {
                         } else if (build_prompt_visible and e.code == .escape and !e.mod.command() and !e.mod.alt() and !e.mod.control()) {
                             Host.confirmBuild(.cancel);
                             event.handled = true;
+                        } else if (!previous_choice_prompt and Host.markedText().len == 0 and e.code == .escape and !e.mod.command() and !e.mod.alt() and !e.mod.control() and
+                            (focus.region == .panel and panel == .language or focus.region == .editor) and Host.dismissLanguageFromKeyboard(focus.region == .editor))
+                        {
+                            event.handled = true;
                         } else if (!previous_choice_prompt and !palette_open and e.mod.command() and !e.mod.alt() and !e.mod.control() and e.mod.shift() and e.code == .m) {
                             showPanel(.problems);
                             focus_problem = true;
@@ -309,7 +321,18 @@ pub fn App(comptime Host: type) type {
                         showPanel(.output);
                         Host.beginBuild();
                     },
-                    .language => showPanel(.language),
+                    .language => {
+                        showPanel(.language);
+                        @memset(&completion_filter, 0);
+                        focus_language_results = true;
+                        move_focus = true;
+                    },
+                    .hover, .format => {
+                        if (action == .format) showPanel(.language);
+                        editor.reveal = true;
+                        focus.region = .editor;
+                        move_focus = true;
+                    },
                 }
             }
             if (Host.smoke()) {
@@ -565,7 +588,7 @@ pub fn App(comptime Host: type) type {
             if (Host.cursor()) |current| {
                 var font = dvui.Font.theme(.mono);
                 font.size = model.font_size;
-                anchors.set(.editor, try editor_ui.draw(Host, &editor, current, model.line_count, font, model.tab_size, allow_input));
+                anchors.set(.editor, try editor_ui.draw(Host, &editor, current, model.line_count, font, model.tab_size, allow_input, model.language.hover));
             } else label("Open a UTF-8 file to edit it.");
         }
 
@@ -623,25 +646,93 @@ pub fn App(comptime Host: type) type {
                 return;
             }
             const server = model.language;
-            var data: dvui.WidgetData = undefined;
-            dvui.labelNoFmt(@src(), server.status, .{}, .{ .color_text = color(0xe0e7f0), .role = .status, .data_out = &data });
-            if (data.accesskit_node()) |node| dvui.AccessKit.nodeSetLive(node, dvui.AccessKit.Live.polite);
-            if (server.executable) |path| {
-                const identity = if (server.version) |version| format("{s} · {s}", .{ version, path }) else path;
-                shapedLabel(@src(), short(identity, 100), .{ .color_text = color(0xe0e7f0), .label = .{ .text = identity } });
-            }
+            const showing_results = server.pending or server.rows.len != 0 or server.workspace_symbols;
             var controls = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
+            var data: dvui.WidgetData = undefined;
+            dvui.labelNoFmt(@src(), server.status, .{}, .{ .color_text = color(0xe0e7f0), .gravity_y = 0.5, .role = .status, .data_out = &data });
+            if (data.accesskit_node()) |node| dvui.AccessKit.nodeSetLive(node, dvui.AccessKit.Live.polite);
             if (!server.busy) {
                 if (dvui.button(@src(), "Choose ZLS…", .{}, .{ .tab_index = 3 })) pick(.zls, window);
                 if (dvui.button(@src(), "Start ZLS", .{}, .{ .tab_index = 3 })) Host.startLanguage();
             }
             if (server.can_stop and dvui.button(@src(), "Stop ZLS", .{}, .{ .tab_index = 3 })) Host.stopLanguage();
-            if (server.can_probe and dvui.button(@src(), "Check Document Symbols", .{}, .{ .tab_index = 3 })) Host.checkSymbols();
-            if (server.probing and dvui.button(@src(), "Cancel Request", .{}, .{ .tab_index = 3 })) Host.cancelSymbols();
+            if (!showing_results and server.document_symbols and dvui.button(@src(), "Document Symbols", .{}, .{ .tab_index = 3 })) {
+                focus_language_results = true;
+                Host.documentSymbols();
+            }
+            if (server.pending and dvui.button(@src(), "Cancel Request", .{}, .{ .tab_index = 3 })) Host.dismissLanguage();
+            if (!server.pending and showing_results and dvui.button(@src(), "Clear Results", .{}, .{ .tab_index = 3 })) Host.clearLanguageResults();
             controls.deinit();
-            if (!server.busy and model.workspace != null) shapedLabel(@src(), "ZLS may run this workspace’s Zig build configuration.", .{ .color_text = color(0xe0e7f0) });
-            if (server.activity.len != 0) shapedLabel(@src(), server.activity, .{ .color_text = color(0xe0e7f0) });
-            if (server.probe_status.len != 0) shapedLabel(@src(), server.probe_status, .{ .color_text = color(0xe0e7f0) });
+            if (!showing_results) {
+                if (server.executable) |path| {
+                    const identity = if (server.version) |version| format("{s} · {s}", .{ version, path }) else path;
+                    shapedLabel(@src(), short(identity, 100), .{ .color_text = color(0xe0e7f0), .label = .{ .text = identity } });
+                }
+                if (!server.busy and model.workspace != null) shapedLabel(@src(), "ZLS may run this workspace’s Zig build configuration.", .{ .color_text = color(0xe0e7f0) });
+                if (server.activity.len != 0) shapedLabel(@src(), server.activity, .{ .color_text = color(0xe0e7f0) });
+            }
+            if (server.probe_status.len != 0) {
+                var status_data: dvui.WidgetData = undefined;
+                dvui.labelNoFmt(@src(), server.probe_status, .{}, .{ .color_text = color(0xe0e7f0), .data_out = &status_data, .role = .status });
+                if (status_data.accesskit_node()) |node| dvui.AccessKit.nodeSetLive(node, dvui.AccessKit.Live.polite);
+            }
+            if (server.workspace_symbols) {
+                var controls_row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
+                var query = dvui.textEntry(@src(), .{ .text = .{ .buffer = &symbol_query }, .placeholder = "Workspace symbol name" }, .{
+                    .expand = .horizontal,
+                    .tab_index = 3,
+                    .label = .{ .text = "Workspace symbol name" },
+                });
+                if (focus_language_results) focusLanguage(query.data().id);
+                const submit = query.enter_pressed;
+                const text = query.textGet();
+                query.deinit();
+                if (dvui.button(@src(), "Find Symbols", .{}, .{ .tab_index = 3 }) or submit) Host.workspaceSymbols(text);
+                controls_row.deinit();
+            }
+            if (server.rows.len == 0) return;
+            var filter_text: []const u8 = "";
+            var accept_first = false;
+            if (server.completion) {
+                var query = dvui.textEntry(@src(), .{ .text = .{ .buffer = &completion_filter }, .placeholder = "Filter completions" }, .{
+                    .expand = .horizontal,
+                    .tab_index = 3,
+                    .label = .{ .text = "Filter completions" },
+                });
+                if (focus_language_results) focusLanguage(query.data().id);
+                filter_text = query.textGet();
+                accept_first = query.enter_pressed;
+                query.deinit();
+            }
+            var list = dvui.scrollArea(@src(), .{}, .{ .expand = .both });
+            defer list.deinit();
+            var matched = false;
+            for (server.rows) |row| {
+                if (filter_text.len != 0 and std.ascii.indexOfIgnoreCase(row.title, filter_text) == null) continue;
+                var row_data: dvui.WidgetData = undefined;
+                const row_clicked = namedButton(@src(), short(row.title, 110), .{
+                    .id_extra = row.index,
+                    .expand = .horizontal,
+                    .tab_index = 3,
+                    .label = .{ .text = row.title },
+                    .data_out = &row_data,
+                });
+                if (focus_language_results) focusLanguage(row_data.id);
+                if ((row_clicked or (accept_first and !matched)) and Host.chooseLanguageResult(row.index)) {
+                    editor.reveal = true;
+                    focus.region = .editor;
+                    move_focus = true;
+                }
+                matched = true;
+            }
+            if (!matched) label("No matching completions");
+        }
+
+        fn focusLanguage(id: dvui.Id) void {
+            anchors.set(.panel, id);
+            focus_language_results = false;
+            focus.region = .panel;
+            move_focus = true;
         }
 
         fn showPanel(target: Panel) void {

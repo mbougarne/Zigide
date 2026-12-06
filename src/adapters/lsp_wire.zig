@@ -7,12 +7,46 @@ pub const Range = struct { start: Position, end: Position };
 pub const Encoding = enum { utf8, utf16 };
 pub const Sync = enum { none, full, incremental };
 pub const Save = enum { none, notification, text };
+pub const Feature = enum {
+    completion,
+    hover,
+    definition,
+    references,
+    formatting,
+    document_symbols,
+    workspace_symbols,
+
+    pub fn method(self: Feature) []const u8 {
+        return switch (self) {
+            .completion => "textDocument/completion",
+            .hover => "textDocument/hover",
+            .definition => "textDocument/definition",
+            .references => "textDocument/references",
+            .formatting => "textDocument/formatting",
+            .document_symbols => "textDocument/documentSymbol",
+            .workspace_symbols => "workspace/symbol",
+        };
+    }
+
+    fn provider(self: Feature) []const u8 {
+        return switch (self) {
+            .completion => "completionProvider",
+            .hover => "hoverProvider",
+            .definition => "definitionProvider",
+            .references => "referencesProvider",
+            .formatting => "documentFormattingProvider",
+            .document_symbols => "documentSymbolProvider",
+            .workspace_symbols => "workspaceSymbolProvider",
+        };
+    }
+};
+
 pub const Capabilities = struct {
     encoding: Encoding = .utf16,
     open_close: bool = false,
     change: Sync = .none,
     save: Save = .none,
-    symbols: bool = false,
+    features: std.EnumSet(Feature) = .{},
 };
 
 pub fn field(value: Value, name: []const u8) ?Value {
@@ -43,11 +77,14 @@ pub fn capabilities(result: Value) !Capabilities {
         },
         else => return error.InvalidInitializeResult,
     };
-    if (field(caps, "documentSymbolProvider")) |symbols| value.symbols = switch (symbols) {
-        .object => true,
-        .bool => symbols.bool,
-        else => return error.InvalidInitializeResult,
-    };
+    inline for (std.meta.fields(Feature)) |feature| {
+        const key: Feature = @enumFromInt(feature.value);
+        if (field(caps, key.provider())) |provider| switch (provider) {
+            .object => value.features.insert(key),
+            .bool => if (provider.bool) value.features.insert(key),
+            else => return error.InvalidInitializeResult,
+        };
+    }
     return value;
 }
 
@@ -87,38 +124,8 @@ pub fn endPosition(text: []const u8, encoding: Encoding) !Position {
     return result;
 }
 
-/// A symbol check exposes a count only. Validate paths and ranges before
-/// admitting each entry. No server result is applied to a workspace buffer.
-pub fn countSymbols(value: Value, uri: []const u8, last: Position) !usize {
-    if (value == .null) return 0;
-    if (value != .array or value.array.items.len > 2048) return error.InvalidSymbolResult;
-    for (value.array.items) |entry| {
-        const name = field(entry, "name") orelse return error.InvalidSymbolResult;
-        const kind = field(entry, "kind") orelse return error.InvalidSymbolResult;
-        if (name != .string or name.string.len == 0 or kind != .integer or kind.integer < 1 or kind.integer > 26) return error.InvalidSymbolResult;
-        if (field(entry, "location")) |location| {
-            const resource = field(location, "uri") orelse return error.InvalidSymbolResult;
-            if (resource != .string or !std.mem.eql(u8, resource.string, uri)) return error.InvalidSymbolResult;
-            _ = try checkedRange(field(location, "range"), last);
-        } else {
-            const whole = try checkedRange(field(entry, "range"), last);
-            const selected = try checkedRange(field(entry, "selectionRange"), last);
-            if (before(selected.start, whole.start) or before(whole.end, selected.end)) return error.InvalidSymbolResult;
-        }
-    }
-    return value.array.items.len;
-}
-
-fn checkedRange(raw: ?Value, last: Position) !Range {
-    const value = raw orelse return error.InvalidSymbolResult;
-    const start = try position(field(value, "start"));
-    const end = try position(field(value, "end"));
-    if (before(end, start) or before(last, end)) return error.InvalidSymbolResult;
-    return .{ .start = start, .end = end };
-}
-
 fn position(raw: ?Value) !Position {
-    const value = raw orelse return error.InvalidSymbolResult;
+    const value = raw orelse return error.InvalidLanguageRange;
     return .{
         .line = try coordinate(field(value, "line")),
         .character = try coordinate(field(value, "character")),
@@ -126,12 +133,19 @@ fn position(raw: ?Value) !Position {
 }
 
 fn coordinate(raw: ?Value) !u31 {
-    const value = raw orelse return error.InvalidSymbolResult;
-    if (value != .integer or value.integer < 0 or value.integer > std.math.maxInt(u31)) return error.InvalidSymbolResult;
+    const value = raw orelse return error.InvalidLanguageRange;
+    if (value != .integer or value.integer < 0 or value.integer > std.math.maxInt(u31)) return error.InvalidLanguageRange;
     return @intCast(value.integer);
 }
 
-fn before(first: Position, second: Position) bool {
+pub fn range(value: Value) !Range {
+    const start = try position(field(value, "start"));
+    const end = try position(field(value, "end"));
+    if (before(end, start)) return error.InvalidLanguageRange;
+    return .{ .start = start, .end = end };
+}
+
+pub fn before(first: Position, second: Position) bool {
     return first.line < second.line or (first.line == second.line and first.character < second.character);
 }
 
@@ -176,7 +190,16 @@ test "malformed and oversized protocol structures are rejected" {
     var parsed = try std.json.parseFromSlice(Value, a, "{\"capabilities\":{\"positionEncoding\":false}}", .{});
     defer parsed.deinit();
     try std.testing.expectError(error.InvalidInitializeResult, capabilities(parsed.value));
-    var symbols = try std.json.parseFromSlice(Value, a, "[{\"name\":\"x\",\"kind\":13,\"location\":{\"uri\":\"file:///elsewhere\",\"range\":{}}}]", .{});
-    defer symbols.deinit();
-    try std.testing.expectError(error.InvalidSymbolResult, countSymbols(symbols.value, "file:///work/x.zig", .{ .line = 1 }));
+}
+
+test "explicitly unsupported and absent providers remain disabled" {
+    const parsed = try std.json.parseFromSlice(Value, std.testing.allocator,
+        \\{"capabilities":{"hoverProvider":{},"definitionProvider":false,"documentSymbolProvider":true}}
+    , .{});
+    defer parsed.deinit();
+    const result = try capabilities(parsed.value);
+    try std.testing.expect(result.features.contains(.hover));
+    try std.testing.expect(result.features.contains(.document_symbols));
+    try std.testing.expect(!result.features.contains(.definition));
+    try std.testing.expect(!result.features.contains(.workspace_symbols));
 }

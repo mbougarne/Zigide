@@ -3,6 +3,7 @@ const std = @import("std");
 const foundation = @import("foundation");
 const ports = @import("ports");
 const wire = @import("lsp_wire.zig");
+const results = @import("lsp_results.zig");
 const rpc = @import("protocol/rpc.zig");
 const Pipe = @import("protocol/live_pipe.zig").Pipe;
 const Build = @import("local_build.zig").Build;
@@ -18,6 +19,7 @@ pub const Client = struct {
     version: ?[]const u8 = null,
     executable: ?[:0]u8 = null,
     root_uri: ?[]u8 = null,
+    root_path: ?[]u8 = null,
     zig: ?[]u8 = null,
     home: ?[]u8 = null,
     temporary: ?[]u8 = null,
@@ -31,7 +33,8 @@ pub const Client = struct {
     pending_probe: ?Probe = null,
     probe_source: foundation.cancellation.Source = .{},
     outcome: ProbeOutcome = .idle,
-    outcome_document: ?u64 = null,
+    request_info: ?RequestInfo = null,
+    result_arena: ?std.heap.ArenaAllocator = null,
     restart_allowed: bool = false,
     stop_wanted: bool = false,
     shutdown_acknowledged: bool = false,
@@ -42,7 +45,14 @@ pub const Client = struct {
     pub const max_documents = 32;
     pub const max_document_bytes = 128 * 1024;
     pub const Counters = struct { opened: usize = 0, changed: usize = 0, saved: usize = 0, closed: usize = 0, cancelled: usize = 0, ignored: usize = 0 };
-    pub const ProbeOutcome = union(enum) { idle, pending, symbols: usize, cancelled, timed_out, invalid_response, server_error };
+    pub const Feature = wire.Feature;
+    pub const Edit = results.Edit;
+    pub const Location = results.Location;
+    pub const Span = results.Span;
+    pub const Result = results.Result;
+    pub const max_results = results.max_items;
+    pub const ProbeOutcome = union(enum) { idle, pending, result: Result, cancelled, timed_out, invalid_response, server_error };
+    pub const RequestInfo = struct { feature: Feature, document: ?u64, version: u64, caret: usize };
     pub const Options = struct {
         root: []const u8,
         configured: ?[]const u8 = null,
@@ -53,7 +63,7 @@ pub const Client = struct {
     };
     pub const Document = struct { id: u64, path: []const u8, version: u64, saved: u64, bytes: []const u8, saved_bytes: []const u8 = "" };
     const Tracked = struct { id: u64, path: []u8, uri: []u8, version: u64, saved: u64, revision: u31, end: wire.Position };
-    const Probe = struct { id: rpc.Id, document: u64, revision: u31 };
+    const Probe = struct { id: rpc.Id, bytes: []const u8 };
 
     pub fn init(a: std.mem.Allocator, io: std.Io) Client {
         return .{ .a = a, .io = io, .clock_adapter = .{ .io = io }, .probe_build = .{ .io = io } };
@@ -86,6 +96,7 @@ pub const Client = struct {
 
     fn prepare(self: *Client, options: Options) !void {
         self.root_uri = try wire.fileUri(self.a, options.root);
+        self.root_path = try self.a.dupe(u8, options.root);
         self.executable = try Executable.resolve(self.a, self.io, options.configured, options.path, options.root);
         if (options.zig) |zig| self.zig = try self.a.dupe(u8, zig);
         if (options.home) |home| self.home = try self.a.dupe(u8, home);
@@ -134,7 +145,11 @@ pub const Client = struct {
             .workspaceFolders = .{.{ .uri = root, .name = "Workspace" }},
             .capabilities = .{
                 .general = .{ .positionEncodings = .{ "utf-8", "utf-16" } },
-                .textDocument = .{ .documentSymbol = .{ .hierarchicalDocumentSymbolSupport = true } },
+                .textDocument = .{
+                    .documentSymbol = .{ .hierarchicalDocumentSymbolSupport = true },
+                    .definition = .{ .linkSupport = true },
+                    .hover = .{ .contentFormat = .{"plaintext"} },
+                },
             },
             .initializationOptions = .{ .zig_exe_path = self.zig, .enable_build_on_save = false },
         }, &self.control_source, 8);
@@ -263,13 +278,23 @@ pub const Client = struct {
             self.outcome = .server_error;
             return;
         }
-        const tracked = self.find(probe.document) orelse return;
-        if (tracked.revision != probe.revision) return;
-        const count = wire.countSymbols(wire.field(value, "result").?, tracked.uri, tracked.end) catch {
+        const info = self.request_info.?;
+        const path = if (info.document) |document| path: {
+            const tracked = self.find(document) orelse return error.LostLanguageDocument;
+            if (tracked.version != info.version) return error.LostLanguageDocument;
+            break :path tracked.path;
+        } else "";
+        const result = results.read(self.result_arena.?.allocator(), info.feature, wire.field(value, "result").?, .{
+            .root = self.root_path.?,
+            .path = path,
+            .bytes = probe.bytes,
+            .caret = info.caret,
+            .encoding = self.capability.encoding,
+        }) catch {
             self.outcome = .invalid_response;
             return;
         };
-        self.outcome = .{ .symbols = count };
+        self.outcome = .{ .result = result };
     }
 
     fn drainCancellations(self: *Client) !void {
@@ -297,8 +322,13 @@ pub const Client = struct {
     }
 
     fn cancelFor(self: *Client, document: u64) void {
-        if (self.pending_probe) |probe| if (probe.document == document) self.cancelProbe();
-        if (self.pending_probe == null and self.outcome_document == document) self.outcome = .idle;
+        const info = self.request_info orelse return;
+        if (info.document == document) {
+            if (self.pending_probe == null) self.clearResult() else self.cancelProbe();
+        } else if (self.pending_probe != null and info.feature != .formatting and info.feature != .document_symbols) {
+            // A position-sensitive response can depend on another synced file.
+            self.cancelProbe();
+        }
     }
 
     pub fn observeDocument(self: *Client, id: u64, path: []const u8, version: u64) void {
@@ -311,19 +341,72 @@ pub const Client = struct {
         return tracked.version == version and std.mem.eql(u8, tracked.path, path);
     }
 
-    pub fn canProbe(self: *Client, id: u64) bool {
-        return self.phase == .ready and self.capability.symbols and self.find(id) != null;
+    pub fn unavailable(self: *Client, feature: Feature, document: ?Document) ?[]const u8 {
+        if (self.phase != .ready) return "Start ZLS in the Language Server panel";
+        if (!self.capability.features.contains(feature)) return "The connected server does not support this feature";
+        if (feature == .workspace_symbols) return null;
+        const doc = document orelse return "Open a Zig document in the workspace";
+        if (!self.hasCurrentDocument(doc.id, doc.path, doc.version)) return "The document is unavailable or still synchronizing";
+        return null;
     }
 
-    pub fn checkSymbols(self: *Client, document: u64) !void {
-        if (!self.canProbe(document)) return error.SymbolsUnavailable;
+    pub const Query = struct {
+        feature: Feature,
+        document: ?Document = null,
+        caret: usize = 0,
+        symbol_query: []const u8 = "",
+        tab_size: usize = 4,
+        insert_spaces: bool = true,
+    };
+
+    pub fn query(self: *Client, request_data: Query) !void {
+        const feature = request_data.feature;
+        if (self.unavailable(feature, request_data.document) != null) return error.LanguageFeatureUnavailable;
+        const doc = if (feature == .workspace_symbols) null else request_data.document.?;
+        const bytes = if (doc) |d| d.bytes else "";
+        if (bytes.len > max_document_bytes or request_data.caret > bytes.len or request_data.symbol_query.len > 256) return error.InvalidLanguageQuery;
+        if (request_data.caret > 0 and request_data.caret < bytes.len and bytes[request_data.caret - 1] == '\r' and bytes[request_data.caret] == '\n') return error.InvalidLanguageQuery;
+        const position = try wire.endPosition(bytes[0..request_data.caret], self.capability.encoding);
         self.cancelProbe();
         try self.drainCancellations();
-        const tracked = self.find(document).?;
-        const id = try self.request("textDocument/documentSymbol", .{ .textDocument = .{ .uri = tracked.uri } }, &self.probe_source, 5);
-        self.pending_probe = .{ .id = id, .document = document, .revision = tracked.revision };
-        self.outcome_document = document;
+        self.clearResult();
+        self.result_arena = std.heap.ArenaAllocator.init(self.a);
+        errdefer self.clearResult();
+        const snapshot = try self.result_arena.?.allocator().dupe(u8, bytes);
+        const uri = if (doc) |d| self.find(d.id).?.uri else "";
+        const text_document = .{ .uri = uri };
+        const method = feature.method();
+        const id = switch (feature) {
+            .workspace_symbols => try self.request(method, .{ .query = request_data.symbol_query }, &self.probe_source, 5),
+            .document_symbols => try self.request(method, .{ .textDocument = text_document }, &self.probe_source, 5),
+            .formatting => try self.request(method, .{ .textDocument = text_document, .options = .{ .tabSize = request_data.tab_size, .insertSpaces = request_data.insert_spaces } }, &self.probe_source, 5),
+            .references => try self.request(method, .{ .textDocument = text_document, .position = position, .context = .{ .includeDeclaration = true } }, &self.probe_source, 5),
+            else => try self.request(method, .{ .textDocument = text_document, .position = position }, &self.probe_source, 5),
+        };
+        self.pending_probe = .{ .id = id, .bytes = snapshot };
+        self.request_info = .{ .feature = feature, .document = if (doc) |d| d.id else null, .version = if (doc) |d| d.version else 0, .caret = request_data.caret };
         self.outcome = .pending;
+    }
+
+    pub fn locationSpan(self: *const Client, bytes: []const u8, target: Location) !Span {
+        if (bytes.len > max_document_bytes) return error.DocumentTooLargeForZls;
+        return results.span(bytes, self.capability.encoding, target.range);
+    }
+
+    pub fn documentVersion(self: *const Client, path: []const u8) ?u64 {
+        for (self.documents) |entry| {
+            const doc = entry orelse continue;
+            if (std.mem.eql(u8, doc.path, path)) return doc.version;
+        }
+        return null;
+    }
+
+    pub fn clearResult(self: *Client) void {
+        std.debug.assert(self.pending_probe == null);
+        if (self.result_arena) |*arena| arena.deinit();
+        self.result_arena = null;
+        self.outcome = .idle;
+        self.request_info = null;
     }
 
     pub fn endSync(self: *Client, present: []const u64) !void {
@@ -469,19 +552,20 @@ pub const Client = struct {
         self.probe_source = .{};
         self.control_source = .{};
         self.capability = .{};
-        self.outcome = .idle;
-        self.outcome_document = null;
+        self.clearResult();
     }
 
     fn release(self: *Client) void {
         self.closeConnection();
         if (self.executable) |path| self.a.free(path);
         if (self.root_uri) |uri| self.a.free(uri);
+        if (self.root_path) |path| self.a.free(path);
         if (self.zig) |path| self.a.free(path);
         if (self.home) |path| self.a.free(path);
         if (self.temporary) |path| self.a.free(path);
         self.executable = null;
         self.root_uri = null;
+        self.root_path = null;
         self.zig = null;
         self.home = null;
         self.temporary = null;
@@ -561,7 +645,8 @@ test "a newer document version invalidates the old probe even before it is queue
         return err;
     };
     client.documents[0] = .{ .id = 1, .path = path, .uri = uri, .version = 5, .saved = 4, .revision = 2, .end = .{} };
-    client.pending_probe = .{ .id = @enumFromInt(1), .document = 1, .revision = 2 };
+    client.pending_probe = .{ .id = @enumFromInt(1), .bytes = "" };
+    client.request_info = .{ .feature = .document_symbols, .document = 1, .version = 5, .caret = 0 };
     client.observeDocument(1, path, 5);
     try std.testing.expect(!client.probe_source.token().isCancelled());
     client.observeDocument(1, path, 6);
