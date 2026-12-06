@@ -10,14 +10,14 @@ const manifest_name = "zigide-extension.json";
 const probe_marker = "zigide-extension-probe-launched";
 const published = @embedFile("extension_fixtures");
 
-const Fixtures = struct {
+pub const Fixtures = struct {
     temp: std.testing.TmpDir,
     arena: std.heap.ArenaAllocator,
     home: []const u8,
     dev: []const u8,
     user: []const u8,
 
-    fn init() !Fixtures {
+    pub fn init() !Fixtures {
         var temp = std.testing.tmpDir(.{});
         errdefer temp.cleanup();
         var arena = std.heap.ArenaAllocator.init(a);
@@ -38,7 +38,7 @@ const Fixtures = struct {
         };
     }
 
-    fn deinit(self: *Fixtures) void {
+    pub fn deinit(self: *Fixtures) void {
         self.arena.deinit();
         self.temp.cleanup();
     }
@@ -47,13 +47,13 @@ const Fixtures = struct {
         return std.fs.path.join(self.arena.allocator(), segments);
     }
 
-    fn manifest(self: *Fixtures, package: []const u8, json: []const u8) !void {
+    pub fn manifest(self: *Fixtures, package: []const u8, json: []const u8) !void {
         const dir = self.temp.dir;
         try dir.createDirPath(io, package);
         try dir.writeFile(io, .{ .sub_path = try self.path(&.{ package, manifest_name }), .data = json });
     }
 
-    fn executable(self: *Fixtures, package: []const u8, bytes: []const u8, mode: u16) !void {
+    pub fn executable(self: *Fixtures, package: []const u8, bytes: []const u8, mode: u16) !void {
         const dir = self.temp.dir;
         try dir.createDirPath(io, try self.path(&.{ package, "bin" }));
         const file = try dir.createFile(io, try self.path(&.{ package, "bin/arabic" }), .{ .permissions = .fromMode(mode) });
@@ -61,7 +61,7 @@ const Fixtures = struct {
         try file.writePositionalAll(io, bytes, 0);
     }
 
-    fn catalog(self: *const Fixtures) !discovery.Catalog {
+    pub fn catalog(self: *const Fixtures) !discovery.Catalog {
         var files: adapters.LocalExtensionPackages = .{ .io = io };
         return discovery.discover(a, files.port(), .{ .user = self.user, .development = self.dev });
     }

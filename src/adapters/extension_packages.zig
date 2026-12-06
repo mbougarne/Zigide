@@ -4,11 +4,31 @@ const std = @import("std");
 const builtin = @import("builtin");
 const ports = @import("ports");
 const Packages = ports.extension_packages;
+const Launch = ports.extension_process.Launch;
+const Pipe = @import("protocol/live_pipe.zig").Pipe;
 const LocalFiles = @import("safe_files.zig").LocalFiles;
 const macho = @import("extension_macho.zig");
 
 pub const LocalExtensionPackages = struct {
     io: std.Io,
+
+    pub fn launch(self: *LocalExtensionPackages, a: std.mem.Allocator, target: Launch) !Pipe {
+        if (self.port().platform != .macos_arm64) return error.UnsupportedPlatform;
+        const root = try open(self, a, target.root);
+        defer root.close(root.context);
+        const package = try root.openPackage(root.context, target.name);
+        defer package.close(package.context);
+        const opened: *OpenedPackage = @ptrCast(@alignCast(package.context));
+        const path = try std.fmt.allocPrint(a, "./{s}", .{target.executable.path});
+        defer a.free(path);
+        var env: std.process.Environ.Map = .init(a);
+        defer env.deinit();
+        try env.put("PATH", "/usr/bin:/bin");
+        const stamp = try package.inspectExecutable(package.context, target.executable.path);
+        if (!stamp.eql(target.executable.stamp)) return error.ExternalChange;
+        try package.verify(package.context, target.manifest, target.executable);
+        return Pipe.startAt(a, self.io, &.{path}, &env, .{ .dir = opened.dir });
+    }
 
     pub fn port(self: *LocalExtensionPackages) Packages.Source {
         return .{

@@ -57,7 +57,15 @@ pub const ParseError = std.mem.Allocator.Error || error{
 };
 
 pub fn decode(allocator: std.mem.Allocator, bytes: []const u8) ParseError!Value {
-    if (bytes.len > max_bytes) return error.ManifestTooLarge;
+    try validateJson(bytes, max_bytes);
+    return std.json.parseFromSliceLeaky(Value, allocator, bytes, .{ .allocate = .alloc_always, .duplicate_field_behavior = .@"error" }) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => error.MalformedManifest,
+    };
+}
+
+pub fn validateJson(bytes: []const u8, limit: usize) ParseError!void {
+    if (bytes.len > limit) return error.ManifestTooLarge;
     if (!std.unicode.utf8ValidateSlice(bytes) or std.mem.startsWith(u8, bytes, "\xef\xbb\xbf")) return error.MalformedManifest;
     var depth: usize = 0;
     var in_string = false;
@@ -81,10 +89,11 @@ pub fn decode(allocator: std.mem.Allocator, bytes: []const u8) ParseError!Value 
             else => {},
         }
     }
-    return std.json.parseFromSliceLeaky(Value, allocator, bytes, .{ .allocate = .alloc_always, .duplicate_field_behavior = .@"error" }) catch |err| switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        else => error.MalformedManifest,
-    };
+}
+
+pub fn supports(permission: []const u8) bool {
+    const known: []const []const u8 = &.{ "commands:execute", "tasks:provide", "documents:read", "diagnostics:publish", "notifications:show", "output:write" };
+    return includes(known, permission);
 }
 
 pub fn identity(value: Value) ?Identity {
@@ -174,8 +183,7 @@ pub fn parse(a: std.mem.Allocator, root: Value, declared_identity: Identity) Par
 }
 
 pub fn supportsRequired(permissions: []const []const u8) bool {
-    const known: []const []const u8 = &.{ "commands:execute", "tasks:provide", "documents:read", "diagnostics:publish", "notifications:show", "output:write" };
-    for (permissions) |permission| if (!includes(known, permission)) return false;
+    for (permissions) |permission| if (!supports(permission)) return false;
     return true;
 }
 
@@ -243,7 +251,7 @@ fn capability(value: []const u8) ParseError!void {
     if (!lowerToken(value[0..colon]) or !lowerToken(value[colon + 1 ..])) return error.InvalidManifest;
 }
 
-fn checkMetadata(value: Value) ParseError!void {
+pub fn checkMetadata(value: Value) ParseError!void {
     const metadata = try object(value);
     if (metadata.count() > 8) return error.InvalidManifest;
     for (metadata.keys(), metadata.values()) |key, item| {

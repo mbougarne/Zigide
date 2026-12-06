@@ -1,13 +1,18 @@
 const std = @import("std");
 const adapters = @import("adapters");
 const discovery = @import("application").extension_discovery;
+const supervisor = @import("application").extension_supervisor;
 const Label = std.fmt.Alt([]const u8, literalLabel);
 
-pub fn list(init: std.process.Init, development: ?[]const u8) !void {
+fn roots(init: std.process.Init, development: ?[]const u8) !discovery.Roots {
     const home = init.environ_map.get("HOME");
     const user = if (home) |path| try std.fs.path.join(init.arena.allocator(), &.{ path, "Library", "Application Support", "Zigide", "Extensions" }) else null;
+    return .{ .user = user, .development = development };
+}
+
+pub fn list(init: std.process.Init, development: ?[]const u8) !void {
     var files: adapters.LocalExtensionPackages = .{ .io = init.io };
-    var catalogue = try discovery.discover(init.gpa, files.port(), .{ .user = user, .development = development });
+    var catalogue = try discovery.discover(init.gpa, files.port(), try roots(init, development));
     defer catalogue.deinit();
     var bytes: [4096]u8 = undefined;
     var output = std.Io.File.stdout().writer(init.io, &bytes);
@@ -28,6 +33,51 @@ pub fn list(init: std.process.Init, development: ?[]const u8) !void {
         for (manifest.task_providers) |provider| try output.interface.print("    Task provider {s} — {f}\n", .{ provider.id, Label{ .data = provider.title } });
     }
     try output.interface.flush();
+}
+
+pub fn probe(init: std.process.Init, args: []const [:0]const u8) !void {
+    const trusted = args.len != 0 and std.mem.eql(u8, args[0], "--trust");
+    const selection = if (trusted) args[1..] else args;
+    if (selection.len < 1 or selection.len > 2) return error.ExpectedPackageAndOptionalDevelopmentDirectory;
+    const configured = try roots(init, if (selection.len == 2) selection[1] else null);
+    var files: adapters.LocalExtensionPackages = .{ .io = init.io };
+    var catalog = try discovery.discover(init.gpa, files.port(), configured);
+    defer catalog.deinit();
+    for (catalog.entries) |*entry| {
+        if (entry.status != .inactive or !std.mem.eql(u8, entry.identity.?.id, selection[0])) continue;
+        const executable = entry.entrypoint orelse return error.PackageHasNoExecutable;
+        const root = switch (entry.origin) {
+            .development => configured.development.?,
+            .user => configured.user.?,
+        };
+        var bytes: [4096]u8 = undefined;
+        var output = std.Io.File.stdout().writer(init.io, &bytes);
+        try output.interface.print("Run trusted local extension {s} {s}\nExecutable {f}/{f}/{f}\n", .{
+            entry.identity.?.id, entry.identity.?.version, Label{ .data = root }, Label{ .data = entry.name }, Label{ .data = executable.path },
+        });
+        for (entry.manifest.?.permissions) |permission| try output.interface.print("  Requested {s}\n", .{permission});
+        try output.interface.writeAll("The probe grants no Zigide capabilities and uses the current OS account.\n");
+        try output.interface.flush();
+        if (!trusted) return;
+        const clock: adapters.SystemClock = .{ .io = init.io };
+        var local: adapters.LocalExtensionProcess = .{ .io = init.io };
+        var worker: supervisor.Supervisor = .{ .a = init.gpa, .factory = local.factory(), .clock = clock.clock(), .ide_version = @import("project").version };
+        defer worker.deinit();
+        try worker.prepare(entry, root, .{ .trusted = true });
+        try worker.start();
+        const end = std.Io.Clock.awake.now(init.io).nanoseconds + 8 * std.time.ns_per_s;
+        while (worker.state != .stopped) {
+            worker.tick();
+            if (worker.state == .active) try worker.stop();
+            if (worker.state == .failed) return worker.failure orelse error.ExtensionFailed;
+            if (std.Io.Clock.awake.now(init.io).nanoseconds >= end) return error.ExtensionProbeTimeout;
+            try std.Io.sleep(init.io, .fromMilliseconds(5), .awake);
+        }
+        try output.interface.writeAll("Extension initialized, shut down, and was reaped.\n");
+        try output.interface.flush();
+        return;
+    }
+    return error.PackageUnavailable;
 }
 
 fn literalLabel(label: []const u8, writer: *std.Io.Writer) std.Io.Writer.Error!void {

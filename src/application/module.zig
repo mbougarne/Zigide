@@ -52,3 +52,5 @@ test {
     _ = diagnostics;
     _ = output;
 }
+
+pub const extension_supervisor = @import("extension_supervisor.zig");

@@ -2899,6 +2899,43 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "461c07b6-a634-441d-8fcd-ad6193ac85d7",
+      "timestamp": "2026-12-06T13:07:05Z",
+      "kind": "extension-supervisor",
+      "summary": "Supervise native extension processes and validate v1 RPC on the application owner thread",
+      "intentTags": [
+        "Zig",
+        "extensions",
+        "macOS",
+        "process supervision",
+        "Arabic"
+      ],
+      "conversation": "conversations/2026-12-06-13-07-05-461c07b6-a634-441d-8fcd-ad6193ac85d7.md",
+      "research": "researches/2026-12-06-13-07-05-461c07b6-a634-441d-8fcd-ad6193ac85d7.md",
+      "commands": "commands/2026-12-06-13-07-05-461c07b6-a634-441d-8fcd-ad6193ac85d7.md",
+      "artifacts": [
+        "src/application/extension_supervisor.zig",
+        "src/application/extension_wire.zig",
+        "src/adapters/extension_process.zig",
+        "tests/extension_supervisor.zig",
+        "tickets/extension-supervisor.md"
+      ],
+      "decisions": [
+        "Revalidate the approved package before each launch with a restricted environment",
+        "Retire requests at cancellation and bound automatic restart to one established failure",
+        "Keep host callbacks and the process state machine on the application owner thread"
+      ],
+      "verification": [
+        "217 repository and extension preflight tests passed on macOS arm64",
+        "Real worker and descendant processes were reaped on shutdown and a second worker survived the crash test",
+        "The extension read the Arabic sample and published a byte-exact diagnostic, and pinned ZLS passed the Arabic work loop"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }

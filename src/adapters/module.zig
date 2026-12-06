@@ -44,3 +44,5 @@ pub const RecoveryCheckpoint = @import("local_recovery.zig").Checkpoint;
 test {
     _ = @import("local_recovery.zig");
 }
+
+pub const LocalExtensionProcess = @import("extension_process.zig").LocalExtensionProcess;

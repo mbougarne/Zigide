@@ -23,6 +23,8 @@ pub fn main(init: std.process.Init) !void {
     } else if (args.len > 1 and std.mem.eql(u8, args[1], "zigide.extensions.list")) {
         if (args.len > 3) return error.ExpectedOptionalDevelopmentDirectory;
         try extension_cli.list(init, if (args.len == 3) args[2] else null);
+    } else if (args.len > 1 and std.mem.eql(u8, args[1], "zigide.extensions.probe")) {
+        try extension_cli.probe(init, args[2..]);
     } else if (args.len > 1 and std.mem.eql(u8, args[1], "zigide.recovery.list")) {
         if (args.len != 2) return error.UnexpectedArgument;
         var catalogue = try recovery_startup.discover(init);
