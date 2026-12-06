@@ -1177,7 +1177,7 @@ const Host = struct {
         return .available;
     }
 
-    pub fn problems(arena: std.mem.Allocator, filter: diagnostics.Filter) shell.ProblemView {
+    pub fn problems(arena: std.mem.Allocator, filter: diagnostics.Filter, path: ?[]const u8) shell.ProblemView {
         const work = &state.workbench;
         var view: shell.ProblemView = .{
             .loading = work.build_generation == state.workspace.session.generation and work.build.child != null,
@@ -1190,6 +1190,7 @@ const Host = struct {
             if (filter.owner != null and filter.owner.? != batch.key.owner) continue;
             view.limited = view.limited or batch.limited or work.problems.limited.contains(batch.key.owner);
             for (batch.rows) |row| {
+                if (path) |file| if (!std.mem.eql(u8, row.path, file)) continue;
                 if (filter.severity != null and filter.severity.? != row.entry.severity) continue;
                 if (rows.items.len == diagnostics.max_visible) {
                     view.limited = true;
@@ -1278,8 +1279,10 @@ const Host = struct {
         const work = &state.workbench;
         const current_build = work.build_generation == session.generation;
         var problem_count: usize = 0;
+        var problem_severities: std.EnumArray(diagnostics.Severity, usize) = .initFill(0);
         for (work.problems.sets) |slot| if (slot) |set| {
             problem_count += set.rows.len;
+            for (set.rows) |row| problem_severities.getPtr(row.entry.severity).* += 1;
         };
         var result: shell.Model = .{
             .workspace = if (session.root) |root| std.fs.path.basename(root.path) else null,
@@ -1297,6 +1300,8 @@ const Host = struct {
             .quick_matches = work.quick_open.searchResults(arena),
             .quick_status = work.quick_open.searchStatus(),
             .problem_count = problem_count,
+            .problem_severities = problem_severities,
+            .workspace_trusted = session.root != null and work.trusted == session.generation,
             .build_status = work.buildStatus(arena),
             .build_running = current_build and work.build.child != null,
             .build_approval = if (work.approval) .{
@@ -1358,6 +1363,7 @@ const Host = struct {
         if (session.active) |id| {
             const view = session.view(id) catch return result;
             result.line_count = view.model.lineCount();
+            result.file_bytes = view.model.len();
             result.document_language = state.extensions.language(view.resource);
         }
         return result;
@@ -1385,7 +1391,13 @@ const Host = struct {
                     }) catch continue;
                     break :title if (entry.label.len != 0) std.fmt.allocPrint(arena, "{s} · {s} · {s}", .{ entry.label, entry.kind, position }) catch continue else position;
                 } else arena.dupe(u8, entry.label) catch continue;
-                rows.append(arena, .{ .index = i, .title = title }) catch break;
+                rows.append(arena, .{
+                    .index = i,
+                    .title = title,
+                    .name = arena.dupe(u8, entry.label) catch break,
+                    .kind = if (feature == .document_symbols) arena.dupe(u8, entry.kind) catch break else "",
+                    .line = if (entry.location) |target| target.range.start.line +| 1 else null,
+                }) catch break;
             }
         }
         const summary = if (items) |list| std.fmt.allocPrint(arena, "{d} {s}{s}{s}{s}", .{

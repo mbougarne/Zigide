@@ -3170,6 +3170,42 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "13db1946-fef5-4b9d-a57e-c08449010bf1",
+      "timestamp": "2026-12-06T21:40:57Z",
+      "kind": "implementation",
+      "summary": "Port the workbench Inspector and status bar to Zig and DVUI",
+      "intentTags": [
+        "Zig",
+        "DVUI",
+        "UI-fidelity",
+        "Arabic",
+        "ZLS"
+      ],
+      "conversation": "conversations/2026-12-06-21-40-57-13db1946-fef5-4b9d-a57e-c08449010bf1.md",
+      "research": "researches/2026-12-06-21-40-57-13db1946-fef5-4b9d-a57e-c08449010bf1.md",
+      "commands": "commands/2026-12-06-21-40-57-13db1946-fef5-4b9d-a57e-c08449010bf1.md",
+      "artifacts": [],
+      "decisions": [
+        "Dock the Inspector on wide windows and use a compact drawer below the prototype breakpoint",
+        "Use ZLS symbol results and existing stamped navigation",
+        "Read status values from the active workbench and document"
+      ],
+      "verification": [
+        "Compared the prototype and native Inspector with the same Arabic file",
+        "Pinned ZLS returned four Arabic-file outline entries and symbol activation reached line 8",
+        "The status bar reached line 12 and opened the ZLS output channel",
+        "A real compiler failure updated the status counts and the docked Inspector showed the active file diagnostic",
+        "The prototype view was restored",
+        "Final signed build automatically refreshed the outline after an active-file switch",
+        "The Mac screenshot was limited to the window thumbnail",
+        "Native shell, smoke, and shaping checks passed"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }
