@@ -5,6 +5,7 @@ const adapters = @import("adapters");
 const shell = @import("native_shell");
 const ui = @import("ui").shell;
 const Workbench = @import("workbench.zig").Workbench;
+const diagnostics = application.diagnostics;
 
 pub const dvui_app = shell.App(Host).definition;
 pub const panic = shell.panic;
@@ -41,6 +42,7 @@ const Failure = enum {
     edit,
     explorer,
     stale_location,
+    stale_problem,
     build_save,
     watch,
     watch_root,
@@ -56,6 +58,7 @@ const Failure = enum {
             .edit => "The edit could not be applied. Check the document or clipboard size.",
             .explorer => "The path could not be opened inside this workspace. Check permissions and symbolic links.",
             .stale_location => "This location changed. Run the search or build again.",
+            .stale_problem => "This diagnostic location changed or is unavailable. Refresh the diagnostics and try again.",
             .build_save => "Build stopped before launch. Resolve the file save error and try again.",
             .watch => "File watching is unavailable. Reopen the workspace to retry.",
             .watch_root => "The workspace folder moved or was removed. Open its new location.",
@@ -74,7 +77,6 @@ const State = struct {
     status: application.status.Status = undefined,
     files: adapters.LocalFiles,
     config_files: adapters.LocalFiles,
-    logs: adapters.DiscardLog = .{},
     context: application.Context = undefined,
     workspace: application.Workspace = undefined,
     configuration: Configuration.Configuration = undefined,
@@ -98,6 +100,7 @@ const State = struct {
     language_received: bool = false,
     language_feedback: ?[]const u8 = null,
     searching_symbols: bool = false,
+    previous_lsp_phase: Lsp.Phase = .stopped,
     selected_zls: ?[]u8 = null,
     watch: adapters.macos_watch.Watch,
     rescan_at: ?i96 = null,
@@ -118,7 +121,12 @@ const State = struct {
         };
         errdefer self.workbench.deinit();
         errdefer self.lsp.deinit();
-        self.context = application.Context.init(self.allocator, .{ .clock = self.clock.clock(), .log_sink = self.logs.sink(), .ui = self.queue.port() });
+        self.context = application.Context.init(self.allocator, .{
+            .clock = self.clock.clock(),
+            .log_sink = .{ .context = self, .write = writeLog },
+            .ui = self.queue.port(),
+        });
+        self.lsp.diagnostic_sink = .{ .context = self, .receive = receiveDiagnostics };
         errdefer self.context.deinit();
         self.workspace = application.Workspace.init(self.allocator, self.resources.port());
         errdefer self.workspace.deinit();
@@ -189,6 +197,14 @@ const State = struct {
                 const self_ptr: *State = @ptrCast(@alignCast(raw));
                 self_ptr.pending_workbench = .language;
             }
+            fn problems(raw: *anyopaque, _: application.CommandArguments, _: foundation.cancellation.Token) !void {
+                const self_ptr: *State = @ptrCast(@alignCast(raw));
+                self_ptr.pending_workbench = .problems;
+            }
+            fn output(raw: *anyopaque, _: application.CommandArguments, _: foundation.cancellation.Token) !void {
+                const self_ptr: *State = @ptrCast(@alignCast(raw));
+                self_ptr.pending_workbench = .output;
+            }
             fn hasWorkspace(raw: *anyopaque) bool {
                 const self_ptr: *State = @ptrCast(@alignCast(raw));
                 return self_ptr.workspace.session.root != null and self_ptr.pending == null and !self_ptr.workbench.approval;
@@ -201,6 +217,8 @@ const State = struct {
         _ = try self.context.commands.register("zigide.workspace.find", .{ .context = self, .title = "Find in Workspace", .call = Nav.find, .enabled = Nav.hasWorkspace });
         _ = try self.context.commands.register("zigide.workspace.build", .{ .context = self, .title = "Run Zig Build", .call = Nav.build, .enabled = Nav.hasWorkspace });
         _ = try self.context.commands.register("zigide.language.show", .{ .context = self, .title = "Show Language Server", .call = Nav.language, .enabled = Nav.hasWorkspace });
+        _ = try self.context.commands.register("zigide.workspace.problems", .{ .context = self, .title = "Show Problems", .call = Nav.problems, .enabled = Nav.hasWorkspace });
+        _ = try self.context.commands.register("zigide.workspace.output", .{ .context = self, .title = "Show Output", .call = Nav.output, .enabled = Nav.hasWorkspace });
         inline for (std.enums.values(Lsp.Feature)) |feature| {
             const Command = struct {
                 fn enabled(raw: *anyopaque) bool {
@@ -392,8 +410,8 @@ const State = struct {
 
     fn deinit(self: *State) void {
         self.watch.stop();
-        self.workbench.deinit();
         self.lsp.deinit();
+        self.workbench.deinit();
         if (self.selected_zls) |path| self.allocator.free(path);
         self.editor.dispose();
         self.explorer.deinit();
@@ -421,7 +439,54 @@ const State = struct {
     }
 
     fn setFailure(self: *State, failure: Failure) void {
+        if (self.message != failure) self.workbench.output.record(.application, failure.message());
         self.message = failure;
+    }
+
+    fn writeLog(raw: *anyopaque, event: foundation.logging.Event) error{Unavailable}!void {
+        const self: *State = @ptrCast(@alignCast(raw));
+        var scratch: [180]u8 = undefined;
+        const message = std.fmt.bufPrint(&scratch, "{s} · {s} · {s}{s}{s}", .{
+            @tagName(event.severity),                               @tagName(event.subsystem), @tagName(event.name),
+            if (event.failure != null) " · " else "",
+            if (event.failure) |failure| failure.message() else "",
+        }) catch return error.Unavailable;
+        self.workbench.output.record(.application, message);
+    }
+
+    fn receiveDiagnostics(raw: *anyopaque, event: diagnostics.Event) void {
+        const self: *State = @ptrCast(@alignCast(raw));
+        const store = &self.workbench.problems;
+        switch (event) {
+            .reset => store.clearOwner(.zls),
+            .close => |id| store.forget(.{ .owner = .zls, .resource = id }),
+            .replace => |report| {
+                const session = &self.workspace.session;
+                const root = session.root orelse return;
+                const id: application.DocumentId = @enumFromInt(report.document);
+                const view = session.view(id) catch return;
+                if (!std.mem.eql(u8, view.resource, report.path)) return;
+                if (report.version) |version| if (version != view.model.version or view.external_changed) return;
+                const path = application.work_loop.relativePath(root.path, report.path) orelse return;
+                var rows: [diagnostics.max_batch]diagnostics.Diagnostic = undefined;
+                const count = @min(rows.len, report.entries.len);
+                for (report.entries[0..count], rows[0..count]) |entry, *row| {
+                    row.* = .{ .path = path, .entry = entry };
+                    if (report.version) |version| if (entry.span) |span| {
+                        row.target = .{ .buffer = .{ .id = id, .version = version, .span = span } };
+                    };
+                }
+                const changed = store.replace(.{ .owner = .zls, .resource = report.document }, report.version, rows[0..count], report.limited or count < report.entries.len) catch {
+                    self.workbench.problem_failure = true;
+                    return;
+                };
+                if (changed and count != 0) {
+                    var scratch: [64]u8 = undefined;
+                    const message = std.fmt.bufPrint(&scratch, "ZLS published {d} diagnostic{s}", .{ count, if (count == 1) "" else "s" }) catch "ZLS published diagnostics";
+                    self.workbench.output.record(.zls, message);
+                }
+            },
+        }
     }
 
     fn deadline(self: *State) foundation.clock.MonotonicTime {
@@ -634,6 +699,14 @@ const Host = struct {
         state.syncLanguage() catch |err| state.lsp.reportSyncFailure(err);
         state.receiveLanguage();
         state.lsp.tick();
+        if (state.previous_lsp_phase != state.lsp.phase) {
+            state.previous_lsp_phase = state.lsp.phase;
+            // The phase name is closed metadata. Server stderr is drained
+            // without retaining raw log lines or protocol payloads.
+            var buffer: [80]u8 = undefined;
+            const message = std.fmt.bufPrint(&buffer, "ZLS · {s}", .{@tagName(state.lsp.phase)}) catch unreachable;
+            state.workbench.output.record(.zls, message);
+        }
         state.receiveLanguage();
         state.configuration.poll(now) catch state.setFailure(.configuration);
         state.editor.tab_size = @intCast(state.configuration.settings.get(.tab_size).value.integer);
@@ -809,6 +882,8 @@ const Host = struct {
             .language => "zigide.language.show",
             .hover => language_commands.get(.hover).id,
             .format => language_commands.get(.formatting).id,
+            .problems => "zigide.workspace.problems",
+            .output => "zigide.workspace.output",
         };
         state.context.commands.dispatch(id, .none, cancellation.token()) catch {};
     }
@@ -946,7 +1021,7 @@ const Host = struct {
 
     pub fn goTo(location: application.work_loop.Location) bool {
         const root = state.workspace.session.root orelse return false;
-        if (location.severity != null or location.stamp != null) {
+        if (location.stamp != null) {
             const stamp = state.tree_files.stamp(root.path, location.path) catch return navigationFailed();
             if (!stamp.eql(location.stamp orelse return navigationFailed())) return navigationFailed();
         }
@@ -962,10 +1037,137 @@ const Host = struct {
         return false;
     }
 
+    fn openDocumentAt(relative: []const u8) ?application.DocumentId {
+        const session = &state.workspace.session;
+        const root = session.root orelse return null;
+        var index: usize = 0;
+        while (session.documentIdAt(index)) |id| : (index += 1) {
+            const view = session.view(id) catch continue;
+            const path = application.work_loop.relativePath(root.path, view.resource) orelse continue;
+            if (std.mem.eql(u8, path, relative)) return id;
+        }
+        return null;
+    }
+
+    fn problemLocation(row: diagnostics.Diagnostic) shell.ProblemLocation {
+        const target = row.target orelse return .unavailable;
+        const session = &state.workspace.session;
+        switch (target) {
+            .buffer => |buffer| {
+                const view = session.view(buffer.id) catch return .stale;
+                if (view.model.version != buffer.version or view.external_changed) return .stale;
+            },
+            .disk => |disk| if (openDocumentAt(row.path)) |id| {
+                const view = session.view(id) catch return .stale;
+                const base = (session.baseStamp(id) catch return .stale) orelse return .stale;
+                if (view.dirty or view.external_changed or !base.eql(disk.stamp)) return .stale;
+            },
+        }
+        return .available;
+    }
+
+    pub fn problems(arena: std.mem.Allocator, filter: diagnostics.Filter) shell.ProblemView {
+        const work = &state.workbench;
+        var view: shell.ProblemView = .{
+            .loading = work.build_generation == state.workspace.session.generation and work.build.child != null,
+            .failed = work.problem_failure or work.build_failure != null,
+        };
+        var rows: std.ArrayList(shell.ProblemRow) = .empty;
+        var seen: std.AutoHashMap(u64, void) = .init(arena);
+        for (work.problems.sets) |slot| {
+            const batch = slot orelse continue;
+            if (filter.owner != null and filter.owner.? != batch.key.owner) continue;
+            view.limited = view.limited or batch.limited or work.problems.limited.contains(batch.key.owner);
+            for (batch.rows) |row| {
+                if (filter.severity != null and filter.severity.? != row.entry.severity) continue;
+                if (rows.items.len == diagnostics.max_visible) {
+                    view.limited = true;
+                    break;
+                }
+                var hash = std.hash.Wyhash.init(@intFromEnum(batch.key.owner));
+                hash.update(row.path);
+                hash.update(row.entry.message);
+                hash.update(row.entry.source);
+                hash.update(row.entry.code);
+                hash.update(std.mem.asBytes(&@as(usize, @intFromEnum(row.entry.severity))));
+                hash.update(std.mem.asBytes(&@as(usize, row.entry.line orelse 0)));
+                hash.update(std.mem.asBytes(&@as(usize, row.entry.column orelse 0)));
+                const id = hash.final();
+                const unique = seen.getOrPut(id) catch {
+                    view.failed = true;
+                    break;
+                };
+                if (unique.found_existing) continue;
+                const location = problemLocation(row);
+                rows.append(arena, .{
+                    .id = id,
+                    .owner = batch.key.owner,
+                    .diagnostic = row,
+                    .location = if (location == .unavailable and batch.key.owner == .zls and batch.version == null) .unverified else location,
+                }) catch {
+                    view.failed = true;
+                    break;
+                };
+            }
+        }
+        view.rows = rows.items;
+        return view;
+    }
+
+    pub fn goToProblem(row: diagnostics.Diagnostic) bool {
+        navigateProblem(row) catch {
+            state.setFailure(.stale_problem);
+            return false;
+        };
+        state.editor.cancel();
+        state.message = null;
+        return true;
+    }
+
+    fn navigateProblem(row: diagnostics.Diagnostic) !void {
+        if (problemLocation(row) != .available) return error.StaleLocation;
+        const session = &state.workspace.session;
+        const root = session.root orelse return error.WorkspaceClosed;
+        const tree = state.tree_files.port();
+        var id: application.DocumentId = undefined;
+        var span: diagnostics.Span = undefined;
+        switch (row.target.?) {
+            .disk => |disk| {
+                var data = try tree.read(tree.context, state.allocator, root.path, row.path);
+                defer data.deinit();
+                if (!data.stamp.eql(disk.stamp)) return error.StaleLocation;
+                const offset = try diagnostics.diskOffset(data.bytes, disk.point);
+                id = try state.workspace.openTreeFileAtStamp(tree, row.path, disk.stamp);
+                span = .{ .start = offset, .end = offset };
+            },
+            .buffer => |buffer| {
+                const view = try session.view(buffer.id);
+                const base = (try session.baseStamp(buffer.id)) orelse return error.StaleLocation;
+                const current = try state.tree_files.stamp(root.path, row.path);
+                if (!base.eql(current)) return error.StaleLocation;
+                _ = try view.model.position(buffer.span.start);
+                _ = try view.model.position(buffer.span.end);
+                try session.activate(buffer.id);
+                id = buffer.id;
+                span = buffer.span;
+            },
+        }
+        const view = try session.view(id);
+        try session.select(id, .{ .version = view.model.version, .anchor = span.start, .active = span.end });
+    }
+
+    pub fn output(arena: std.mem.Allocator, channel: application.output.Channel) application.output.View {
+        return state.workbench.output.view(arena, channel);
+    }
+
     pub fn model(arena: std.mem.Allocator) shell.Model {
         const session = &state.workspace.session;
         const work = &state.workbench;
         const current_build = work.build_generation == session.generation;
+        var problem_count: usize = 0;
+        for (work.problems.sets) |slot| if (slot) |set| {
+            problem_count += set.rows.len;
+        };
         var result: shell.Model = .{
             .workspace = if (session.root) |root| std.fs.path.basename(root.path) else null,
             .workspace_path = if (session.root) |root| root.path else null,
@@ -979,7 +1181,7 @@ const Host = struct {
             .search_result_mode = work.last_search_mode,
             .search_status = work.searchStatus(),
             .search_running = work.query_job != null,
-            .problems = if (current_build and work.build.state == .finished) work.problems else &.{},
+            .problem_count = problem_count,
             .build_status = work.buildStatus(arena),
             .build_running = current_build and work.build.state == .running,
             .build_approval = if (work.approval) .{
@@ -990,6 +1192,7 @@ const Host = struct {
             } else null,
             .build_lines = if (current_build) work.build.outputLines(arena) else &.{},
             .output_truncated = current_build and work.build.outputIncomplete(),
+            .workspace_generation = session.generation,
             .language = languageModel(arena),
             .prompt = state.pending != null,
             .reload_prompt = if (state.pending) |intent| intent == .reload else false,

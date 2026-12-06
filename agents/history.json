@@ -2810,6 +2810,23 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "ef5a289d-7513-472c-8e7b-63427224490e",
+      "timestamp": "2026-12-06T11:04:31Z",
+      "kind": "diagnostics-problems-output",
+      "summary": "Add versioned diagnostic batches, the Problems view, and bounded Output channels",
+      "intentTags": ["Zig", "ZLS", "diagnostics", "macOS", "Arabic"],
+      "conversation": "conversations/2026-12-06-11-04-31-ef5a289d-7513-472c-8e7b-63427224490e.md",
+      "research": "researches/2026-12-06-11-04-31-ef5a289d-7513-472c-8e7b-63427224490e.md",
+      "commands": "commands/2026-12-06-11-04-31-ef5a289d-7513-472c-8e7b-63427224490e.md",
+      "artifacts": ["src/application/diagnostics.zig", "src/application/output.zig", "src/adapters/lsp_diagnostics.zig", "src/ui/macos/shell.zig", "tickets/diagnostics-problems-and-output.md"],
+      "decisions": ["Keep diagnostics keyed by producer and resource", "Require file stamps or matching document revisions for navigation", "Show bounded structured Output by default"],
+      "verification": ["205 local tests passed including native shaping", "Real ZLS verified unsaved Arabic syntax diagnostics and cleanup", "Signed Mac app opened the Arabic build location and rejected it after renaming the file"],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }

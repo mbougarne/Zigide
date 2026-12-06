@@ -39,6 +39,8 @@ pub const palette = @import("palette.zig");
 pub const status = @import("status.zig");
 pub const work_loop = @import("work_loop.zig");
 pub const language_edits = @import("language_edits.zig");
+pub const diagnostics = @import("diagnostics.zig");
+pub const output = @import("output.zig");
 test {
     _ = editor;
     _ = explorer;
@@ -46,4 +48,6 @@ test {
     _ = status;
     _ = work_loop;
     _ = language_edits;
+    _ = diagnostics;
+    _ = output;
 }
