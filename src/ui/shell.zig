@@ -2,9 +2,10 @@ const std = @import("std");
 const ports = @import("ports");
 pub const ZigTask = ports.ZigTask;
 
-pub const Region = enum { explorer, editor, panel, status };
+pub const Region = enum { explorer, editor, panel, inspector, status };
 pub const minimum_width = 640;
 pub const minimum_height = 400;
+pub const inspector_breakpoint = 1180;
 const overscan = 3;
 
 pub const VisibleLines = struct {
@@ -29,6 +30,7 @@ pub const Layout = struct {
     explorer: Rect,
     editor: Rect,
     panel: ?Rect,
+    inspector: ?Rect,
     status: Rect,
 
     pub fn compute(width: f32, height: f32, panel_visible: bool) Layout {
@@ -44,6 +46,7 @@ pub const Layout = struct {
         panel_visible: bool = true,
         panel_height: f32 = 248,
         panel_maximized: bool = false,
+        inspector_visible: bool = false,
     };
 
     pub fn computeWorkbench(width: f32, height: f32, views: Views) Layout {
@@ -55,6 +58,9 @@ pub const Layout = struct {
         const rail = @min(w, 48);
         const sidebar = if (views.explorer_visible) @min(w - rail, std.math.clamp(w * 0.25, 144, 264)) else 0;
         const center = rail + sidebar;
+        const inspector_width = if (views.inspector_visible) @min(w, 280) else 0;
+        const docked = w >= inspector_breakpoint;
+        const editor_width = w - center - if (docked) inspector_width else 0;
         const fraction: f32 = if (views.panel_height > 146) 0.42 else 1.0 / 3.0;
         const output = if (!views.panel_visible) 0 else if (views.panel_maximized)
             @max(0, content - 34)
@@ -64,8 +70,9 @@ pub const Layout = struct {
             .title = .{ .w = w, .h = title },
             .rail = .{ .y = title, .w = rail, .h = content },
             .explorer = .{ .x = rail, .y = title, .w = sidebar, .h = content },
-            .editor = .{ .x = center, .y = title, .w = w - center, .h = content - output },
-            .panel = if (views.panel_visible) .{ .x = center, .y = title + content - output, .w = w - center, .h = output } else null,
+            .editor = .{ .x = center, .y = title, .w = editor_width, .h = content - output },
+            .panel = if (views.panel_visible) .{ .x = center, .y = title + content - output, .w = editor_width, .h = output } else null,
+            .inspector = if (inspector_width > 0) .{ .x = w - inspector_width, .y = title, .w = inspector_width, .h = content } else null,
             .status = .{ .y = title + content, .w = w, .h = status },
         };
     }
@@ -75,6 +82,7 @@ pub const Focus = struct {
     region: Region = .editor,
     panel_visible: bool = true,
     explorer_visible: bool = true,
+    inspector_visible: bool = false,
 
     pub fn advance(self: *Focus, backwards: bool) void {
         const count = std.enums.values(Region).len;
@@ -83,7 +91,12 @@ pub const Focus = struct {
         while (true) {
             index = (index + step) % count;
             const next: Region = @enumFromInt(index);
-            if ((next != .panel or self.panel_visible) and (next != .explorer or self.explorer_visible)) {
+            if (switch (next) {
+                .panel => self.panel_visible,
+                .explorer => self.explorer_visible,
+                .inspector => self.inspector_visible,
+                .editor, .status => true,
+            }) {
                 self.region = next;
                 return;
             }
@@ -93,6 +106,11 @@ pub const Focus = struct {
     pub fn toggleExplorer(self: *Focus) void {
         self.explorer_visible = !self.explorer_visible;
         if (!self.explorer_visible and self.region == .explorer) self.region = .editor;
+    }
+
+    pub fn toggleInspector(self: *Focus) void {
+        self.inspector_visible = !self.inspector_visible;
+        if (self.inspector_visible) self.region = .inspector else if (self.region == .inspector) self.region = .editor;
     }
 
     pub fn togglePanel(self: *Focus) void {
@@ -204,6 +222,24 @@ test "maximized tools leave editor tabs and occupy the hidden sidebar's width" {
     try std.testing.expectEqual(@as(f32, 34), layout.editor.h);
     try std.testing.expectEqual(layout.editor.y + layout.editor.h, panel.y);
     try std.testing.expectEqual(layout.status.y, panel.y + panel.h);
+}
+
+test "the Inspector docks on wide windows and overlays a compact editor" {
+    const docked = Layout.computeWorkbench(1400, 800, .{ .inspector_visible = true });
+    const drawer = Layout.computeWorkbench(1060, 690, .{ .inspector_visible = true });
+    try std.testing.expectEqual(docked.inspector.?.x, docked.editor.x + docked.editor.w);
+    try std.testing.expectEqual(docked.status.y, docked.inspector.?.y + docked.inspector.?.h);
+    try std.testing.expectEqual(@as(f32, 1060), drawer.editor.x + drawer.editor.w);
+    try std.testing.expectEqual(@as(f32, 1060), drawer.inspector.?.x + drawer.inspector.?.w);
+    var focus: Focus = .{ .region = .panel };
+    focus.toggleInspector();
+    try std.testing.expectEqual(.inspector, focus.region);
+    focus.advance(false);
+    try std.testing.expectEqual(.status, focus.region);
+    focus.advance(true);
+    try std.testing.expectEqual(.inspector, focus.region);
+    focus.toggleInspector();
+    try std.testing.expectEqual(.editor, focus.region);
 }
 
 test "viewport window is independent of document size and clamps to either edge" {

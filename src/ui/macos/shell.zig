@@ -89,7 +89,13 @@ pub const ProblemView = struct {
     failed: bool = false,
     limited: bool = false,
 };
-pub const LanguageRow = struct { index: usize, title: []const u8 };
+pub const LanguageRow = struct {
+    index: usize,
+    title: []const u8,
+    name: []const u8 = "",
+    kind: []const u8 = "",
+    line: ?u32 = null,
+};
 pub const SymbolScope = enum { document, workspace };
 pub const LanguageModel = struct {
     status: []const u8 = "",
@@ -125,6 +131,7 @@ pub const Model = struct {
     tree: []const ui_mod.explorer.Row = &.{},
     status: ?ui_mod.status.Document = null,
     line_count: usize = 0,
+    file_bytes: usize = 0,
     font_size: f32 = 14,
     tab_size: usize = 4,
     message: ?[]const u8 = null,
@@ -139,6 +146,8 @@ pub const Model = struct {
     search_status: []const u8 = "",
     search_running: bool = false,
     problem_count: usize = 0,
+    problem_severities: std.EnumArray(ui_mod.diagnostics.Severity, usize) = .initFill(0),
+    workspace_trusted: bool = false,
     build_status: []const u8 = "",
     build_running: bool = false,
     build_approval: ?BuildApproval = null,
@@ -219,6 +228,8 @@ pub fn App(comptime Host: type) type {
         var panel: Panel = .output;
         var panel_maximized = false;
         var selected_task: usize = 0;
+        var outline_query: [256]u8 = @splat(0);
+        var outline_refresh = false;
         var search_query: [ui_mod.work_loop.max_query]u8 = @splat(0);
         var symbol_query: [256]u8 = @splat(0);
         var completion_filter: [256]u8 = @splat(0);
@@ -358,6 +369,11 @@ pub fn App(comptime Host: type) type {
                             Host.confirmExtension(false);
                             Host.dismissExtensionTasks();
                             event.handled = true;
+                        } else if (inspectorDrawerOpen() and e.code == .escape and
+                            !e.mod.command() and !e.mod.alt() and !e.mod.control() and !previous_choice_prompt)
+                        {
+                            toggleInspector();
+                            event.handled = true;
                         } else if (!previous_choice_prompt and Host.markedText().len == 0 and e.code == .escape and !e.mod.command() and !e.mod.alt() and !e.mod.control() and
                             (focus.region == .panel and (panel == .language or panel == .references) or focus.region == .editor) and Host.dismissLanguageFromKeyboard(focus.region == .editor))
                         {
@@ -376,7 +392,9 @@ pub fn App(comptime Host: type) type {
                             if (palette_open) closePalette() else openPalette(if (e.mod.shift()) .commands else .files);
                             event.handled = true;
                         } else if (e.code == .f6 and !e.mod.command() and !e.mod.alt() and !e.mod.control()) {
-                            if (!previous_choice_prompt) focus.advance(e.mod.shift());
+                            if (!previous_choice_prompt) {
+                                if (inspectorDrawerOpen()) focus.region = .inspector else focus.advance(e.mod.shift());
+                            }
                             move_focus = true;
                             event.handled = true;
                         } else if (e.mod.command() and e.code == .q) {
@@ -588,23 +606,36 @@ pub fn App(comptime Host: type) type {
                 .panel_visible = focus.panel_visible,
                 .panel_height = if (model.workspace != null or panel != .output) 248 else 146,
                 .panel_maximized = panel_maximized,
+                .inspector_visible = focus.inspector_visible,
             });
             const extension_prompt = model.extension_consent != null or model.extension_tasks.len != 0;
             const prompted = model.prompt or model.recovery_prompt != null or model.build_approval != null or extension_prompt;
             const active_changed = model.active != observed_active;
             observed_active = model.active;
+            if (active_changed) {
+                @memset(&outline_query, 0);
+                outline_refresh = focus.inspector_visible;
+            }
             if (active_changed or (previous_choice_prompt and !prompted)) {
-                focus.region = .editor;
+                focus.region = if (inspectorDrawerOpen()) .inspector else .editor;
                 move_focus = true;
             }
             previous_choice_prompt = prompted;
             anchors = .initFill(null);
+            if (outline_refresh and focus.inspector_visible and model.language.document_symbols and
+                !model.language.pending and model.language.hover.len == 0 and !prompted and !palette_open)
+            {
+                outline_refresh = false;
+                if (model.language.symbol_scope != .document) Host.documentSymbols();
+            }
             drawTitle(model, window, layout.title);
             drawActivityRail(layout.rail);
             if (layout.explorer.w > 0) drawExplorer(model, window, layout.explorer);
-            try drawEditor(model, window, layout.editor, !prompted and !palette_open);
+            const drawer = layout.inspector != null and viewport.w < ui.inspector_breakpoint;
+            try drawEditor(model, window, layout.editor, !prompted and !palette_open and !drawer);
             if (layout.panel) |rect| drawPanel(model, window, rect);
             drawStatus(model, layout.status);
+            if (layout.inspector) |rect| drawInspector(model, rect, drawer);
             if (model.reload_prompt) {
                 drawReloadPrompt();
             } else if (model.prompt) {
@@ -620,8 +651,10 @@ pub fn App(comptime Host: type) type {
             } else if (palette_open) {
                 drawPalette(model);
             } else if (move_focus) {
-                if (anchors.get(focus.region)) |id| dvui.focusWidget(id, null, null);
-                move_focus = false;
+                if (anchors.get(focus.region)) |id| {
+                    dvui.focusWidget(id, null, null);
+                    move_focus = false;
+                }
             } else if (dvui.focusedWidgetId()) |id| {
                 for (std.enums.values(ui.Region)) |region| {
                     if (anchors.get(region) == id) focus.region = region;
@@ -736,6 +769,7 @@ pub fn App(comptime Host: type) type {
                 dvui.refresh(null, @src(), null);
             }
             if (chromeIcon(@src(), if (focus.panel_visible) "Hide Bottom Panel" else "Show Bottom Panel", .panel, 1)) togglePanel();
+            if (chromeIcon(@src(), if (focus.inspector_visible) "Hide Inspector" else "Show Inspector", .inspector, 1)) toggleInspector();
         }
 
         fn runTask(task: ui.ZigTask) void {
@@ -749,6 +783,18 @@ pub fn App(comptime Host: type) type {
             if (!focus.panel_visible) panel_maximized = false;
             if (focus.region == .editor) move_focus = true;
             dvui.refresh(null, @src(), null);
+        }
+
+        fn toggleInspector() void {
+            focus.toggleInspector();
+            outline_refresh = focus.inspector_visible;
+            if (!focus.inspector_visible) dvui.focusSubwindow(dvui.currentWindow().data().id, null);
+            move_focus = true;
+            dvui.refresh(null, @src(), null);
+        }
+
+        fn inspectorDrawerOpen() bool {
+            return focus.inspector_visible and dvui.windowRect().w < ui.inspector_breakpoint;
         }
 
         fn drawActivityRail(rect: ui.Rect) void {
@@ -1228,6 +1274,7 @@ pub fn App(comptime Host: type) type {
         }
 
         fn showPanel(target: Panel) void {
+            if (inspectorDrawerOpen()) toggleInspector();
             panel = target;
             focus.panel_visible = true;
             focus.region = .panel;
@@ -1298,7 +1345,7 @@ pub fn App(comptime Host: type) type {
             const result = Host.problems(dvui.currentWindow().arena(), .{
                 .owner = if (problem_owner == 0) null else @enumFromInt(problem_owner - 1),
                 .severity = if (problem_severity == 0) null else @enumFromInt(problem_severity - 1),
-            });
+            }, null);
             const status = if (result.failed) "Some diagnostics could not be collected" else if (result.loading) "Waiting for build diagnostics…" else if (result.limited) "Showing a limited diagnostic list" else if (result.rows.len == 0) (if (problem_owner != 0 or problem_severity != 0) "No matching diagnostics" else "No problems") else "";
             if (status.len != 0) {
                 var data: dvui.WidgetData = undefined;
@@ -1458,6 +1505,191 @@ pub fn App(comptime Host: type) type {
             if (model.output_truncated) label("Some task output was omitted.");
         }
 
+        fn drawInspector(model: Model, rect: ui.Rect, drawer: bool) void {
+            if (!drawer) {
+                var region = regionBox(@src(), "Inspector", rect, theme.sidebar, .{}, .{ .x = 1 });
+                defer region.deinit();
+                drawInspectorBody(model);
+                return;
+            }
+            var placement = dvuiRect(rect);
+            var floating = dvui.floatingWindow(@src(), .{
+                .modal = true,
+                .modal_alpha = 28,
+                .stay_above_parent_window = true,
+                .rect = &placement,
+                .resize = .none,
+                .window_avoid = .none,
+            }, .{
+                .label = .{ .text = "Inspector" },
+                .padding = .{},
+                .margin = .{},
+                .corners = .{},
+                .color_fill = fill(theme.sidebar),
+            });
+            defer floating.deinit();
+            drawInspectorBody(model);
+            if (move_focus and focus.region == .inspector and focus.inspector_visible and !palette_open) {
+                if (anchors.get(.inspector)) |id| {
+                    dvui.focusSubwindow(floating.data().id, null);
+                    dvui.focusWidget(id, floating.data().id, null);
+                    move_focus = false;
+                }
+            }
+        }
+
+        fn drawInspectorBody(model: Model) void {
+            var title_row = dvui.box(@src(), .{ .dir = .horizontal }, .{
+                .expand = .horizontal,
+                .padding = .{ .x = 8, .w = 4 },
+                .background = true,
+                .color_fill = fill(theme.chrome),
+                .border = .{ .h = 1 },
+            });
+            sectionLabel(@src(), "INSPECTOR");
+            _ = dvui.spacer(@src(), .{ .expand = .horizontal });
+            var close_data: dvui.WidgetData = undefined;
+            if (glyphButton(@src(), .close, .{
+                .label = .{ .text = "Close Inspector" },
+                .data_out = &close_data,
+                .tab_index = 5,
+                .gravity_y = 0.5,
+                .min_size_content = .{ .w = 14, .h = 14 },
+                .padding = .all(4),
+                .border = .{},
+                .margin = .{},
+                .color_fill = fill(theme.chrome),
+            })) toggleInspector();
+            anchors.set(.inspector, close_data.id);
+            title_row.deinit();
+
+            var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .padding = .{ .x = 9, .w = 9, .y = 4, .h = 8 } });
+            defer scroll.deinit();
+            drawOutline(model);
+            if (model.active_path.len == 0) return;
+            if (model.language.hover.len != 0) {
+                inspectorHeading(@src(), "Symbol at Cursor");
+                shapedLabel(@src(), short(model.language.hover, 320), .{ .font = theme.uiFont(.mono, 12), .max_size_content = .size(.{ .w = 250, .h = 80 }) });
+            }
+            drawFileProblems(model.active_path);
+            if (model.status) |status| {
+                inspectorHeading(@src(), "File");
+                inspectorFact(@src(), "Path", model.active_path, .file_name);
+                inspectorFact(@src(), "Size", format("{d} bytes · {d} lines", .{ model.file_bytes, model.line_count }), .natural);
+                inspectorFact(@src(), "Encoding", format("{s} · {s}", .{ status.encoding, status.endings }), .natural);
+                inspectorFact(@src(), "State", if (status.external) "Changed on disk" else if (status.dirty) "Unsaved changes" else "Saved", .natural);
+            }
+        }
+
+        fn drawOutline(model: Model) void {
+            const language = model.language;
+            const ready = language.symbol_scope == .document and language.rows.len != 0;
+            var title_row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
+            sectionLabel(@src(), if (ready) format("Outline  {d}", .{language.rows.len}) else "Outline");
+            _ = dvui.spacer(@src(), .{ .expand = .horizontal });
+            if (language.document_symbols and !language.pending and statusButton(@src(), "Refresh", "Refresh Document Outline", 5, null))
+                Host.documentSymbols();
+            title_row.deinit();
+            if (!ready) {
+                const hint = if (model.active_path.len == 0)
+                    "Open a Zig file to see its symbols."
+                else if (!std.ascii.endsWithIgnoreCase(model.active_path, ".zig"))
+                    "No outline for this file type."
+                else if (language.symbol_scope == .document and language.probe_status.len != 0)
+                    language.probe_status
+                else if (language.document_symbols)
+                    "Refresh to load document symbols."
+                else
+                    "Start ZLS to load the outline.";
+                statusLabel(@src(), hint);
+                if (std.ascii.endsWithIgnoreCase(model.active_path, ".zig") and model.workspace != null and !language.busy and
+                    statusButton(@src(), "Open Language Server", "Configure ZLS for Document Outline", 5, null))
+                {
+                    Host.workAction(.language);
+                }
+                return;
+            }
+
+            var entry = dvui.textEntry(@src(), .{ .text = .{ .buffer = &outline_query }, .placeholder = "Filter symbols" }, .{
+                .expand = .horizontal,
+                .tab_index = 5,
+                .font = theme.uiFont(.body, 12),
+                .padding = .{ .x = 5, .w = 5, .y = 4, .h = 4 },
+                .label = .{ .text = "Filter outline" },
+            });
+            drawShapedQuery(entry);
+            const query = entry.textGet();
+            anchors.set(.inspector, entry.data().id);
+            entry.deinit();
+            var matched = false;
+            for (language.rows) |row| {
+                if (query.len != 0 and std.ascii.indexOfIgnoreCase(row.name, query) == null) continue;
+                matched = true;
+                var item: dvui.ButtonWidget = undefined;
+                const line = row.line orelse continue;
+                item.init(@src(), .{}, .{
+                    .id_extra = row.index,
+                    .expand = .horizontal,
+                    .tab_index = 5,
+                    .padding = .{ .x = 4, .w = 4, .y = 4, .h = 4 },
+                    .label = .{ .text = row.title },
+                    .border = .{},
+                    .margin = .{},
+                    .color_fill = fill(if (model.status != null and model.status.?.line == line) theme.accent_soft else theme.sidebar),
+                });
+                item.processEvents();
+                item.drawBackground();
+                var parts = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .role = .none });
+                smallGlyph(@src(), if (std.ascii.eqlIgnoreCase(row.kind, "function")) .function else .document, theme.accent_text, 13);
+                shapedLabel(@src(), short(row.name, 23), .{ .margin = .{ .x = 5 }, .font = theme.uiFont(.body, 13), .role = .none });
+                _ = dvui.spacer(@src(), .{ .expand = .horizontal });
+                dvui.labelNoFmt(@src(), format("{d}", .{line}), .{}, .{ .font = theme.uiFont(.mono, 11), .color_text = fill(theme.muted), .role = .none });
+                parts.deinit();
+                item.drawFocus();
+                const chosen = item.clicked();
+                item.deinit();
+                if (chosen and Host.chooseLanguageResult(row.index)) revealFromInspector();
+            }
+            if (!matched) statusLabel(@src(), "No matching symbols");
+        }
+
+        fn drawFileProblems(path: []const u8) void {
+            const result = Host.problems(dvui.currentWindow().arena(), .{}, path);
+            inspectorHeading(@src(), if (result.rows.len == 0) "Problems in File" else format("Problems in File  {d}", .{result.rows.len}));
+            if (result.rows.len == 0) {
+                statusLabel(@src(), if (result.loading) "Waiting for diagnostics…" else "No problems");
+                return;
+            }
+            for (result.rows) |row| {
+                const item = row.diagnostic.entry;
+                const id: usize = @truncate(row.id);
+                const position = if (item.line) |line| format(" · {d}:{d}", .{ line, item.column orelse 1 }) else "";
+                const text = format("{s}{s}", .{ item.message, position });
+                const accessible = format("{s} · {s}", .{ ui_mod.diagnostics.severityName(item.severity), text });
+                if (row.location == .available) {
+                    if (namedButton(@src(), short(text, 34), .{
+                        .id_extra = id,
+                        .expand = .horizontal,
+                        .tab_index = 5,
+                        .label = .{ .text = accessible },
+                        .color_fill = fill(theme.sidebar),
+                        .border = .{},
+                    }) and Host.goToProblem(row.diagnostic)) revealFromInspector();
+                } else shapedLabel(@src(), short(text, 34), .{
+                    .id_extra = id,
+                    .label = .{ .text = format("{s} · Location unavailable", .{accessible}) },
+                });
+            }
+        }
+
+        fn revealFromInspector() void {
+            if (inspectorDrawerOpen()) toggleInspector();
+            panel_maximized = false;
+            focus.region = .editor;
+            editor.reveal = true;
+            move_focus = true;
+        }
+
         fn drawStatus(model: Model, rect: ui.Rect) void {
             var box = dvui.box(@src(), .{ .dir = .horizontal }, .{
                 .rect = dvuiRect(rect),
@@ -1469,25 +1701,64 @@ pub fn App(comptime Host: type) type {
                 .role = .group,
             });
             defer box.deinit();
-            if (anchorButton(@src(), .status, if (focus.panel_visible) "Hide Panel" else "Show Panel", 4)) togglePanel();
-            const limit: usize = if (rect.w < 800) 43 else 88;
-            if (model.message) |message| {
-                statusLabel(@src(), short(message, limit));
-            } else if (model.extension_notice) |notice| {
+            const spacious = rect.w >= 850;
+            if (model.workspace != null) {
+                const trusted = if (model.workspace_trusted) "Trusted" else "Restricted";
+                var trust = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_y = 0.5 });
+                smallGlyph(@src(), .shield, if (model.workspace_trusted) theme.muted else theme.accent_text, 13);
+                statusLabel(@src(), trusted);
+                trust.deinit();
+                const errors = model.problem_severities.get(.err);
+                const warnings = model.problem_severities.get(.warning);
+                const notes = model.problem_severities.get(.information) + model.problem_severities.get(.hint);
                 var data: dvui.WidgetData = undefined;
-                const text = extensionNotice(notice);
-                shapedLabel(@src(), short(text, limit), .{ .label = .{ .text = text }, .role = .status, .data_out = &data, .gravity_y = 0.5 });
+                if (statusButton(@src(), format("{d} errors  {d} warnings", .{ errors, warnings }), format(
+                    "Show Problems: {d} errors, {d} warnings, {d} notes",
+                    .{ errors, warnings, notes },
+                ), 4, &data)) {
+                    showPanel(.problems);
+                    focus_problem = true;
+                    move_focus = true;
+                }
+                anchors.set(.status, data.id);
+                if (statusButton(@src(), short(model.build_status, if (spacious) 31 else 17), format("Show Tasks: {s}", .{model.build_status}), 4, null)) {
+                    showPanel(.tasks);
+                    move_focus = true;
+                }
+                const server = if (model.language.version) |version| format("ZLS {s}", .{version}) else "ZLS";
+                if (statusButton(@src(), server, format("Show ZLS output: {s}", .{model.language.status}), 4, null)) {
+                    output_choice = @intFromEnum(ui_mod.output.Channel.zls);
+                    showPanel(.output);
+                    move_focus = true;
+                }
+            } else if (anchorButton(@src(), .status, if (focus.panel_visible) "Hide Panel" else "Show Panel", 4)) {
+                togglePanel();
+            }
+            if (model.message orelse (if (model.extension_notice) |notice| extensionNotice(notice) else null)) |message| {
+                var data: dvui.WidgetData = undefined;
+                const caption = if (spacious) short(message, 43) else "Notification";
+                shapedLabel(@src(), caption, .{
+                    .label = .{ .text = message },
+                    .role = .status,
+                    .data_out = &data,
+                    .gravity_y = 0.5,
+                    .font = theme.uiFont(.body, 12),
+                    .color_text = fill(theme.accent_text),
+                });
                 if (data.accesskit_node()) |node| dvui.AccessKit.nodeSetLive(node, dvui.AccessKit.Live.polite);
-                if (iconButton(@src(), "Dismiss Notification", .close, 4)) Host.clearMessage();
-            } else if (model.status) |status| {
-                _ = dvui.spacer(@src(), .{ .expand = .horizontal });
-                if (model.document_language) |language| statusLabel(@src(), language);
+                if (chromeIcon(@src(), "Dismiss Notification", .close, 4)) Host.clearMessage();
+            }
+            _ = dvui.spacer(@src(), .{ .expand = .horizontal });
+            if (model.status) |status| {
+                const location = format("Ln {d}, byte {d}", .{ status.line, status.byte_column });
                 const selection_note = if (status.selected_bytes == 0) "" else format(" · {d} bytes selected", .{status.selected_bytes});
-                statusLabel(@src(), format("Ln {d}, byte {d}  ·  {s}  ·  {s}{s}{s}", .{
-                    status.line, status.byte_column, status.encoding, status.endings, selection_note,
-                    if (status.external) " · Changed on disk" else if (status.dirty) " · Unsaved" else "",
-                }));
-            } else statusLabel(@src(), if (model.workspace == null) "No workspace open" else "Ready");
+                if (statusButton(@src(), location, format("Go to Line: {s}{s}", .{ location, selection_note }), 4, null)) openPalette(.line);
+                if (spacious) statusLabel(@src(), format("Tab Size: {d}", .{model.tab_size}));
+                statusLabel(@src(), status.encoding);
+                statusLabel(@src(), status.endings);
+                if (model.document_language) |language| statusLabel(@src(), language);
+                if (status.external or status.dirty) statusLabel(@src(), if (status.external) "Changed on disk" else "Unsaved");
+            }
         }
 
         fn openPalette(mode: PaletteMode) void {
@@ -1952,6 +2223,47 @@ fn statusLabel(src: std.builtin.SourceLocation, text: []const u8) void {
     });
 }
 
+fn statusButton(src: std.builtin.SourceLocation, caption: []const u8, title: []const u8, index: u16, data_out: ?*dvui.WidgetData) bool {
+    return dvui.button(src, caption, .{}, .{
+        .label = .{ .text = title },
+        .data_out = data_out,
+        .tab_index = index,
+        .gravity_y = 0.5,
+        .font = theme.uiFont(.body, 12),
+        .padding = .{ .x = 5, .w = 5, .y = 4, .h = 4 },
+        .margin = .{},
+        .border = .{},
+        .color_fill = fill(theme.chrome),
+        .color_text = fill(theme.muted),
+    });
+}
+
+fn inspectorHeading(src: std.builtin.SourceLocation, text: []const u8) void {
+    dvui.labelNoFmt(src, tryUpper(text), .{}, .{
+        .expand = .horizontal,
+        .font = theme.uiFont(.heading, 11),
+        .color_text = fill(theme.muted),
+        .padding = .{ .y = 8, .h = 5 },
+        .border = .{ .y = 1 },
+        .label = .{ .text = text },
+    });
+}
+
+fn inspectorFact(src: std.builtin.SourceLocation, caption: []const u8, value: []const u8, direction: LabelDirection) void {
+    var row = dvui.box(src, .{ .dir = .horizontal }, .{ .expand = .horizontal });
+    defer row.deinit();
+    dvui.labelNoFmt(@src(), caption, .{}, .{
+        .min_size_content = .{ .w = 61 },
+        .font = theme.uiFont(.body, 12),
+        .color_text = fill(theme.muted),
+        .role = .none,
+    });
+    shapedLabelWithDirection(@src(), value, .{
+        .font = theme.uiFont(if (direction == .file_name) .mono else .body, 12),
+        .label = .{ .text = format("{s}: {s}", .{ caption, value }) },
+    }, direction);
+}
+
 fn tryUpper(text: []const u8) []const u8 {
     return std.ascii.allocUpperString(dvui.currentWindow().arena(), text) catch text;
 }
@@ -2229,7 +2541,7 @@ fn compactDropdown(src: std.builtin.SourceLocation, title: []const u8, entries: 
     }
 }
 
-const Icon = enum { explorer, search, problems, output, close, document, zig, down, up, right, sidebar, panel, play, stop };
+const Icon = enum { explorer, search, problems, output, close, document, zig, down, up, right, sidebar, panel, play, stop, inspector, function, shield };
 
 fn chromeIcon(src: std.builtin.SourceLocation, title: []const u8, icon: Icon, index: u16) bool {
     return glyphButton(src, icon, .{
@@ -2307,6 +2619,15 @@ fn drawGlyph(rect: dvui.RectScale, icon: Icon, tint: dvui.ColorOrGradient) void 
         },
         .play => &.{&.{ .{ 5, 3 }, .{ 13, 8 }, .{ 5, 13 }, .{ 5, 3 } }},
         .stop => &.{&.{ .{ 4, 4 }, .{ 12, 4 }, .{ 12, 12 }, .{ 4, 12 }, .{ 4, 4 } }},
+        .inspector => &.{
+            &.{ .{ 1, 3 }, .{ 15, 3 }, .{ 15, 13 }, .{ 1, 13 }, .{ 1, 3 } },
+            &.{ .{ 10, 3 }, .{ 10, 13 } },
+        },
+        .function => &.{
+            &.{ .{ 13, 3 }, .{ 9, 3 }, .{ 6, 13 }, .{ 3, 13 } },
+            &.{ .{ 5, 7 }, .{ 11, 7 } },
+        },
+        .shield => &.{&.{ .{ 8, 1 }, .{ 14, 4 }, .{ 13, 10 }, .{ 8, 15 }, .{ 3, 10 }, .{ 2, 4 }, .{ 8, 1 } }},
     };
     for (strokes) |points| {
         var path: dvui.Path.Builder = .init(dvui.currentWindow().lifo());
