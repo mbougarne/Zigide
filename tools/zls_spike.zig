@@ -82,6 +82,7 @@ pub fn main(init: std.process.Init) !void {
     try client.start(config);
     try waitPhase(&client, .ready);
     try verifyFeatures(&client, file_arena.allocator(), fixture, root, arabic);
+    try verifyDiagnostics(&client, file_arena.allocator(), arabic);
     const old_pid = client.pipe.?.child.id.?;
     try std.posix.kill(old_pid, .KILL);
     try waitPhase(&client, .restart_wait);
@@ -93,6 +94,57 @@ pub fn main(init: std.process.Init) !void {
     if (client.pipe != null or client.requests.count() != 0 or client.restart_allowed)
         return error.UnboundedCrashRestart;
     std.debug.print("ZLS lifecycle PASS: Arabic didOpen/didChange/didSave/didClose; symbols {d} to {d}; cancellation; timeout; clean shutdown; one restart\n", .{ original, updated });
+}
+
+fn verifyDiagnostics(client: *Client, a: std.mem.Allocator, arabic: Client.Document) !void {
+    const Capture = struct {
+        path: []const u8,
+        document: u64,
+        nonempty: bool = false,
+        cleared: bool = false,
+        closed: bool = false,
+        fn receive(raw: *anyopaque, event: Client.DiagnosticEvent) void {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            switch (event) {
+                .replace => |report| {
+                    if (report.document != self.document or !std.mem.eql(u8, report.path, self.path)) return;
+                    if (self.nonempty and report.entries.len == 0) self.cleared = true;
+                    for (report.entries) |entry| {
+                        if (entry.severity == .err and entry.message.len != 0 and entry.line != null) self.nonempty = true;
+                    }
+                },
+                .close => |id| if (id == self.document) {
+                    self.closed = true;
+                },
+                .reset => {},
+            }
+        }
+    };
+    var capture: Capture = .{ .path = arabic.path, .document = arabic.id };
+    client.diagnostic_sink = .{ .context = &capture, .receive = Capture.receive };
+    defer client.diagnostic_sink = null;
+    var document = arabic;
+    document.version += 1;
+    document.bytes = try std.mem.concat(a, u8, &.{ arabic.bytes, "\npub const broken = ;\n" });
+    try client.sync(document);
+    var until = std.Io.Clock.awake.now(client.io).nanoseconds + 5 * std.time.ns_per_s;
+    while (!capture.nonempty and std.Io.Clock.awake.now(client.io).nanoseconds < until) {
+        client.tick();
+        try std.Io.sleep(client.io, .fromMilliseconds(5), .awake);
+    }
+    if (!capture.nonempty) return error.MissingArabicDiagnostics;
+    document.version += 1;
+    document.bytes = arabic.bytes;
+    try client.sync(document);
+    until = std.Io.Clock.awake.now(client.io).nanoseconds + 5 * std.time.ns_per_s;
+    while (!capture.cleared and std.Io.Clock.awake.now(client.io).nanoseconds < until) {
+        client.tick();
+        try std.Io.sleep(client.io, .fromMilliseconds(5), .awake);
+    }
+    if (!capture.cleared) return error.ArabicDiagnosticsNotCleared;
+    try client.endSync(&.{2});
+    if (!capture.closed) return error.ArabicDiagnosticOwnerStillActive;
+    std.debug.print("ZLS diagnostics PASS: unsaved Arabic syntax error, correction, and owner cleanup\n", .{});
 }
 
 fn waitForProbeDeadline(client: *Client, document: Client.Document) !void {
@@ -132,7 +184,7 @@ fn waitSymbols(client: *Client) !usize {
 }
 
 fn waitResult(client: *Client) !Client.Result {
-    const until = std.Io.Clock.awake.now(client.io).nanoseconds + 8 * std.time.ns_per_s;
+    const until = std.Io.Clock.awake.now(client.io).nanoseconds + (Client.workspace_query_seconds + 3) * std.time.ns_per_s;
     while (std.Io.Clock.awake.now(client.io).nanoseconds < until) {
         client.tick();
         if (client.phase == .failed or client.phase == .restart_wait) return client.failure orelse error.SymbolRequestLost;
@@ -141,7 +193,9 @@ fn waitResult(client: *Client) !Client.Result {
             .result => |result| return result,
             .invalid_response => return error.InvalidLanguageResult,
             .server_error => return error.LanguageRequestFailed,
-            else => return error.LanguageRequestLost,
+            .timed_out => return error.LanguageRequestTimedOut,
+            .cancelled => return error.LanguageRequestCancelled,
+            .idle => return error.LanguageRequestLost,
         }
         try std.Io.sleep(client.io, .fromMilliseconds(5), .awake);
     }

@@ -4,6 +4,7 @@ const foundation = @import("foundation");
 const ports = @import("ports");
 const wire = @import("lsp_wire.zig");
 const results = @import("lsp_results.zig");
+const diagnostic_wire = @import("lsp_diagnostics.zig");
 const rpc = @import("protocol/rpc.zig");
 const Pipe = @import("protocol/live_pipe.zig").Pipe;
 const Build = @import("local_build.zig").Build;
@@ -27,6 +28,8 @@ pub const Client = struct {
     pipe: ?Pipe = null,
     capability: wire.Capabilities = .{},
     documents: [max_documents]?Tracked = @splat(null),
+    wire_revision: u31 = 0,
+    diagnostic_sink: ?ports.diagnostics.Sink = null,
     requests: rpc.Correlator = .{},
     control: ?rpc.Id = null,
     control_source: foundation.cancellation.Source = .{},
@@ -44,8 +47,11 @@ pub const Client = struct {
     pub const Phase = enum { stopped, starting, initializing, ready, stopping, failed, restart_wait };
     pub const max_documents = 32;
     pub const max_document_bytes = 128 * 1024;
+    /// References and workspace symbols can wait on a cold project index.
+    pub const workspace_query_seconds = 20;
     pub const Counters = struct { opened: usize = 0, changed: usize = 0, saved: usize = 0, closed: usize = 0, cancelled: usize = 0, ignored: usize = 0 };
     pub const Feature = wire.Feature;
+    pub const DiagnosticEvent = ports.diagnostics.Event;
     pub const Edit = results.Edit;
     pub const Location = results.Location;
     pub const Span = results.Span;
@@ -62,7 +68,16 @@ pub const Client = struct {
         temporary: ?[]const u8 = null,
     };
     pub const Document = struct { id: u64, path: []const u8, version: u64, saved: u64, bytes: []const u8, saved_bytes: []const u8 = "" };
-    const Tracked = struct { id: u64, path: []u8, uri: []u8, version: u64, saved: u64, revision: u31, end: wire.Position };
+    const Tracked = struct {
+        id: u64,
+        path: []u8,
+        uri: []u8,
+        version: u64,
+        saved: u64,
+        revision: u31,
+        end: wire.Position,
+        snapshot: ?[]u8 = null,
+    };
     const Probe = struct { id: rpc.Id, bytes: []const u8 };
 
     pub fn init(a: std.mem.Allocator, io: std.Io) Client {
@@ -149,6 +164,7 @@ pub const Client = struct {
                     .documentSymbol = .{ .hierarchicalDocumentSymbolSupport = true },
                     .definition = .{ .linkSupport = true },
                     .hover = .{ .contentFormat = .{"plaintext"} },
+                    .publishDiagnostics = .{ .versionSupport = true },
                 },
             },
             .initializationOptions = .{ .zig_exe_path = self.zig, .enable_build_on_save = false },
@@ -234,7 +250,15 @@ pub const Client = struct {
         defer message.deinit();
         const value = message.parsed.value;
         switch (message.kind) {
-            .notification => return, // No inbound feature can mutate the workspace in this phase.
+            .notification => {
+                const method = wire.field(value, "method").?.string;
+                if (std.mem.eql(u8, method, "textDocument/publishDiagnostics")) {
+                    self.publishDiagnostics(wire.field(value, "params") orelse return) catch {
+                        self.counters.ignored +|= 1;
+                    };
+                }
+                return;
+            },
             .request => {
                 const id = wire.field(value, "id").?;
                 try self.send(.{ .jsonrpc = "2.0", .id = id, .@"error" = .{ .code = @as(i32, -32601), .message = "Method not supported" } });
@@ -295,6 +319,31 @@ pub const Client = struct {
             return;
         };
         self.outcome = .{ .result = result };
+    }
+
+    fn publishDiagnostics(self: *Client, params: std.json.Value) !void {
+        if (self.phase != .ready) return;
+        const sink = self.diagnostic_sink orelse return;
+        const uri = wire.field(params, "uri") orelse return error.InvalidDiagnostics;
+        if (uri != .string) return error.InvalidDiagnostics;
+        const raw = wire.field(params, "diagnostics") orelse return error.InvalidDiagnostics;
+        const revision = try diagnostic_wire.version(wire.field(params, "version"));
+        for (self.documents) |maybe| {
+            const doc = maybe orelse continue;
+            if (!std.mem.eql(u8, doc.uri, uri.string)) continue;
+            if (revision) |seen| if (seen != doc.revision) return;
+            var arena = std.heap.ArenaAllocator.init(self.a);
+            defer arena.deinit();
+            const decoded = try diagnostic_wire.read(arena.allocator(), raw, if (revision != null) doc.snapshot else null, self.capability.encoding);
+            sink.receive(sink.context, .{ .replace = .{
+                .document = doc.id,
+                .path = doc.path,
+                .version = if (revision != null) doc.version else null,
+                .entries = decoded.entries,
+                .limited = decoded.limited,
+            } });
+            return;
+        }
     }
 
     fn drainCancellations(self: *Client) !void {
@@ -377,10 +426,10 @@ pub const Client = struct {
         const text_document = .{ .uri = uri };
         const method = feature.method();
         const id = switch (feature) {
-            .workspace_symbols => try self.request(method, .{ .query = request_data.symbol_query }, &self.probe_source, 5),
+            .workspace_symbols => try self.request(method, .{ .query = request_data.symbol_query }, &self.probe_source, workspace_query_seconds),
             .document_symbols => try self.request(method, .{ .textDocument = text_document }, &self.probe_source, 5),
             .formatting => try self.request(method, .{ .textDocument = text_document, .options = .{ .tabSize = request_data.tab_size, .insertSpaces = request_data.insert_spaces } }, &self.probe_source, 5),
-            .references => try self.request(method, .{ .textDocument = text_document, .position = position, .context = .{ .includeDeclaration = true } }, &self.probe_source, 5),
+            .references => try self.request(method, .{ .textDocument = text_document, .position = position, .context = .{ .includeDeclaration = true } }, &self.probe_source, workspace_query_seconds),
             else => try self.request(method, .{ .textDocument = text_document, .position = position }, &self.probe_source, 5),
         };
         self.pending_probe = .{ .id = id, .bytes = snapshot };
@@ -422,6 +471,8 @@ pub const Client = struct {
         self.cancelFor(tracked.id);
         try self.drainCancellations();
         try self.note("textDocument/didClose", .{ .textDocument = .{ .uri = tracked.uri } });
+        if (self.diagnostic_sink) |sink| sink.receive(sink.context, .{ .close = tracked.id });
+        if (tracked.snapshot) |snapshot| self.a.free(snapshot);
         self.a.free(tracked.uri);
         self.a.free(tracked.path);
         entry.* = null;
@@ -451,17 +502,18 @@ pub const Client = struct {
             if (tracked.version != doc.version) {
                 self.cancelFor(doc.id);
                 try self.drainCancellations();
+                const revision = try std.math.add(u31, self.wire_revision, 1);
+                const snapshot = if (self.diagnostic_sink != null) try self.a.dupe(u8, doc.bytes) else null;
+                errdefer if (snapshot) |bytes| self.a.free(bytes);
                 if (self.capability.change == .none) {
                     // A server without change notifications cannot safely
                     // answer for an edited open buffer.
-                    const revision = try std.math.add(u31, tracked.revision, 1);
                     const end = try wire.endPosition(doc.bytes, self.capability.encoding);
                     try self.note("textDocument/didClose", .{ .textDocument = .{ .uri = tracked.uri } });
                     try self.note("textDocument/didOpen", .{ .textDocument = .{ .uri = tracked.uri, .languageId = language(doc.path), .version = revision, .text = doc.bytes } });
                     tracked.end = end;
                     tracked.revision = revision;
                 } else {
-                    const revision = try std.math.add(u31, tracked.revision, 1);
                     const end = try wire.endPosition(doc.bytes, self.capability.encoding);
                     const range: ?wire.Range = if (self.capability.change == .incremental) .{ .start = .{}, .end = tracked.end } else null;
                     const change = struct {
@@ -483,7 +535,10 @@ pub const Client = struct {
                     tracked.end = end;
                     self.counters.changed +|= 1;
                 }
+                if (tracked.snapshot) |previous| self.a.free(previous);
+                tracked.snapshot = snapshot;
                 tracked.version = doc.version;
+                self.wire_revision = revision;
             }
             if (tracked.saved != doc.saved) {
                 switch (self.capability.save) {
@@ -505,8 +560,12 @@ pub const Client = struct {
             if (!std.mem.startsWith(u8, uri, root) or uri.len == root.len or (root[root.len - 1] != '/' and uri[root.len] != '/')) return error.InvalidDocumentPath;
             const path = try self.a.dupe(u8, doc.path);
             errdefer self.a.free(path);
-            try self.note("textDocument/didOpen", .{ .textDocument = .{ .uri = uri, .languageId = language(doc.path), .version = @as(u31, 1), .text = doc.bytes } });
-            entry.* = .{ .id = doc.id, .path = path, .uri = uri, .version = doc.version, .saved = doc.saved, .revision = 1, .end = end };
+            const revision = try std.math.add(u31, self.wire_revision, 1);
+            const snapshot = if (self.diagnostic_sink != null) try self.a.dupe(u8, doc.bytes) else null;
+            errdefer if (snapshot) |bytes| self.a.free(bytes);
+            try self.note("textDocument/didOpen", .{ .textDocument = .{ .uri = uri, .languageId = language(doc.path), .version = revision, .text = doc.bytes } });
+            entry.* = .{ .id = doc.id, .path = path, .uri = uri, .version = doc.version, .saved = doc.saved, .revision = revision, .end = end, .snapshot = snapshot };
+            self.wire_revision = revision;
             self.counters.opened +|= 1;
             return;
         }
@@ -536,9 +595,11 @@ pub const Client = struct {
             if (entry.*) |doc| {
                 self.a.free(doc.uri);
                 self.a.free(doc.path);
+                if (doc.snapshot) |snapshot| self.a.free(snapshot);
             }
             entry.* = null;
         }
+        if (self.diagnostic_sink) |sink| sink.receive(sink.context, .reset);
     }
 
     fn closeConnection(self: *Client) void {
@@ -552,6 +613,7 @@ pub const Client = struct {
         self.probe_source = .{};
         self.control_source = .{};
         self.capability = .{};
+        self.wire_revision = 0;
         self.clearResult();
     }
 
@@ -652,4 +714,41 @@ test "a newer document version invalidates the old probe even before it is queue
     client.observeDocument(1, path, 6);
     try std.testing.expect(client.probe_source.token().isCancelled());
     try std.testing.expect(!client.hasCurrentDocument(1, path, 6));
+}
+
+test "late diagnostics are ignored across revisions and reopened documents" {
+    const Capture = struct {
+        total: usize = 0,
+        version: ?u64 = null,
+        span: ?ports.diagnostics.Span = null,
+        fn receive(raw: *anyopaque, event: Client.DiagnosticEvent) void {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            if (event != .replace) return;
+            self.total += 1;
+            self.version = event.replace.version;
+            self.span = if (event.replace.entries.len == 0) null else event.replace.entries[0].span;
+        }
+    };
+    const a = std.testing.allocator;
+    var capture: Capture = .{};
+    var client = Client.init(a, std.testing.io);
+    defer client.deinit();
+    client.phase = .ready;
+    client.diagnostic_sink = .{ .context = &capture, .receive = Capture.receive };
+    const path = try a.dupe(u8, "/work/نص.zig");
+    const uri = try wire.fileUri(a, path);
+    client.documents[0] = .{ .id = 1, .path = path, .uri = uri, .version = 9, .saved = 8, .revision = 4, .end = .{}, .snapshot = try a.dupe(u8, "ن😀") };
+    const template = "{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{{\"uri\":\"{s}\",\"version\":{d},\"diagnostics\":[{{\"message\":\"خطأ\",\"range\":{{\"start\":{{\"line\":0,\"character\":1}},\"end\":{{\"line\":0,\"character\":3}}}}}}]}}}}";
+    var buffer: [650]u8 = undefined;
+    try client.dispatch(try std.fmt.bufPrint(&buffer, template, .{ uri, 3 }));
+    try client.dispatch(try std.fmt.bufPrint(&buffer, template, .{ uri, 5 }));
+    try std.testing.expectEqual(@as(usize, 0), capture.total);
+    try client.dispatch(try std.fmt.bufPrint(&buffer, template, .{ uri, 4 }));
+    try std.testing.expectEqual(@as(usize, 1), capture.total);
+    try std.testing.expectEqual(@as(?u64, 9), capture.version);
+    try std.testing.expectEqualDeep(ports.diagnostics.Span{ .start = 2, .end = 6 }, capture.span.?);
+    client.documents[0].?.revision = 6;
+    client.documents[0].?.id = 2;
+    try client.dispatch(try std.fmt.bufPrint(&buffer, template, .{ uri, 4 }));
+    try std.testing.expectEqual(@as(usize, 1), capture.total);
 }

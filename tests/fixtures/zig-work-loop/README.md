@@ -85,3 +85,28 @@ staleness, deadline expiry, shutdown, and a single bounded restart.
 ```sh
 zig build zls-spike -Dzls=/absolute/path/to/zls
 ```
+
+## Arabic diagnostics and Problems
+
+Open a disposable copy as a workspace. Put this declaration in
+`src/نص.zig` and save the file.
+
+```zig
+pub const message = @compileError("خطأ تشخيص عربي");
+```
+
+- Run **Run Zig Build**. The **Task** channel in **Output** shows build
+  status. **Show Raw Task Output** reveals the locally retained compiler
+  stream, which can include source excerpts.
+- Press Command Shift M to open **Problems**. The Zig Build error names
+  `src/نص.zig` and shows the Arabic message. Press Space on its row to move
+  the editor to the reported byte column.
+- Start ZLS and change the declaration to `pub const message = ;` without
+  saving. The saved build location becomes stale and ZLS reports an error
+  for the unsaved buffer. Use the source and severity filters in Problems.
+- Restore the original Arabic declaration. Verify the live error clears.
+  Save, rebuild, and check that the build problem clears too.
+
+ZLS 0.16.0 publishes diagnostics without a document version, so its messages
+appear with an unverified location. Versioned servers can supply a range
+that Zigide validates against the synchronized document snapshot.

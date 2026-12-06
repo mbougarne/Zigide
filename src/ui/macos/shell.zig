@@ -20,11 +20,24 @@ pub const Intent = union(enum) { close, quit, document: u64, reload: u64 };
 pub const Choice = enum { cancel, save, discard };
 pub const BuildChoice = enum { cancel, saved, save };
 pub const Pick = enum { folder, file, zls };
-pub const WorkAction = enum { find, build, language, hover, format };
+pub const WorkAction = enum { find, build, language, hover, format, problems, output };
 const Panel = enum { search, problems, output, language };
 pub const File = struct { id: u64, name: []const u8, dirty: bool, external: bool = false };
 pub const Cursor = editor_ui.Cursor;
 pub const RecoveryFile = struct { index: usize, name: []const u8 };
+pub const ProblemLocation = enum { available, unavailable, stale, unverified };
+pub const ProblemRow = struct {
+    id: u64,
+    owner: ui_mod.diagnostics.Owner,
+    diagnostic: ui_mod.diagnostics.Diagnostic,
+    location: ProblemLocation,
+};
+pub const ProblemView = struct {
+    rows: []const ProblemRow = &.{},
+    loading: bool = false,
+    failed: bool = false,
+    limited: bool = false,
+};
 pub const LanguageRow = struct { index: usize, title: []const u8 };
 pub const LanguageModel = struct {
     status: []const u8 = "",
@@ -66,12 +79,13 @@ pub const Model = struct {
     search_result_mode: ?ui_mod.work_loop.SearchMode = null,
     search_status: []const u8 = "",
     search_running: bool = false,
-    problems: []const ui_mod.work_loop.Location = &.{},
+    problem_count: usize = 0,
     build_status: []const u8 = "",
     build_running: bool = false,
     build_approval: ?BuildApproval = null,
     build_lines: []const ui_mod.TaskOutput.Line = &.{},
     output_truncated: bool = false,
+    workspace_generation: u64 = 0,
     language: LanguageModel = .{},
 };
 
@@ -142,6 +156,11 @@ pub fn App(comptime Host: type) type {
         var search_mode: ui_mod.work_loop.SearchMode = .text;
         var focus_search = false;
         var focus_problem = false;
+        var problem_owner: usize = 0;
+        var problem_severity: usize = 0;
+        var output_choice: usize = 0;
+        var show_task_stream = false;
+        var viewed_workspace: ?u64 = null;
         var build_prompt_visible = false;
 
         pub const definition: dvui.App = .{
@@ -318,8 +337,18 @@ pub fn App(comptime Host: type) type {
                         focus_search = true;
                     },
                     .build => {
+                        output_choice = 0;
                         showPanel(.output);
                         Host.beginBuild();
+                    },
+                    .problems => {
+                        showPanel(.problems);
+                        focus_problem = true;
+                        move_focus = true;
+                    },
+                    .output => {
+                        showPanel(.output);
+                        move_focus = true;
                     },
                     .language => {
                         showPanel(.language);
@@ -593,12 +622,18 @@ pub fn App(comptime Host: type) type {
         }
 
         fn drawPanel(model: Model, window: *c.SDL_Window, rect: ui.Rect) void {
+            if (viewed_workspace != model.workspace_generation) {
+                viewed_workspace = model.workspace_generation;
+                show_task_stream = false;
+                problem_owner = 0;
+                problem_severity = 0;
+            }
             var box = regionBox(@src(), "Workspace Tools", rect, 0x202733);
             defer box.deinit();
             const captions: std.EnumArray(Panel, []const u8) = .init(.{
                 .search = "Search",
-                .problems = if (model.problems.len == 0) "Problems" else format("Problems ({d})", .{model.problems.len}),
-                .output = "Build Output",
+                .problems = if (model.problem_count == 0) "Problems" else format("Problems ({d})", .{model.problem_count}),
+                .output = "Output",
                 .language = "Language Server",
             });
             var tabs = dvui.tabs(@src(), .{}, .{ .expand = .horizontal, .tab_index = 3, .label = .{ .text = "Workspace views" } });
@@ -616,7 +651,7 @@ pub fn App(comptime Host: type) type {
             tabs.deinit();
             var body = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .role = .tab_panel, .label = .{ .text = captions.get(panel) } });
             defer body.deinit();
-            if ((panel == .output or panel == .problems) and model.workspace != null) {
+            if ((panel == .problems or (panel == .output and output_choice == 0)) and model.workspace != null) {
                 var build = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
                 var status_data: dvui.WidgetData = undefined;
                 dvui.labelNoFmt(@src(), model.build_status, .{}, .{ .color_text = color(0xe0e7f0), .data_out = &status_data, .role = .status });
@@ -625,7 +660,7 @@ pub fn App(comptime Host: type) type {
                     dvui.AccessKit.nodeSetLiveAtomic(node);
                 }
                 if (model.build_running and dvui.button(@src(), "Cancel Build", .{}, .{ .tab_index = 3 })) Host.cancelBuild();
-                if (panel == .output and model.problems.len != 0 and dvui.button(@src(), "Show Problems", .{}, .{ .tab_index = 3 })) {
+                if (panel == .output and model.problem_count != 0 and dvui.button(@src(), "Show Problems", .{}, .{ .tab_index = 3 })) {
                     showPanel(.problems);
                     focus_problem = true;
                     move_focus = true;
@@ -634,7 +669,7 @@ pub fn App(comptime Host: type) type {
             }
             switch (panel) {
                 .search => drawSearch(model),
-                .problems => drawLocations(model.problems),
+                .problems => drawProblems(model),
                 .output => drawOutput(model),
                 .language => drawLanguage(model, window),
             }
@@ -784,29 +819,81 @@ pub fn App(comptime Host: type) type {
             if (locations.len == 0) return;
             var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both });
             defer scroll.deinit();
-            var focus_first = panel == .problems and focus_problem;
             for (locations, 0..) |location, i| {
-                const prefix = if (location.severity) |severity| switch (severity) {
-                    .error_level => "Error: ",
-                    .warning => "Warning: ",
-                    .note => "Note: ",
-                } else "";
-                const caption = if (location.filename) short(location.path, 120) else format("{s}{s}:{d}:{d}  {s}", .{ prefix, short(location.path, 42), location.line, location.column, short(location.preview, 95) });
-                const name = if (location.filename) format("Open {s}", .{location.path}) else format("Open {s}, line {d}, byte {d}, {s}{s}", .{ location.path, location.line, location.column, prefix, location.preview });
-                if (location.severity != null and location.stamp == null) {
-                    shapedLabel(@src(), caption, .{ .id_extra = i, .color_text = color(0x28374c) });
-                    continue;
-                }
-                var data: dvui.WidgetData = undefined;
-                if (namedButton(@src(), caption, .{ .id_extra = i, .expand = .horizontal, .tab_index = 3, .label = .{ .text = name }, .data_out = &data })) {
+                const caption = if (location.filename) short(location.path, 120) else format("{s}:{d}:{d}  {s}", .{ short(location.path, 42), location.line, location.column, short(location.preview, 95) });
+                const name = if (location.filename) format("Open {s}", .{location.path}) else format("Open {s}, line {d}, byte {d}, {s}", .{ location.path, location.line, location.column, location.preview });
+                if (namedButton(@src(), caption, .{ .id_extra = i, .expand = .horizontal, .tab_index = 3, .label = .{ .text = name } })) {
                     if (Host.goTo(location)) {
                         editor.reveal = true;
                         focus.region = .editor;
                         move_focus = true;
                     }
                 }
+            }
+        }
+
+        fn drawProblems(model: Model) void {
+            if (model.workspace == null) return label("Open a workspace to see diagnostics.");
+            var controls = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
+            _ = dvui.dropdown(@src(), &.{ "All sources", "Zig Build", "ZLS", "Extensions" }, .{ .choice = &problem_owner }, .{}, .{
+                .tab_index = 3,
+                .label = .{ .text = "Diagnostic source filter" },
+            });
+            _ = dvui.dropdown(@src(), &.{ "All severities", "Error", "Warning", "Information", "Hint" }, .{ .choice = &problem_severity }, .{}, .{
+                .tab_index = 3,
+                .label = .{ .text = "Diagnostic severity filter" },
+            });
+            controls.deinit();
+            const result = Host.problems(dvui.currentWindow().arena(), .{
+                .owner = if (problem_owner == 0) null else @enumFromInt(problem_owner - 1),
+                .severity = if (problem_severity == 0) null else @enumFromInt(problem_severity - 1),
+            });
+            const status = if (result.failed) "Some diagnostics could not be collected" else if (result.loading) "Waiting for build diagnostics…" else if (result.limited) "Showing a limited diagnostic list" else if (result.rows.len == 0) (if (problem_owner != 0 or problem_severity != 0) "No matching diagnostics" else "No problems") else "";
+            if (status.len != 0) {
+                var data: dvui.WidgetData = undefined;
+                dvui.labelNoFmt(@src(), status, .{}, .{ .color_text = color(0xe0e7f0), .role = .status, .data_out = &data });
+                if (data.accesskit_node()) |node| dvui.AccessKit.nodeSetLive(node, dvui.AccessKit.Live.polite);
+            }
+            if (result.rows.len == 0) return;
+            var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both });
+            defer scroll.deinit();
+            var focus_first = focus_problem;
+            for (result.rows) |row| {
+                const item = row.diagnostic;
+                const reason: []const u8 = switch (row.location) {
+                    .available => "",
+                    .stale => " · Location changed",
+                    .unavailable => " · Location unavailable",
+                    .unverified => " · Location unverified by server",
+                };
+                const position = if (item.path.len == 0) "" else if (item.entry.line) |line|
+                    format(" · {s}:{d}:{d}", .{ item.path, line, item.entry.column orelse 1 })
+                else
+                    format(" · {s}", .{item.path});
+                const heading_text = format("{s} · {s}{s}{s}", .{
+                    ui_mod.diagnostics.severityName(item.entry.severity), ui_mod.diagnostics.ownerName(row.owner), position, reason,
+                });
+                const code = if (item.entry.code.len == 0) "" else format(" [{s}]", .{item.entry.code});
+                const name = format("{s}{s} · {s}", .{ heading_text, code, item.entry.message });
+                const id: usize = @truncate(row.id);
+                if (row.location != .available) {
+                    shapedLabel(@src(), short(name, 120), .{ .id_extra = id, .label = .{ .text = name }, .color_text = color(0xe0e7f0) });
+                    continue;
+                }
+                var row_data: dvui.WidgetData = undefined;
+                if (namedButton(@src(), short(name, 120), .{
+                    .id_extra = id,
+                    .expand = .horizontal,
+                    .tab_index = 3,
+                    .label = .{ .text = name },
+                    .data_out = &row_data,
+                }) and Host.goToProblem(item)) {
+                    editor.reveal = true;
+                    focus.region = .editor;
+                    move_focus = true;
+                }
                 if (focus_first) {
-                    anchors.set(.panel, data.id);
+                    anchors.set(.panel, row_data.id);
                     focus_first = false;
                 }
             }
@@ -822,7 +909,17 @@ pub fn App(comptime Host: type) type {
                 }
                 messages.deinit();
             }
-            if (model.build_lines.len != 0 or model.output_truncated) {
+            var controls = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
+            _ = dvui.dropdown(@src(), &.{ "Task", "ZLS", "Extensions", "Application" }, .{ .choice = &output_choice }, .{}, .{
+                .tab_index = 3,
+                .label = .{ .text = "Output channel" },
+            });
+            const channel: ui_mod.output.Channel = @enumFromInt(output_choice);
+            if (channel == .task and model.workspace != null) {
+                if (dvui.button(@src(), if (show_task_stream) "Hide Raw Task Output" else "Show Raw Task Output", .{}, .{ .tab_index = 3 })) show_task_stream = !show_task_stream;
+            }
+            controls.deinit();
+            if (channel == .task and show_task_stream and (model.build_lines.len != 0 or model.output_truncated)) {
                 var logs = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .color_fill = color(0x171d26) });
                 defer logs.deinit();
                 var previous: ?ui_mod.TaskOutput.Stream = null;
@@ -836,6 +933,14 @@ pub fn App(comptime Host: type) type {
                     shapedLabel(@src(), text, .{ .id_extra = index, .font = .theme(.mono), .color_text = color(0xe0e7f0) });
                 }
                 if (model.output_truncated) label("Some build output was omitted.");
+            } else {
+                const records = Host.output(dvui.currentWindow().arena(), channel);
+                var logs = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .color_fill = color(0x171d26) });
+                defer logs.deinit();
+                if (records.lines.len == 0) shapedLabel(@src(), "No output in this channel", .{ .color_text = color(0xe0e7f0) });
+                if (records.dropped != 0) shapedLabel(@src(), format("{d} older entries omitted", .{records.dropped}), .{ .color_text = color(0xe0e7f0) });
+                for (records.lines, 0..) |line, index| shapedLabel(@src(), line, .{ .id_extra = index, .color_text = color(0xe0e7f0) });
+                if (records.clipped) shapedLabel(@src(), "Some entries were clipped", .{ .color_text = color(0xe0e7f0) });
             }
             if (model.recoveries.len != 0) {
                 var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both });

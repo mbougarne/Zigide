@@ -6,6 +6,7 @@ const application = @import("application");
 const adapters = @import("adapters");
 
 const loop = application.work_loop;
+const diagnostics = application.diagnostics;
 
 pub const Workbench = struct {
     allocator: std.mem.Allocator,
@@ -26,8 +27,9 @@ pub const Workbench = struct {
     trusted: ?u64 = null,
     approval: bool = false,
     build_failure: ?anyerror = null,
-    diagnostics: std.heap.ArenaAllocator,
-    problems: []const loop.Location = &.{},
+    problems: diagnostics.Store,
+    problem_failure: bool = false,
+    output: application.output.Channels = .{},
 
     const PendingSearch = struct { query: [loop.max_query]u8, length: usize, mode: loop.SearchMode };
 
@@ -37,7 +39,7 @@ pub const Workbench = struct {
             .io = io,
             .environment = environment,
             .build = .{ .io = io },
-            .diagnostics = .init(allocator),
+            .problems = .{ .a = allocator },
         };
     }
 
@@ -46,7 +48,6 @@ pub const Workbench = struct {
         if (self.query_job) |job| job.destroy();
         self.build.deinit();
         if (self.executable) |exe| self.allocator.free(exe);
-        self.diagnostics.deinit();
     }
 
     pub fn reset(self: *Workbench, generation: u64) void {
@@ -61,8 +62,9 @@ pub const Workbench = struct {
         self.build_failure = null;
         self.approval = false;
         self.trusted = null;
-        self.problems = &.{};
-        _ = self.diagnostics.reset(.free_all);
+        self.problems.reset();
+        self.problem_failure = false;
+        self.output.reset();
     }
 
     pub fn search(self: *Workbench, root: []const u8, query: []const u8, mode: loop.SearchMode) void {
@@ -137,6 +139,10 @@ pub const Workbench = struct {
             return;
         };
         self.build_generation = self.generation;
+        self.problems.clearOwner(.build);
+        self.problem_failure = false;
+        self.output.clear(.task);
+        self.output.record(.task, "Zig Build started");
     }
 
     pub fn tick(self: *Workbench, tree: *adapters.LocalTree, root: ?[]const u8) void {
@@ -166,33 +172,39 @@ pub const Workbench = struct {
         const previous = self.build.state;
         self.build.tick();
         if (self.build_generation == self.generation and previous != .finished and self.build.state == .finished) {
-            self.problems = &.{};
-            _ = self.diagnostics.reset(.free_all);
-            self.problems = self.collect(tree, root orelse return) catch |err| result: {
-                self.build_failure = err;
-                break :result &.{};
+            var arena = std.heap.ArenaAllocator.init(self.allocator);
+            defer arena.deinit();
+            self.output.record(.task, self.buildStatus(arena.allocator()));
+            if (self.build.outputIncomplete()) self.output.record(.task, "Some raw task output was omitted");
+            self.collect(tree, root orelse return) catch {
+                self.problem_failure = true;
             };
         }
     }
 
-    fn collect(self: *Workbench, tree: *adapters.LocalTree, root: []const u8) ![]const loop.Location {
-        const a = self.diagnostics.allocator();
-        var problems: std.ArrayList(loop.Location) = .empty;
-        for ([_][]const u8{ self.build.stderr.slice(), self.build.stdout.slice() }) |stream| {
+    fn collect(self: *Workbench, tree: *adapters.LocalTree, root: []const u8) !void {
+        var rows: [diagnostics.max_batch]diagnostics.Diagnostic = undefined;
+        var count: usize = 0;
+        var limited = self.build.outputIncomplete();
+        streams: for ([_][]const u8{ self.build.stderr.slice(), self.build.stdout.slice() }) |stream| {
             var lines = std.mem.splitScalar(u8, stream, '\n');
             while (lines.next()) |line| {
-                if (problems.items.len == loop.max_results) return problems.items;
                 var entry = loop.diagnostic(root, line) orelse continue;
-                entry.stamp = tree.stamp(root, entry.path) catch null;
-                if (entry.stamp) |stamp| {
-                    if (stamp.mtime > self.build_started_at or stamp.ctime > self.build_started_at) entry.stamp = null;
+                if (count == rows.len) {
+                    limited = true;
+                    break :streams;
                 }
-                entry.path = try a.dupe(u8, entry.path);
-                entry.preview = try a.dupe(u8, entry.preview);
-                try problems.append(a, entry);
+                if (entry.entry.line != null and entry.path.len != 0) {
+                    const stamp = tree.stamp(root, entry.path) catch null;
+                    if (stamp) |disk| if (disk.mtime <= self.build_started_at and disk.ctime <= self.build_started_at) {
+                        entry.target = .{ .disk = .{ .stamp = disk, .point = .{ .line = entry.entry.line.?, .column = entry.entry.column.? } } };
+                    };
+                }
+                rows[count] = entry;
+                count += 1;
             }
         }
-        return problems.items;
+        _ = try self.problems.replace(.{ .owner = .build }, null, rows[0..count], limited);
     }
 
     pub fn searchResults(self: *const Workbench, arena: std.mem.Allocator) []const loop.Location {

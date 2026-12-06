@@ -1,6 +1,7 @@
 //! Borrowed, application-facing contracts. No platform or UI imports.
 const std = @import("std");
 const foundation = @import("foundation");
+pub const diagnostics = @import("diagnostics.zig");
 
 pub const Error = error{ NotFound, AccessDenied, Unavailable, OutOfMemory, Cancelled, Pending, DeadlineExceeded, InvalidRequest, Busy };
 pub const Request = struct {

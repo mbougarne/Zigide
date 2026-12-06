@@ -4,6 +4,7 @@ const std = @import("std");
 const ports = @import("ports");
 const foundation = @import("foundation");
 const workspace = @import("workspace");
+const diagnostics = @import("diagnostics.zig");
 
 pub const max_query = 256;
 pub const max_results = 100;
@@ -16,11 +17,8 @@ pub const Location = struct {
     preview: []const u8,
     match: []const u8 = "",
     stamp: ?ports.FileStamp = null,
-    severity: ?Severity = null,
     filename: bool = false,
     rank: u2 = 0,
-
-    pub const Severity = enum { error_level, warning, note };
 };
 
 pub const SearchResult = struct {
@@ -241,22 +239,33 @@ fn clippedLen(text: []const u8, limit: usize) usize {
     return end;
 }
 
-pub fn diagnostic(root: []const u8, raw: []const u8) ?Location {
+pub fn diagnostic(root: []const u8, raw: []const u8) ?diagnostics.Diagnostic {
     const line = std.mem.trimEnd(u8, raw, "\r");
     if (!std.unicode.utf8ValidateSlice(line) or std.mem.indexOfAny(u8, line, "\x00\x1b") != null) return null;
-    for ([_]struct { []const u8, Location.Severity }{
-        .{ ": error: ", .error_level }, .{ ": warning: ", .warning }, .{ ": note: ", .note },
+    for ([_]struct { []const u8, diagnostics.Severity }{
+        .{ "error: ", .err }, .{ "warning: ", .warning }, .{ "note: ", .information },
     }) |kind| {
         const marker = std.mem.indexOf(u8, line, kind[0]) orelse continue;
-        const location = line[0..marker];
-        const col_sep = std.mem.lastIndexOfScalar(u8, location, ':') orelse return null;
-        const line_sep = std.mem.lastIndexOfScalar(u8, location[0..col_sep], ':') orelse return null;
-        const row = std.fmt.parseUnsigned(usize, location[line_sep + 1 .. col_sep], 10) catch return null;
-        const column = std.fmt.parseUnsigned(usize, location[col_sep + 1 ..], 10) catch return null;
-        if (row == 0 or column == 0) return null;
-        const path = relativePath(root, location[0..line_sep]) orelse return null;
-        const preview = line[marker + kind[0].len ..];
-        return .{ .path = path, .line = row, .column = column, .severity = kind[1], .preview = preview[0..clippedLen(preview, 240)] };
+        if (marker != 0 and (marker < 2 or !std.mem.eql(u8, line[marker - 2 .. marker], ": "))) continue;
+        const message = line[marker + kind[0].len ..];
+        if (marker == 0 and (std.mem.startsWith(u8, message, "the following build command failed") or
+            (std.mem.endsWith(u8, message, " compilation errors") and message.len != 0 and std.ascii.isDigit(message[0])))) return null;
+        var result: diagnostics.Diagnostic = .{ .entry = .{
+            .severity = kind[1],
+            .message = message[0..clippedLen(message, 600)],
+            .source = "zig",
+        } };
+        if (marker == 0) return result;
+        const location = line[0 .. marker - 2];
+        const col_sep = std.mem.lastIndexOfScalar(u8, location, ':') orelse return result;
+        const line_sep = std.mem.lastIndexOfScalar(u8, location[0..col_sep], ':') orelse return result;
+        const row = std.fmt.parseUnsigned(usize, location[line_sep + 1 .. col_sep], 10) catch return result;
+        const column = std.fmt.parseUnsigned(usize, location[col_sep + 1 ..], 10) catch return result;
+        result.path = relativePath(root, location[0..line_sep]) orelse return result;
+        if (row == 0 or column == 0) return result;
+        result.entry.line = row;
+        result.entry.column = column;
+        return result;
     }
     return null;
 }
@@ -265,7 +274,7 @@ pub fn navigate(session: *workspace.Session, id: workspace.DocumentId, location:
     const view = try session.view(id);
     if (location.stamp) |stamp| {
         const saved = (try session.baseStamp(id)) orelse return error.StaleLocation;
-        if ((view.dirty and location.severity != null) or !stamp.eql(saved)) return error.StaleLocation;
+        if (!stamp.eql(saved)) return error.StaleLocation;
     }
     if (location.line == 0 or location.column == 0) return error.InvalidLocation;
     const row = try view.model.lineRange(location.line - 1);
@@ -321,12 +330,16 @@ test "build log clips long lines on a UTF-8 boundary and visibly replaces invali
 test "compiler locations preserve Arabic paths and colons and reject paths outside the root" {
     const d = diagnostic("/work", "/work/src/نص:اختبار.zig:5:17: error: رسالة") orelse return error.MissingDiagnostic;
     try std.testing.expectEqualStrings("src/نص:اختبار.zig", d.path);
-    try std.testing.expectEqual(@as(usize, 5), d.line);
-    try std.testing.expectEqual(@as(usize, 17), d.column);
-    try std.testing.expectEqualStrings("رسالة", d.preview);
-    try std.testing.expect(diagnostic("/work", "/workspace/other.zig:1:1: error: outside") == null);
-    try std.testing.expect(diagnostic("/work", "../outside.zig:1:1: error: outside") == null);
-    try std.testing.expect(diagnostic("/work", "src/main.zig:0:1: error: invalid") == null);
+    try std.testing.expectEqual(@as(usize, 5), d.entry.line.?);
+    try std.testing.expectEqual(@as(usize, 17), d.entry.column.?);
+    try std.testing.expectEqual(diagnostics.Severity.err, d.entry.severity);
+    try std.testing.expectEqualStrings("رسالة", d.entry.message);
+    try std.testing.expectEqualStrings("", diagnostic("/work", "/workspace/other.zig:1:1: error: outside").?.path);
+    try std.testing.expectEqualStrings("", diagnostic("/work", "../outside.zig:1:1: error: outside").?.path);
+    try std.testing.expect(diagnostic("/work", "src/main.zig:0:1: error: invalid").?.entry.line == null);
+    try std.testing.expect(diagnostic("/work", "error: 1 compilation errors") == null);
+    try std.testing.expect(diagnostic("/work", "error: the following build command failed with exit code 1:") == null);
+    try std.testing.expectEqualStrings("project setup failed", diagnostic("/work", "error: project setup failed").?.entry.message);
 }
 
 test "literal Arabic matches preserve byte columns across mixed line endings" {
