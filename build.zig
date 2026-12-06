@@ -72,6 +72,7 @@ pub fn build(b: *std.Build) void {
             const main = b.createModule(.{ .root_source_file = b.path("src/composition/native_main.zig"), .target = target, .optimize = optimize });
             for ([_][]const u8{ "application", "adapters", "foundation", "ui" }) |name| main.addImport(name, modules.get(name).?);
             main.addImport("native_shell", native);
+            main.addOptions("project", project);
             const exe = b.addExecutable(.{ .name = "zigide-native", .root_module = main });
             native_step.dependOn(&b.addInstallArtifact(exe, .{}).step);
             const run_smoke = b.addRunArtifact(exe);

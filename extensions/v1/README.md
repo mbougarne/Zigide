@@ -133,6 +133,35 @@ and counted with its contents redacted. Granted `output/write` requests
 can add bounded text to the package's Output channel. The host removes
 the extension's owned state before it allows a replacement session.
 
+## Contributions in the macOS editor
+
+The editor indexes the same user packages as the CLI. To include an explicit
+development directory, set `ZIGIDE_EXTENSION_DEVELOPMENT` to its absolute
+path before launching Zigide. Open a workspace, then find contributed
+commands in the Command Palette. A command with a matching `onCommand`
+event opens the trust prompt on first invocation. The prompt shows the
+package, executable, workspace, and requested IDE capabilities. Approval
+lasts for that worker and its one allowed restart in the current workspace.
+
+User keybindings and Zigide defaults take precedence over extension
+defaults. An extension default must include Command, Control, or Option.
+Zig and ZON keep their built-in language handling. For other files, exact
+filenames take precedence over suffixes, and ties follow catalog order.
+Language declarations supply labels without starting code.
+
+The **Show Tasks** commands for active providers list scoped Zig build
+tasks. Selecting one opens the standard build confirmation with the
+extension ID and the actual Zig executable and arguments. The approval is
+revoked if the worker or workspace changes before the build begins.
+
+Extension diagnostics appear in Problems with the package ID as source.
+Selecting a diagnostic opens the current document at its reported byte
+range. The editor drops the set when the document changes or closes.
+Notifications identify the extension in the status bar. The Extensions
+channel in Output labels each entry with its owner. **Stop Extension**
+commands dispose the corresponding owner's registrations, diagnostics,
+task offers, and output. Switching workspaces revokes existing approvals.
+
 ## Framing and negotiation
 
 Use [JSON-RPC 2.0](https://www.jsonrpc.org/specification) over standard I/O.

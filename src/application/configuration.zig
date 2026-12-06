@@ -192,10 +192,16 @@ pub const Configuration = struct {
     }
 
     pub fn press(self: *Configuration, registry: *commands.Registry, stroke: keybindings.Stroke, now: foundation.clock.MonotonicTime, token: foundation.cancellation.Token) (commands.DispatchError || error{Busy})!keybindings.Input.Result {
+        return self.pressWithExtensions(registry, stroke, now, token, &.{});
+    }
+
+    pub fn pressWithExtensions(self: *Configuration, registry: *commands.Registry, stroke: keybindings.Stroke, now: foundation.clock.MonotonicTime, token: foundation.cancellation.Token, extensions: []const keybindings.Binding) (commands.DispatchError || error{Busy})!keybindings.Input.Result {
         if (self.busy) return error.Busy;
         self.busy = true;
         defer self.busy = false;
-        return self.input.press(self.candidates(), registry, stroke, now, token);
+        var bindings = self.candidates();
+        bindings.extensions = extensions;
+        return self.input.press(bindings, registry, stroke, now, token);
     }
 
     pub fn beginReload(self: *Configuration, resource: Resource) !?Reload {

@@ -80,6 +80,7 @@ const Document = struct {
 
 pub const View = struct {
     id: DocumentId,
+    revision: u64,
     resource: []const u8,
     model: *const text.Document,
     dirty: bool,
@@ -124,7 +125,7 @@ pub const Session = struct {
     }
     pub fn view(self: *const Session, id: DocumentId) !View {
         const doc = self.find(id) orelse return error.DocumentClosed;
-        return .{ .id = id, .resource = doc.resource.path, .model = &doc.model, .dirty = doc.dirty, .saved_version = doc.saved.version, .external_changed = doc.external_changed, .selection = doc.history.selection, .can_undo = doc.history.canUndo(), .can_redo = doc.history.canRedo() };
+        return .{ .id = id, .revision = doc.revision, .resource = doc.resource.path, .model = &doc.model, .dirty = doc.dirty, .saved_version = doc.saved.version, .external_changed = doc.external_changed, .selection = doc.history.selection, .can_undo = doc.history.canUndo(), .can_redo = doc.history.canRedo() };
     }
     pub fn documentIdAt(self: *const Session, index: usize) ?DocumentId {
         return if (index < self.documents.items.len) self.documents.items[index].id else null;

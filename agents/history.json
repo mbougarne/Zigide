@@ -2936,6 +2936,44 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "042d34d5-4ab1-4750-8424-0fb83a1bf70c",
+      "timestamp": "2026-12-06T13:32:09Z",
+      "kind": "extension-contribution-points",
+      "summary": "Connect scoped extension commands, tasks, diagnostics, and output to the native editor",
+      "intentTags": [
+        "Zig",
+        "extensions",
+        "macOS",
+        "Arabic",
+        "diagnostics"
+      ],
+      "conversation": "conversations/2026-12-06-13-32-09-042d34d5-4ab1-4750-8424-0fb83a1bf70c.md",
+      "research": "researches/2026-12-06-13-32-09-042d34d5-4ab1-4750-8424-0fb83a1bf70c.md",
+      "commands": "commands/2026-12-06-13-32-09-042d34d5-4ab1-4750-8424-0fb83a1bf70c.md",
+      "artifacts": [
+        "src/application/extension_contributions.zig",
+        "src/application/diagnostics.zig",
+        "src/composition/native_main.zig",
+        "src/ui/macos/shell.zig",
+        "tests/extension_contributions.zig",
+        "tickets/extension-contribution-points.md"
+      ],
+      "decisions": [
+        "Use the existing registry and native trust prompt for lazy command activation",
+        "Scope document versions to instances and revisions",
+        "Run approved provider tasks through the existing Zig Build flow"
+      ],
+      "verification": [
+        "219 repository and extension preflight tests passed on the Mac",
+        "Signed Zigide opened the Arabic diagnostic and selected its exact four UTF-8 bytes",
+        "An extension task ran through Zig Build approval and stopping its owner removed the diagnostic"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }

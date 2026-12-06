@@ -14,14 +14,14 @@ pub const Owner = enum { build, zls, extension };
 pub const Point = struct { line: usize, column: usize };
 pub const Target = union(enum) {
     disk: struct { stamp: workspace.FileStamp, point: Point },
-    buffer: struct { id: workspace.DocumentId, version: u64, span: Span },
+    buffer: struct { id: workspace.DocumentId, version: u64, revision: ?u64 = null, span: Span },
 };
 pub const Diagnostic = struct {
     path: []const u8 = "",
     entry: Entry,
     target: ?Target = null,
 };
-pub const Key = struct { owner: Owner, resource: ?u64 = null };
+pub const Key = struct { owner: Owner, resource: ?u64 = null, extension: ?u64 = null };
 pub const Filter = struct { owner: ?Owner = null, severity: ?Severity = null };
 
 pub fn diskOffset(bytes: []const u8, point: Point) !usize {
@@ -78,6 +78,30 @@ pub const Store = struct {
                 set.arena.deinit();
                 slot.* = null;
                 return;
+            }
+        }
+    }
+
+    pub fn clearExtension(self: *Store, owner: u64) void {
+        for (&self.sets) |*slot| {
+            if (slot.*) |*batch| {
+                if (batch.key.owner != .extension or batch.key.extension != owner) continue;
+                batch.arena.deinit();
+                slot.* = null;
+            }
+        }
+    }
+
+    pub fn pruneExtensions(self: *Store, session: *const workspace.Session) void {
+        for (&self.sets) |*slot| {
+            if (slot.*) |*batch| {
+                if (batch.key.owner != .extension) continue;
+                const id: workspace.DocumentId = @enumFromInt(batch.key.resource orelse continue);
+                if (session.view(id)) |view| {
+                    if (view.revision == batch.version and !view.external_changed) continue;
+                } else |_| {}
+                batch.arena.deinit();
+                slot.* = null;
             }
         }
     }

@@ -13,6 +13,7 @@ pub const palette = @import("application").palette;
 pub const status = @import("application").status;
 pub const work_loop = @import("application").work_loop;
 pub const diagnostics = @import("application").diagnostics;
+pub const extensions = @import("application").extension_contributions;
 pub const output = @import("application").output;
 pub const keybindings = @import("application").configuration.keybindings;
 pub const Clipboard = @import("ports").Clipboard;
