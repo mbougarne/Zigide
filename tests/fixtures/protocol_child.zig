@@ -20,6 +20,7 @@ pub fn main(init: std.process.Init) !void {
         try std.Io.File.stdout().writeStreamingAll(init.io, "Content-Length: 4\r\n\r\nx");
         return;
     }
+    if (init.environ_map.count() != 0) return error.FixtureInheritedEnvironment;
     const payload = "{\"jsonrpc\":\"2.0\",\"method\":\"log\"}";
     const frame = try framing.encode(init.gpa, payload, .{});
     defer init.gpa.free(frame);

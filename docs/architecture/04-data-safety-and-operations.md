@@ -37,6 +37,10 @@ Required controls:
 
 The first release is local-first but not a hostile-code sandbox. Documentation and UI must state this plainly.
 
+The [extension trust boundary](03-extension-model.md#version-1-trust-boundary)
+defines trusted installation, environment exposure, IDE grants, and the
+signed-in user's remaining operating-system permissions.
+
 ## Observability
 
 Structured logs include timestamp, severity, subsystem, event name, correlation ID, and safe fields. Document contents, prompts, tokens, environment dumps, and full protocol payloads are excluded by default.

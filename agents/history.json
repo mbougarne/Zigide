@@ -2827,6 +2827,23 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "5ec43b52-e1c4-4dc2-850d-59dd76699bc4",
+      "timestamp": "2026-12-06T12:11:30Z",
+      "kind": "extension-minimum",
+      "summary": "Define extension release gates and trust boundaries and keep Arabic in the Zig preflight",
+      "intentTags": ["Zig", "extensions", "protocol", "macOS", "Arabic"],
+      "conversation": "conversations/2026-12-06-12-11-30-5ec43b52-e1c4-4dc2-850d-59dd76699bc4.md",
+      "research": "researches/2026-12-06-12-11-30-5ec43b52-e1c4-4dc2-850d-59dd76699bc4.md",
+      "commands": "commands/2026-12-06-12-11-30-5ec43b52-e1c4-4dc2-850d-59dd76699bc4.md",
+      "artifacts": ["tests/extension_minimum/README.md", "docs/architecture/03-extension-model.md", "tests/protocol_transport.zig", "build.zig", "tickets/extension-minimum.md"],
+      "decisions": ["Keep private preflight evidence separate from production extension release gates", "Define the scope of IDE grants and account permissions", "Preserve the language-neutral protocol for future scripting"],
+      "verification": ["22 preflight integration tests and pinned ZLS passed", "Arabic fixture produced its exact greeting", "Signed Mac app opened the Arabic symbol by keyboard and built the fixture"],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }

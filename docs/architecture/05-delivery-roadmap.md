@@ -61,6 +61,9 @@ Exit evidence:
 * An extension can add a command and diagnostics without linking against IDE internals.
 * A crashing or non-responsive extension cannot crash or indefinitely block the editor.
 
+The [Extension Minimum exit suite](../../tests/extension_minimum/README.md)
+defines the required evidence and the runnable prerequisite checks.
+
 ## Milestone 4: Public Preview
 
 Deliverables:
