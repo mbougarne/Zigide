@@ -6,6 +6,7 @@ const editor_ui = @import("editor.zig");
 const shaping = @import("shaping.zig");
 const theme = @import("theme.zig");
 const c = dvui.backend.c;
+const settings = ui_mod.settings;
 
 extern fn zigide_watch_activation(*const fn () callconv(.c) void) ?*anyopaque;
 extern fn zigide_unwatch_activation(?*anyopaque) void;
@@ -24,7 +25,7 @@ pub const Intent = union(enum) { close, quit, document: u64, reload: u64 };
 pub const Choice = enum { cancel, save, discard };
 pub const BuildChoice = enum { cancel, saved, save };
 pub const Pick = enum { folder, file, zls };
-pub const WorkAction = enum { find, build, language, hover, format, problems, output, references, appearance, toggle_appearance };
+pub const WorkAction = enum { find, build, language, hover, format, problems, output, references, appearance, toggle_appearance, settings };
 const Panel = enum { problems, output, tasks, references, search, language };
 const PaletteMode = enum {
     files,
@@ -96,6 +97,12 @@ pub const LanguageRow = struct {
     name: []const u8 = "",
     kind: []const u8 = "",
     line: ?u32 = null,
+};
+
+pub const SettingsView = struct {
+    file: ui_mod.ConfigurationFile,
+    overrides: settings.Values,
+    effective: std.EnumArray(settings.Key, settings.Effective),
 };
 pub const SymbolScope = enum { document, workspace };
 pub const LanguageModel = struct {
@@ -235,6 +242,13 @@ pub fn App(comptime Host: type) type {
         var appearance_preview: ?theme.Choice = null;
         var appearance_needs_focus = false;
         var displayed_appearance: theme.Palette = .ember;
+        var settings_open = false;
+        var settings_needs_focus = false;
+        var settings_scope: settings.Layer = .user;
+        var settings_query: [256]u8 = @splat(0);
+        var settings_message: ?[]const u8 = null;
+        var settings_baselines: std.EnumArray(settings.Key, ?i64) = .initFill(null);
+        var settings_drafts: std.EnumArray(settings.Key, i64) = .initFill(0);
         var search_query: [ui_mod.work_loop.max_query]u8 = @splat(0);
         var symbol_query: [256]u8 = @splat(0);
         var completion_filter: [256]u8 = @splat(0);
@@ -363,7 +377,10 @@ pub fn App(comptime Host: type) type {
                         event.handled = true;
                     },
                     .key => |e| if (!event.handled and e.action == .down) {
-                        if (!e.mod.command() and !e.mod.alt() and !e.mod.control() and appearanceKey(e.code)) {
+                        if (settings_open and e.code == .escape and !e.mod.command() and !e.mod.alt() and !e.mod.control() and !previous_choice_prompt) {
+                            closeSettings();
+                            event.handled = true;
+                        } else if (!e.mod.command() and !e.mod.alt() and !e.mod.control() and appearanceKey(e.code)) {
                             event.handled = true;
                         } else if (palette_open and e.code == .escape and !e.mod.command() and !e.mod.alt() and !e.mod.control()) {
                             if (palette_pending != null) palette_message = "Command cancelled";
@@ -465,6 +482,7 @@ pub fn App(comptime Host: type) type {
                         move_focus = true;
                     },
                     .appearance => openAppearance(),
+                    .settings => openSettings(),
                     .toggle_appearance => {
                         closeAppearance(false);
                         appearance = if (displayed_appearance.dark()) .daylight else .ember;
@@ -652,7 +670,7 @@ pub fn App(comptime Host: type) type {
             drawActivityRail(layout.rail);
             if (layout.explorer.w > 0) drawExplorer(model, window, layout.explorer);
             const drawer = layout.inspector != null and viewport.w < ui.inspector_breakpoint;
-            try drawEditor(model, window, layout.editor, !prompted and !palette_open and appearance_preview == null and !drawer);
+            try drawEditor(model, window, layout.editor, !prompted and !palette_open and !settings_open and appearance_preview == null and !drawer);
             if (layout.panel) |rect| drawPanel(model, window, rect);
             drawStatus(model, layout.status);
             if (layout.inspector) |rect| drawInspector(model, rect, drawer);
@@ -670,6 +688,8 @@ pub fn App(comptime Host: type) type {
                 drawExtensionTasks(model.extension_tasks, model.extension_task_source);
             } else if (palette_open) {
                 drawPalette(model);
+            } else if (settings_open) {
+                drawSettings();
             } else if (appearance_preview) |preview| {
                 drawAppearance(preview, system_dark);
             } else if (move_focus) {
@@ -831,6 +851,8 @@ pub fn App(comptime Host: type) type {
             if (iconButton(@src(), "Search Workspace", .search, 1)) Host.workAction(.find);
             if (iconButton(@src(), "Show Problems", .problems, 1)) Host.workAction(.problems);
             if (iconButton(@src(), "Show Output", .output, 1)) Host.workAction(.output);
+            _ = dvui.spacer(@src(), .{ .expand = .vertical });
+            if (iconButton(@src(), "Open Settings", .settings, 1)) openSettings();
         }
 
         fn drawExplorer(model: Model, window: *c.SDL_Window, rect: ui.Rect) void {
@@ -1776,7 +1798,8 @@ pub fn App(comptime Host: type) type {
                 const location = format("Ln {d}, byte {d}", .{ status.line, status.byte_column });
                 const selection_note = if (status.selected_bytes == 0) "" else format(" · {d} bytes selected", .{status.selected_bytes});
                 if (statusButton(@src(), location, format("Go to Line: {s}{s}", .{ location, selection_note }), 4, null)) openPalette(.line);
-                if (spacious) statusLabel(@src(), format("Tab Size: {d}", .{model.tab_size}));
+                if (spacious and statusButton(@src(), format("Tab Size: {d}", .{model.tab_size}), "Open Settings for Editor Tab Size", 4, null))
+                    openSettings();
                 statusLabel(@src(), status.encoding);
                 statusLabel(@src(), status.endings);
                 if (model.document_language) |language| statusLabel(@src(), language);
@@ -1784,7 +1807,237 @@ pub fn App(comptime Host: type) type {
             }
         }
 
+        fn openSettings() void {
+            closeAppearance(false);
+            if (inspectorDrawerOpen()) toggleInspector();
+            settings_open = true;
+            settings_needs_focus = true;
+            settings_message = null;
+            settings_baselines = .initFill(null);
+            @memset(&settings_query, 0);
+            dvui.refresh(null, @src(), null);
+        }
+
+        fn closeSettings() void {
+            if (!settings_open) return;
+            settings_open = false;
+            dvui.focusSubwindow(dvui.currentWindow().data().id, null);
+            move_focus = true;
+            dvui.refresh(null, @src(), null);
+        }
+
+        fn drawSettings() void {
+            const viewport = dvui.windowRect();
+            const width = @min(680, viewport.w - 32);
+            const height = @min(490, viewport.h - 60);
+            var placement: dvui.Rect = .{
+                .x = (viewport.w - width) / 2,
+                .y = (viewport.h - height) / 2,
+                .w = width,
+                .h = height,
+            };
+            var modal = dvui.floatingWindow(@src(), .{
+                .modal = true,
+                .modal_alpha = 34,
+                .stay_above_parent_window = true,
+                .rect = &placement,
+                .resize = .none,
+                .window_avoid = .none,
+            }, .{
+                .corners = .all(10),
+                .padding = .all(8),
+                .label = .{ .text = "Settings" },
+            });
+            defer modal.deinit();
+
+            var title_row = dvui.box(@src(), .{ .dir = .horizontal }, .{
+                .expand = .horizontal,
+                .padding = .{ .x = 8, .w = 4, .h = 5 },
+                .border = .{ .h = 1 },
+            });
+            dvui.labelNoFmt(@src(), "Settings", .{}, .{ .font = theme.uiFont(.heading, 18), .gravity_y = 0.5 });
+            _ = dvui.spacer(@src(), .{ .expand = .horizontal });
+            if (chromeIcon(@src(), "Close Settings", .close, 6)) closeSettings();
+            title_row.deinit();
+
+            var tools_row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = .{ .y = 5, .h = 4 } });
+            var query = dvui.textEntry(@src(), .{ .text = .{ .buffer = &settings_query }, .placeholder = "Search settings" }, .{
+                .tab_index = 6,
+                .expand = .horizontal,
+                .gravity_y = 0.5,
+                .font = theme.uiFont(.body, 13),
+                .label = .{ .text = "Search settings" },
+            });
+            drawShapedQuery(query);
+            if (settings_needs_focus and settings_open) {
+                dvui.focusSubwindow(modal.data().id, null);
+                dvui.focusWidget(query.data().id, modal.data().id, null);
+                settings_needs_focus = false;
+            }
+            const search = query.textGet();
+            query.deinit();
+            for (std.enums.values(settings.Layer)) |layer| {
+                const name = if (layer == .user) "User" else "Workspace";
+                var data: dvui.WidgetData = undefined;
+                if (dvui.button(@src(), name, .{}, .{
+                    .id_extra = @intFromEnum(layer),
+                    .tab_index = 6,
+                    .gravity_y = 0.5,
+                    .label = .{ .text = format("{s} settings", .{name}) },
+                    .data_out = &data,
+                    .color_fill = fill(if (settings_scope == layer) theme.colors.accent_soft else theme.colors.chrome),
+                    .color_text = fill(if (settings_scope == layer) theme.colors.accent_text else theme.colors.muted),
+                }) and settings_scope != layer) {
+                    settings_scope = layer;
+                    settings_message = null;
+                    settings_baselines = .initFill(null);
+                }
+                if (data.accesskit_node()) |node| dvui.AccessKit.nodeSetSelected(node, settings_scope == layer);
+            }
+            tools_row.deinit();
+
+            const view = Host.settingsView(settings_scope);
+            const file_problem = view.file.read_error != null or view.file.diagnostics.len != 0;
+            const editable = view.file.path != null and !file_problem;
+            var file_bar = dvui.box(@src(), .{ .dir = .horizontal }, .{
+                .expand = .horizontal,
+                .padding = .{ .x = 5, .w = 5, .h = 4 },
+                .border = .{ .h = 1 },
+            });
+            statusLabel(@src(), if (view.file.path == null)
+                "Open a workspace to edit workspace settings."
+            else if (file_problem)
+                "Review the settings JSON before editing."
+            else if (settings_scope == .user)
+                "User settings"
+            else
+                "Workspace settings");
+            _ = dvui.spacer(@src(), .{ .expand = .horizontal });
+            if (view.file.path != null and (view.file.stamp != null or file_problem) and statusButton(
+                @src(),
+                "Open JSON",
+                "Open settings JSON in editor",
+                6,
+                null,
+            )) {
+                if (Host.openSettingsFile(settings_scope)) closeSettings() else settings_message = "Could not open the settings file.";
+            }
+            file_bar.deinit();
+
+            var content = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .padding = .{ .x = 6, .w = 6, .y = 5, .h = 5 } });
+            const SettingsRow = struct { key: settings.Key, title: []const u8, detail: []const u8 };
+            const rows = [_]SettingsRow{
+                .{ .key = .tab_size, .title = "Tab Size", .detail = "Number of columns per tab." },
+                .{ .key = .insert_spaces, .title = "Insert Spaces", .detail = "Use spaces when indenting with Tab." },
+                .{ .key = .font_size, .title = "Font Size", .detail = "Editor text size in points." },
+                .{ .key = .build_timeout_seconds, .title = "Build Timeout", .detail = "Time limit in seconds. Use 0 for no timeout." },
+            };
+            var matched = false;
+            for (rows) |row| {
+                const descriptor = settings.descriptors.get(row.key);
+                if (search.len != 0 and std.ascii.indexOfIgnoreCase(row.title, search) == null and
+                    std.ascii.indexOfIgnoreCase(descriptor.name, search) == null and
+                    std.ascii.indexOfIgnoreCase(row.detail, search) == null) continue;
+                matched = true;
+                drawSetting(view, row.key, row.title, row.detail, editable);
+            }
+            if (search.len == 0 and statusButton(@src(), "Color Theme…", "Preview a color theme", 6, null)) {
+                closeSettings();
+                openAppearance();
+            }
+            if (!matched) statusLabel(@src(), "No matching settings.");
+            content.deinit();
+            if (settings_message) |message| {
+                var data: dvui.WidgetData = undefined;
+                dvui.labelNoFmt(@src(), message, .{}, .{ .role = .status, .data_out = &data, .color_text = fill(theme.colors.accent_text) });
+                if (data.accesskit_node()) |node| dvui.AccessKit.nodeSetLive(node, dvui.AccessKit.Live.polite);
+            }
+        }
+
+        fn drawSetting(view: SettingsView, key: settings.Key, title: []const u8, detail: []const u8, editable: bool) void {
+            const descriptor = settings.descriptors.get(key);
+            const effective = view.effective.get(key);
+            const override = view.overrides.get(key);
+            const value = override orelse effective.value;
+            const allowed = settings_scope == .user or descriptor.scope == .workspace;
+            var row = dvui.box(@src(), .{ .dir = .horizontal }, .{
+                .id_extra = @as(usize, @intFromEnum(key)) * 2 + @intFromEnum(settings_scope),
+                .expand = .horizontal,
+                .padding = .{ .x = 5, .w = 5, .y = 5, .h = 5 },
+                .border = .{ .h = 1 },
+            });
+            defer row.deinit();
+            var description = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
+            dvui.labelNoFmt(@src(), title, .{}, .{ .font = theme.uiFont(.heading, 14) });
+            dvui.labelNoFmt(@src(), descriptor.name, .{}, .{ .font = theme.uiFont(.mono, 11), .color_text = fill(theme.colors.accent_text) });
+            dvui.labelNoFmt(@src(), detail, .{}, .{ .font = theme.uiFont(.body, 12), .color_text = fill(theme.colors.muted) });
+            const source = switch (effective.source) {
+                .default => "Default",
+                .user => "User",
+                .workspace => "Workspace",
+            };
+            const note = if (!allowed)
+                "Available in User settings."
+            else if (settings_scope == .user and effective.source == .workspace)
+                "Overridden by Workspace settings."
+            else
+                format("Source: {s}", .{source});
+            dvui.labelNoFmt(@src(), note, .{}, .{ .font = theme.uiFont(.body, 11), .color_text = fill(theme.colors.muted) });
+            description.deinit();
+
+            if (!editable or !allowed) {
+                const shown = switch (value) {
+                    .integer => |number| format("{d}", .{number}),
+                    .boolean => |flag| if (flag) "On" else "Off",
+                };
+                statusLabel(@src(), shown);
+                return;
+            }
+            switch (value) {
+                .integer => |number| {
+                    const baseline = settings_baselines.getPtr(key);
+                    const draft = settings_drafts.getPtr(key);
+                    if (baseline.* == null or baseline.*.? != number) {
+                        baseline.* = number;
+                        draft.* = number;
+                    }
+                    const range = descriptor.range.?;
+                    const result = dvui.textEntryNumber(@src(), i64, .{ .min = range.min, .max = range.max, .value = draft }, .{
+                        .label = .{ .text = title },
+                        .tab_index = 6,
+                        .gravity_y = 0.5,
+                        .min_size_content = .{ .w = 49 },
+                        .max_size_content = .size(.{ .w = 76, .h = 24 }),
+                        .font = theme.uiFont(.mono, 12),
+                    });
+                    const apply = statusButton(@src(), "Apply", format("Apply {s}", .{title}), 6, null);
+                    if (apply or result.enter_pressed) {
+                        switch (result.value) {
+                            .Valid => |selected_value| saveSetting(key, .{ .integer = selected_value }),
+                            else => settings_message = "Enter a whole number within the allowed range.",
+                        }
+                    }
+                },
+                .boolean => |flag| {
+                    var enabled = flag;
+                    if (dvui.checkbox(@src(), &enabled, if (enabled) "On" else "Off", .{
+                        .label = .{ .text = title },
+                        .gravity_y = 0.5,
+                        .tab_index = 6,
+                    })) saveSetting(key, .{ .boolean = enabled });
+                },
+            }
+            if (override != null and statusButton(@src(), "Reset", format("Reset {s} to inherited value", .{title}), 6, null))
+                saveSetting(key, null);
+        }
+
+        fn saveSetting(key: settings.Key, value: ?settings.Value) void {
+            settings_message = Host.writeSetting(settings_scope, key, value) orelse "Settings saved.";
+            dvui.refresh(null, @src(), null);
+        }
+
         fn openAppearance() void {
+            closeSettings();
             if (inspectorDrawerOpen()) toggleInspector();
             appearance_preview = appearance;
             appearance_needs_focus = true;
@@ -1937,6 +2190,7 @@ pub fn App(comptime Host: type) type {
 
         fn openPalette(mode: PaletteMode) void {
             closeAppearance(false);
+            closeSettings();
             palette_selection = 0;
             palette_previous_mode = null;
             palette_feedback = null;
@@ -2716,7 +2970,7 @@ fn compactDropdown(src: std.builtin.SourceLocation, title: []const u8, entries: 
     }
 }
 
-const Icon = enum { explorer, search, problems, output, close, document, zig, down, up, right, sidebar, panel, play, stop, inspector, function, shield, appearance, check };
+const Icon = enum { explorer, search, problems, output, close, document, zig, down, up, right, sidebar, panel, play, stop, inspector, function, shield, appearance, check, settings };
 
 fn chromeIcon(src: std.builtin.SourceLocation, title: []const u8, icon: Icon, index: u16) bool {
     return glyphButton(src, icon, .{
@@ -2815,6 +3069,10 @@ fn drawGlyph(rect: dvui.RectScale, icon: Icon, tint: dvui.ColorOrGradient) void 
             &.{ .{ 12, 4 }, .{ 14, 2 } },
         },
         .check => &.{&.{ .{ 2, 8 }, .{ 6, 12 }, .{ 14, 4 } }},
+        .settings => &.{
+            &.{ .{ 6, 2 }, .{ 10, 2 }, .{ 11, 5 }, .{ 14, 6 }, .{ 14, 10 }, .{ 11, 11 }, .{ 10, 14 }, .{ 6, 14 }, .{ 5, 11 }, .{ 2, 10 }, .{ 2, 6 }, .{ 5, 5 }, .{ 6, 2 } },
+            &.{ .{ 6, 7 }, .{ 7, 6 }, .{ 9, 6 }, .{ 10, 7 }, .{ 10, 9 }, .{ 9, 10 }, .{ 7, 10 }, .{ 6, 9 }, .{ 6, 7 } },
+        },
     };
     for (strokes) |points| {
         var path: dvui.Path.Builder = .init(dvui.currentWindow().lifo());

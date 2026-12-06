@@ -3238,6 +3238,38 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "19b1e61f-f4fd-4e42-82a4-242fa78855be",
+      "timestamp": "2026-12-06T22:20:03Z",
+      "kind": "implementation",
+      "summary": "Wire the native Settings view to validated layered configuration",
+      "intentTags": [
+        "Zig",
+        "DVUI",
+        "UI-fidelity",
+        "settings",
+        "Arabic"
+      ],
+      "conversation": "conversations/2026-12-06-22-20-03-19b1e61f-f4fd-4e42-82a4-242fa78855be.md",
+      "research": "researches/2026-12-06-22-20-03-19b1e61f-f4fd-4e42-82a4-242fa78855be.md",
+      "commands": "commands/2026-12-06-22-20-03-19b1e61f-f4fd-4e42-82a4-242fa78855be.md",
+      "artifacts": [],
+      "decisions": [
+        "Use the existing validated and stamped configuration save path",
+        "Expose the live settings in a searchable DVUI dialog"
+      ],
+      "verification": [
+        "Opened Settings by keyboard and from the status bar with the Arabic sample",
+        "Verified Workspace scope, filtering, numeric validation, live application and reset",
+        "Verified persisted JSON kept sibling data and restored the disposable fixture",
+        "A Zig regression test covered sibling preservation, inheritance and concurrent edits",
+        "Native shell, smoke, shaping and configuration checks passed"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }

@@ -16,6 +16,12 @@ admitting results from the new one.
 
 ## Core settings
 
+In the macOS app, open Settings with Command-Comma or the gear in the
+activity rail. Select User or Workspace to change tab size, insert
+spaces, font size, or the task timeout where permitted. The panel
+shows the effective source, and Reset removes the selected layer's
+override. Use Open JSON to edit the scoped file directly.
+
 | Key | Type | Default | Accepted values | Editable scopes |
 | --- | --- | --- | --- | --- |
 | `editor.tabSize` | Integer | `4` | `1`–`16` | User, workspace |

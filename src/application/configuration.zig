@@ -292,6 +292,39 @@ pub const Configuration = struct {
         return stamp;
     }
 
+    /// Change one value using the validated layer and its last observed stamp.
+    pub fn saveSetting(self: *Configuration, layer: settings.Layer, key: settings.Key, value: ?settings.Value) !void {
+        const resource: Resource = switch (layer) {
+            .user => .user_settings,
+            .workspace => .workspace_settings,
+        };
+        const file_view = self.file(resource);
+        if (file_view.path == null) return error.NoConfigurationResource;
+        if (file_view.read_error != null or file_view.diagnostics.len != 0) return error.InvalidExistingConfiguration;
+        var values = switch (layer) {
+            .user => self.settings.user,
+            .workspace => self.settings.workspace,
+        };
+        if (std.meta.eql(values.get(key), value)) return;
+        values.set(key, value);
+
+        var buffer: std.Io.Writer.Allocating = .init(self.allocator);
+        defer buffer.deinit();
+        var document: std.json.Stringify = .{ .writer = &buffer.writer, .options = .{ .whitespace = .indent_2 } };
+        try document.beginObject();
+        for (std.enums.values(settings.Key)) |setting| {
+            const present = values.get(setting) orelse continue;
+            try document.objectField(settings.descriptors.get(setting).name);
+            switch (present) {
+                .integer => |number| try document.write(number),
+                .boolean => |flag| try document.write(flag),
+            }
+        }
+        try document.endObject();
+        try buffer.writer.writeByte('\n');
+        _ = try self.save(resource, buffer.written(), file_view.stamp);
+    }
+
     fn install(self: *Configuration, resource: Resource, slot: *Slot, observation: Observation, stamp: ?ports.FileStamp) void {
         slot.stamp = stamp;
         slot.releaseRejected();
