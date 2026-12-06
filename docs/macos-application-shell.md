@@ -19,10 +19,14 @@ Open `zig-out/ui-spike/Zigide.app`. The bundle contains SDL3 and the bundled
 third-party notices. The packaging helper verifies the ad-hoc signature
 before producing `Zigide.zip`. Distribution signing is a later release task.
 
-Explorer opens a folder and lists open documents. Open File shows a bounded
-read-only UTF-8 preview. Output shows application messages and offers recovery
-records for inspection. Status toggles Output. F6 and Shift+F6 cycle the
-four named regions. Hiding Output while it has focus returns focus to Editor.
+The workbench uses the Ember palette. The toolbar opens the command palette
+and runs or cancels Zig Build. The activity rail brings Explorer, Search,
+Problems, and Output into focus. Open documents appear in the editor tab
+strip, which also offers Open File, Close, and Reload From Disk when needed.
+Output shows application messages and offers recovery records for inspection.
+The status bar shows the document position and toggles the workspace panel.
+F6 and Shift+F6 cycle Explorer, Editor, the visible panel, and Status. Hiding
+the panel while it has focus returns focus to Editor.
 
 Closing the window finishes the workspace close before hiding the application.
 Activation restores the window. Quit follows the application's shutdown

@@ -3011,6 +3011,68 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "014c1cad-edbf-41cf-aedc-54d038446b03",
+      "timestamp": "2026-12-06T15:56:24Z",
+      "kind": "implementation",
+      "summary": "Port the first native workbench slice and test the Arabic build workflow",
+      "intentTags": [
+        "Zig",
+        "DVUI",
+        "macOS",
+        "Arabic",
+        "accessibility"
+      ],
+      "conversation": "conversations/2026-12-06-15-56-24-014c1cad-edbf-41cf-aedc-54d038446b03.md",
+      "research": "researches/2026-12-06-15-56-24-014c1cad-edbf-41cf-aedc-54d038446b03.md",
+      "commands": "commands/2026-12-06-15-56-24-014c1cad-edbf-41cf-aedc-54d038446b03.md",
+      "artifacts": [],
+      "decisions": [
+        "Use the prototype's Ember palette and retain the existing native editor and workspace services",
+        "Keep extension compatibility work separate"
+      ],
+      "verification": [
+        "Repository check, native shell smoke and native Arabic shaping passed",
+        "On the signed app, keyboard and VoiceOver activation completed the Arabic edit, failing build, diagnostic navigation and successful rebuild",
+        "Tab switching and panel visibility passed",
+        "VoiceOver and the input source were restored and compared against their initial state",
+        "Kana input reached the editor as committed text. Cancellation of marked text was not observed at record creation."
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
+    },
+    {
+      "timestamp": "2026-12-06T16:20:41Z",
+      "id": "cade3eec-4476-4b03-86c8-96ef7fc7c2cf",
+      "kind": "verification",
+      "summary": "Verify live Kana cancellation on the signed workbench build",
+      "intentTags": [
+        "macOS",
+        "IME",
+        "Kana",
+        "verification"
+      ],
+      "conversation": "conversations/2026-12-06-16-20-41-cade3eec-4476-4b03-86c8-96ef7fc7c2cf.md",
+      "research": "researches/2026-12-06-16-20-41-cade3eec-4476-4b03-86c8-96ef7fc7c2cf.md",
+      "commands": "commands/2026-12-06-16-20-41-cade3eec-4476-4b03-86c8-96ef7fc7c2cf.md",
+      "artifacts": [],
+      "decisions": [
+        "Use the approved CoreGraphics probe with the Mac's existing input-source shortcut and scope keys to the foreground test app"
+      ],
+      "verification": [
+        "Observed a live Kana mark with the saved Arabic bytes intact",
+        "Escape cleared the mark and a new keystroke produced a fresh mark",
+        "Return committed the new Kana, undo restored the buffer, and the saved Arabic file matched byte for byte",
+        "Original input and VoiceOver state matched the pre-test state",
+        "Signed app and repository build had identical executable bytes after removing signatures from disposable copies"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }

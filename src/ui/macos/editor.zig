@@ -2,6 +2,7 @@
 //! events are committed text. Both use the same focused application editor.
 const std = @import("std");
 const dvui = @import("dvui");
+const theme = @import("theme.zig");
 const ui = @import("ui");
 const actions = ui.editor;
 const c = dvui.backend.c;
@@ -160,7 +161,7 @@ pub fn draw(
     state.scroll.virtual_size.h = @as(f32, @floatFromInt(line_count)) * line_height;
     var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &state.scroll }, .{
         .expand = .both,
-        .color_fill = .{ .color = .{ .r = 22, .g = 29, .b = 39, .a = 255 } },
+        .color_fill = .{ .color = theme.editor },
     });
     defer scroll.deinit();
     const clip = scroll.scroll.?.data().contentRectScale();
@@ -522,7 +523,7 @@ fn paint(
     var complete = snapshot.first == 0 and rows.len == line_count and state.column == 0;
     const selection_start = @min(current.anchor, current.caret);
     const selection_end = @max(current.anchor, current.caret);
-    const selection_color: dvui.Color = if (focused) .{ .r = 49, .g = 94, .b = 169, .a = 255 } else .{ .r = 67, .g = 78, .b = 96, .a = 255 };
+    const selection_color = if (focused) theme.selection else theme.accent_soft;
     state.accessibility.clearRetainingCapacity();
     state.ax_cursor = null;
     for (snapshot.lines, rows, snapshot.first..) |line, row, index| {
@@ -578,7 +579,7 @@ fn paint(
             clip.rectToPhysical(newline).fill(.square, .{ .color = .{ .color = selection_color } });
         }
         const ak_options: ?AX.TextRunOptions = if (run) |node| .{ .node_id = node.data().id, .node_parent_id = wd.id, .controlling_widget_id = wd.id, .line = index, .byte_offset = byte_offset } else null;
-        const foreground: dvui.Color = .{ .r = 224, .g = 231, .b = 240, .a = 255 };
+        const foreground = theme.text;
         if (row.shaped) |shaped| {
             for (try shaped.boxes(win.arena(), from, to)) |span| {
                 const selected_rect: dvui.Rect.Physical = .{ .x = scale.r.x + span.left + 2, .y = scale.r.y, .w = span.right - span.left, .h = scale.r.h };
@@ -604,7 +605,7 @@ fn paint(
             const caret: dvui.Rect = .{ .x = x, .y = rect.y, .w = 1.5, .h = height };
             hover_anchor = caret;
             const on_screen = clip.rectToPhysical(caret);
-            const caret_color: dvui.Color = if (focused) .{ .r = 135, .g = 191, .b = 255, .a = 255 } else .{ .r = 123, .g = 133, .b = 147, .a = 255 };
+            const caret_color = if (focused) theme.text else theme.muted;
             on_screen.fill(.square, .{ .color = .{ .color = caret_color } });
             if (!focused) continue;
             dvui.wantTextInput(on_screen.toNatural());
@@ -614,8 +615,8 @@ fn paint(
                 var mark_rect = caret;
                 mark_rect.w = @max(2, marked_font.textSize(mark).w + 4);
                 const mark_screen = clip.rectToPhysical(mark_rect);
-                mark_screen.fill(.square, .{ .color = .{ .color = .{ .r = 38, .g = 62, .b = 95, .a = 255 } } });
-                try dvui.renderText(.{ .font = marked_font, .text = mark, .rs = .{ .r = mark_screen, .s = clip.s }, .color = .white });
+                mark_screen.fill(.square, .{ .color = .{ .color = theme.selection } });
+                try dvui.renderText(.{ .font = marked_font, .text = mark, .rs = .{ .r = mark_screen, .s = clip.s }, .color = theme.text });
             }
         }
     }

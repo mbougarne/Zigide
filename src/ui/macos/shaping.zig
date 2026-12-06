@@ -71,6 +71,10 @@ pub const Line = struct {
         return create(text, size, .natural);
     }
 
+    pub fn fileName(text: []const u8, size: f32) !Line {
+        return create(text, size, .left_to_right);
+    }
+
     pub fn source(text: []const u8, size: f32) !Line {
         // Zig's comment marker belongs before its body at the source margin.
         const trimmed = std.mem.trimStart(u8, text, " \t");

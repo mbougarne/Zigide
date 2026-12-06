@@ -23,6 +23,8 @@ pub fn visibleLines(total: usize, scroll_y: f32, height: f32, line_height: f32) 
 
 pub const Rect = struct { x: f32 = 0, y: f32 = 0, w: f32, h: f32 };
 pub const Layout = struct {
+    title: Rect,
+    rail: Rect,
     explorer: Rect,
     editor: Rect,
     panel: ?Rect,
@@ -35,16 +37,21 @@ pub const Layout = struct {
     pub fn computeWithPanel(width: f32, height: f32, panel_visible: bool, panel_height: f32) Layout {
         const w = @max(0, width);
         const h = @max(0, height);
-        const sidebar = @min(w * 0.34, std.math.clamp(w * 0.24, 144, 236));
-        const status = @min(h, 32);
-        const content = h - status;
+        const title = @min(h, 44);
+        const status = @min(h - title, 26);
+        const content = h - title - status;
+        const rail = @min(w, 48);
+        const sidebar = @min(w - rail, std.math.clamp(w * 0.24, 144, 248));
+        const center = rail + sidebar;
         const fraction: f32 = if (panel_height > 146) 0.42 else 1.0 / 3.0;
         const output = if (panel_visible) @min(content * fraction, panel_height) else 0;
         return .{
-            .explorer = .{ .w = sidebar, .h = content },
-            .editor = .{ .x = sidebar, .w = w - sidebar, .h = content - output },
-            .panel = if (panel_visible) .{ .x = sidebar, .y = content - output, .w = w - sidebar, .h = output } else null,
-            .status = .{ .y = content, .w = w, .h = status },
+            .title = .{ .w = w, .h = title },
+            .rail = .{ .y = title, .w = rail, .h = content },
+            .explorer = .{ .x = rail, .y = title, .w = sidebar, .h = content },
+            .editor = .{ .x = center, .y = title, .w = w - center, .h = content - output },
+            .panel = if (panel_visible) .{ .x = center, .y = title + content - output, .w = w - center, .h = output } else null,
+            .status = .{ .y = title + content, .w = w, .h = status },
         };
     }
 };
@@ -133,15 +140,20 @@ pub const Queue = struct {
 test "shell regions partition the viewport at narrow and wide scales" {
     for ([_][2]f32{ .{ 0, 0 }, .{ 640, 400 }, .{ 850, 700 }, .{ 2200, 1520 } }) |size| {
         const layout = Layout.compute(size[0], size[1], true);
-        try std.testing.expectEqual(layout.explorer.w, layout.editor.x);
-        try std.testing.expectEqual(layout.editor.h, layout.panel.?.y);
+        try std.testing.expectEqual(layout.title.h, layout.rail.y);
+        try std.testing.expectEqual(layout.title.h, layout.explorer.y);
+        try std.testing.expectEqual(layout.title.h, layout.editor.y);
+        try std.testing.expectEqual(layout.rail.w, layout.explorer.x);
+        try std.testing.expectEqual(layout.explorer.x + layout.explorer.w, layout.editor.x);
+        try std.testing.expectEqual(layout.editor.y + layout.editor.h, layout.panel.?.y);
+        try std.testing.expectEqual(layout.editor.x, layout.panel.?.x);
         try std.testing.expectEqual(layout.panel.?.y + layout.panel.?.h, layout.status.y);
         try std.testing.expectEqual(size[0], layout.editor.x + layout.editor.w);
         try std.testing.expectEqual(size[1], layout.status.y + layout.status.h);
         const expanded = Layout.compute(size[0], size[1], false);
         try std.testing.expectEqual(layout.explorer, expanded.explorer);
         try std.testing.expectEqual(layout.status, expanded.status);
-        try std.testing.expectEqual(layout.status.y, expanded.editor.h);
+        try std.testing.expectEqual(layout.status.y, expanded.editor.y + expanded.editor.h);
     }
 }
 
