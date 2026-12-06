@@ -3043,6 +3043,36 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "timestamp": "2026-12-06T16:20:41Z",
+      "id": "cade3eec-4476-4b03-86c8-96ef7fc7c2cf",
+      "kind": "verification",
+      "summary": "Verify live Kana cancellation on the signed workbench build",
+      "intentTags": [
+        "macOS",
+        "IME",
+        "Kana",
+        "verification"
+      ],
+      "conversation": "conversations/2026-12-06-16-20-41-cade3eec-4476-4b03-86c8-96ef7fc7c2cf.md",
+      "research": "researches/2026-12-06-16-20-41-cade3eec-4476-4b03-86c8-96ef7fc7c2cf.md",
+      "commands": "commands/2026-12-06-16-20-41-cade3eec-4476-4b03-86c8-96ef7fc7c2cf.md",
+      "artifacts": [],
+      "decisions": [
+        "Use the approved CoreGraphics probe with the Mac's existing input-source shortcut and scope keys to the foreground test app"
+      ],
+      "verification": [
+        "Observed a live Kana mark with the saved Arabic bytes intact",
+        "Escape cleared the mark and a new keystroke produced a fresh mark",
+        "Return committed the new Kana, undo restored the buffer, and the saved Arabic file matched byte for byte",
+        "Original input and VoiceOver state matched the pre-test state",
+        "Signed app and repository build had identical executable bytes after removing signatures from disposable copies"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }
