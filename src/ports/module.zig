@@ -2,6 +2,7 @@
 const std = @import("std");
 const foundation = @import("foundation");
 pub const diagnostics = @import("diagnostics.zig");
+pub const extension_packages = @import("extension_packages.zig");
 
 pub const Error = error{ NotFound, AccessDenied, Unavailable, OutOfMemory, Cancelled, Pending, DeadlineExceeded, InvalidRequest, Busy };
 pub const Request = struct {

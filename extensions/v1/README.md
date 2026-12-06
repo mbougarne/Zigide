@@ -77,10 +77,32 @@ no manifest-controlled interpreter or shell.
 | Mach-O with only x86_64 code | Unavailable on the native target. |
 | Entrypoint identity changed after validation | Reject until the package is revalidated. |
 
-Filesystem-dependent rows are acceptance cases for
-[discovery](../../tickets/extension-discovery-and-validation.md#zit-157-validate-extension-package-paths)
-and [launch](../../tickets/extension-supervisor.md#zit-162-launch-extension-processes-with-a-restricted-environment).
-The JSON fixture suite checks the portable path syntax in this phase.
+## Local discovery on macOS
+
+Run `zig build run -- zigide.extensions.list` to inspect packages under
+`~/Library/Application Support/Zigide/Extensions`. Pass an absolute directory
+as the last argument to include an explicit development root. A root's
+immediate subdirectories are the package candidates. Discovery omits hidden
+entries and reports symbolic links at candidate locations as unsafe.
+
+Development packages appear first, then user packages. Within each root,
+discovery sorts candidates by directory name. A single valid development
+package takes precedence over all user packages with that ID. A tie at the
+highest precedence makes every valid copy of that ID unavailable. Invalid
+or incompatible packages remain inspectable and do not take precedence.
+
+Missing and unavailable roots get their own diagnostic. Discovery accepts
+up to 128 directory entries per root, including entries it would otherwise
+skip. In an oversized root it reports the limit and continues with the other
+root. Package failures show their source, directory name, and a specific
+reason. The index contains validated contributions, activation events,
+and file identities. Rescanning replaces the snapshot. Opening the catalog
+does not start a process or load a library.
+
+On macOS arm64, `zig build extension-preflight -Dzls=/absolute/path/to/zls`
+checks filesystem packages and the Arabic Zig sample. The
+[supervisor phase](../../tickets/extension-supervisor.md#zit-162-launch-extension-processes-with-a-restricted-environment)
+covers launch-time revalidation and approval.
 
 ## Framing and negotiation
 

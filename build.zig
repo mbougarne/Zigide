@@ -220,9 +220,14 @@ pub fn build(b: *std.Build) void {
     const protocol_child_module = b.createModule(.{ .root_source_file = b.path("tests/fixtures/protocol_child.zig"), .target = target, .optimize = optimize });
     protocol_child_module.addImport("adapters", modules.get("adapters").?);
     const protocol_child = b.addExecutable(.{ .name = "protocol-child", .root_module = protocol_child_module });
+    const extension_probe = b.addExecutable(.{
+        .name = "extension-discovery-probe",
+        .root_module = b.createModule(.{ .root_source_file = b.path("tests/fixtures/extension_probe.zig"), .target = target, .optimize = optimize }),
+    });
     const integration_options = b.addOptions();
     integration_options.addOptionPath("protocol_child", protocol_child.getEmittedBin());
     integration_options.addOptionPath("zigide_executable", zigide.getEmittedBin());
+    integration_options.addOptionPath("extension_probe", extension_probe.getEmittedBin());
     const integration_module = b.createModule(.{
         .root_source_file = b.path("tests/integration.zig"),
         .target = target,
@@ -236,6 +241,7 @@ pub fn build(b: *std.Build) void {
     integration_module.addImport("ports", modules.get("ports").?);
     integration_module.addImport("workspace", modules.get("workspace").?);
     integration_module.addAnonymousImport("arabic_sample", .{ .root_source_file = b.path("tests/fixtures/zig-work-loop/src/نص.zig") });
+    integration_module.addAnonymousImport("extension_fixtures", .{ .root_source_file = b.path("extensions/v1/fixtures.json") });
     const integration_tests = b.addTest(.{ .root_module = integration_module });
     const run_integration_tests = b.addRunArtifact(integration_tests);
     run_integration_tests.setCwd(b.path("."));

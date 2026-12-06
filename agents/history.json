@@ -2861,6 +2861,44 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "70d8ebb1-161e-4b93-a324-9996cf4c9e96",
+      "timestamp": "2026-12-06T12:45:45Z",
+      "kind": "extension-discovery-and-validation",
+      "summary": "Discover and validate local extension packages with an immutable Zig catalog",
+      "intentTags": [
+        "Zig",
+        "extensions",
+        "discovery",
+        "macOS",
+        "Arabic"
+      ],
+      "conversation": "conversations/2026-12-06-12-45-45-70d8ebb1-161e-4b93-a324-9996cf4c9e96.md",
+      "research": "researches/2026-12-06-12-45-45-70d8ebb1-161e-4b93-a324-9996cf4c9e96.md",
+      "commands": "commands/2026-12-06-12-45-45-70d8ebb1-161e-4b93-a324-9996cf4c9e96.md",
+      "artifacts": [
+        "src/application/extension_discovery.zig",
+        "src/application/extension_manifest.zig",
+        "src/adapters/extension_packages.zig",
+        "src/adapters/extension_macho.zig",
+        "tests/extension_discovery.zig",
+        "tickets/extension-discovery-and-validation.md"
+      ],
+      "decisions": [
+        "Resolve package precedence after validation",
+        "Inspect native binary metadata with read-only handles",
+        "Expose the catalog through the headless CLI"
+      ],
+      "verification": [
+        "210 repository and extension preflight tests passed on Apple silicon",
+        "Arabic labels and filename metadata were preserved and the package probe left no launch marker",
+        "Pinned ZLS passed the Arabic work loop and lifecycle checks"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }

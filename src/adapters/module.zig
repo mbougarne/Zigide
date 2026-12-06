@@ -22,6 +22,7 @@ test {
 
 pub const LocalResources = @import("local_resources.zig").LocalResources;
 pub const LocalTree = @import("local_tree.zig").LocalTree;
+pub const LocalExtensionPackages = @import("extension_packages.zig").LocalExtensionPackages;
 pub const LocalBuild = @import("local_build.zig");
 pub const ZlsExecutable = @import("zls_executable.zig");
 pub const LspClient = @import("lsp_client.zig").Client;
