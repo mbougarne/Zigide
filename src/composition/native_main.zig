@@ -235,6 +235,14 @@ const State = struct {
                 const self_ptr: *State = @ptrCast(@alignCast(raw));
                 return self_ptr.workspace.session.root != null and self_ptr.pending == null and !self_ptr.workbench.approval;
             }
+            fn appearance(raw: *anyopaque, _: application.CommandArguments, _: foundation.cancellation.Token) !void {
+                const self_ptr: *State = @ptrCast(@alignCast(raw));
+                self_ptr.pending_workbench = .appearance;
+            }
+            fn toggleAppearance(raw: *anyopaque, _: application.CommandArguments, _: foundation.cancellation.Token) !void {
+                const self_ptr: *State = @ptrCast(@alignCast(raw));
+                self_ptr.pending_workbench = .toggle_appearance;
+            }
         };
         _ = try self.context.commands.register("zigide.file.open", .{ .context = self, .title = "Open File…", .call = Nav.openFile });
         _ = try self.context.commands.register("zigide.folder.open", .{ .context = self, .title = "Open Folder…", .call = Nav.openFolder });
@@ -245,6 +253,8 @@ const State = struct {
         _ = try self.context.commands.register("zigide.language.show", .{ .context = self, .title = "Show Language Server", .call = Nav.language, .enabled = Nav.hasWorkspace });
         _ = try self.context.commands.register("zigide.workspace.problems", .{ .context = self, .title = "Show Problems", .call = Nav.problems, .enabled = Nav.hasWorkspace });
         _ = try self.context.commands.register("zigide.workspace.output", .{ .context = self, .title = "Show Output", .call = Nav.output, .enabled = Nav.hasWorkspace });
+        _ = try self.context.commands.register("zigide.theme.select", .{ .context = self, .title = "Color Theme…", .call = Nav.appearance });
+        _ = try self.context.commands.register("zigide.theme.toggle", .{ .context = self, .title = "Toggle Light and Dark Theme", .call = Nav.toggleAppearance });
         inline for (std.enums.values(Lsp.Feature)) |feature| {
             const Command = struct {
                 fn enabled(raw: *anyopaque) bool {
@@ -955,6 +965,8 @@ const Host = struct {
             .find => "zigide.workspace.find",
             .build => "zigide.workspace.build",
             .references => language_commands.get(.references).id,
+            .appearance => "zigide.theme.select",
+            .toggle_appearance => "zigide.theme.toggle",
             .language => "zigide.language.show",
             .hover => language_commands.get(.hover).id,
             .format => language_commands.get(.formatting).id,

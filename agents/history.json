@@ -3206,6 +3206,38 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "80a62bae-f930-4312-a1ba-d2e9eaf84c9d",
+      "timestamp": "2026-12-06T22:04:27Z",
+      "kind": "implementation",
+      "summary": "Port the prototype workbench color palettes and live preview to Zig and DVUI",
+      "intentTags": [
+        "Zig",
+        "DVUI",
+        "UI-fidelity",
+        "Arabic",
+        "appearance"
+      ],
+      "conversation": "conversations/2026-12-06-22-04-27-80a62bae-f930-4312-a1ba-d2e9eaf84c9d.md",
+      "research": "researches/2026-12-06-22-04-27-80a62bae-f930-4312-a1ba-d2e9eaf84c9d.md",
+      "commands": "commands/2026-12-06-22-04-27-80a62bae-f930-4312-a1ba-d2e9eaf84c9d.md",
+      "artifacts": [],
+      "decisions": [
+        "Use the prototype palettes for both custom and standard DVUI widgets",
+        "Apply macOS appearance only to the Zigide window",
+        "Keep the selected theme in the running session"
+      ],
+      "verification": [
+        "Compared the browser and signed native app using the same Arabic source",
+        "Verified Paper preview, Escape restoration, Midnight confirmation, Daylight selection, Match System and the light-dark shortcut",
+        "The native appearance screenshot was limited to the window thumbnail",
+        "Configuration tests, native shell build, smoke, and Arabic shaping checks passed"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }

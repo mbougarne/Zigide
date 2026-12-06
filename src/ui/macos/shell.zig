@@ -15,6 +15,7 @@ extern fn zigide_watch_escape(*anyopaque, *const fn () callconv(.c) bool) ?*anyo
 extern fn zigide_unwatch_escape(?*anyopaque) void;
 extern fn zigide_discard_marked_text(?*anyopaque) void;
 extern fn zigide_configure_titlebar(*anyopaque) void;
+extern fn zigide_set_window_appearance(*anyopaque, bool) void;
 extern fn zigide_titlebar_inset(*anyopaque) f32;
 
 pub const panic = dvui.App.panic;
@@ -23,7 +24,7 @@ pub const Intent = union(enum) { close, quit, document: u64, reload: u64 };
 pub const Choice = enum { cancel, save, discard };
 pub const BuildChoice = enum { cancel, saved, save };
 pub const Pick = enum { folder, file, zls };
-pub const WorkAction = enum { find, build, language, hover, format, problems, output, references };
+pub const WorkAction = enum { find, build, language, hover, format, problems, output, references, appearance, toggle_appearance };
 const Panel = enum { problems, output, tasks, references, search, language };
 const PaletteMode = enum {
     files,
@@ -230,6 +231,10 @@ pub fn App(comptime Host: type) type {
         var selected_task: usize = 0;
         var outline_query: [256]u8 = @splat(0);
         var outline_refresh = false;
+        var appearance: theme.Choice = .ember;
+        var appearance_preview: ?theme.Choice = null;
+        var appearance_needs_focus = false;
+        var displayed_appearance: theme.Palette = .ember;
         var search_query: [ui_mod.work_loop.max_query]u8 = @splat(0);
         var symbol_query: [256]u8 = @splat(0);
         var completion_filter: [256]u8 = @splat(0);
@@ -260,7 +265,7 @@ pub fn App(comptime Host: type) type {
                 .size = .{ .w = 1060, .h = 690 },
                 .min_size = .{ .w = ui.minimum_width, .h = ui.minimum_height },
                 .persist_window_geometry = false,
-                .window_init_options = .{ .theme = theme.ember, .keybinds_zoom = true },
+                .window_init_options = .{ .theme = theme.make(.ember), .keybinds_zoom = true },
                 .hidden = Host.smoke(),
             };
         }
@@ -358,7 +363,9 @@ pub fn App(comptime Host: type) type {
                         event.handled = true;
                     },
                     .key => |e| if (!event.handled and e.action == .down) {
-                        if (palette_open and e.code == .escape and !e.mod.command() and !e.mod.alt() and !e.mod.control()) {
+                        if (!e.mod.command() and !e.mod.alt() and !e.mod.control() and appearanceKey(e.code)) {
+                            event.handled = true;
+                        } else if (palette_open and e.code == .escape and !e.mod.command() and !e.mod.alt() and !e.mod.control()) {
                             if (palette_pending != null) palette_message = "Command cancelled";
                             closePalette();
                             event.handled = true;
@@ -456,6 +463,12 @@ pub fn App(comptime Host: type) type {
                     .output => {
                         showPanel(.output);
                         move_focus = true;
+                    },
+                    .appearance => openAppearance(),
+                    .toggle_appearance => {
+                        closeAppearance(false);
+                        appearance = if (displayed_appearance.dark()) .daylight else .ember;
+                        dvui.refresh(null, @src(), null);
                     },
                     .language, .references => {
                         showPanel(if (action == .references) .references else .language);
@@ -600,6 +613,13 @@ pub fn App(comptime Host: type) type {
         }
 
         fn draw(model: Model, window: *c.SDL_Window) !void {
+            const system_dark = (dvui.currentWindow().backend.preferredColorScheme() orelse .dark) == .dark;
+            const requested_appearance = (appearance_preview orelse appearance).palette(system_dark);
+            if (requested_appearance != displayed_appearance) {
+                displayed_appearance = requested_appearance;
+                theme.apply(displayed_appearance);
+                if (cocoa_window) |native| zigide_set_window_appearance(native, displayed_appearance.dark());
+            }
             const viewport = dvui.windowRect();
             const layout = ui.Layout.computeWorkbench(viewport.w, viewport.h, .{
                 .explorer_visible = focus.explorer_visible,
@@ -632,7 +652,7 @@ pub fn App(comptime Host: type) type {
             drawActivityRail(layout.rail);
             if (layout.explorer.w > 0) drawExplorer(model, window, layout.explorer);
             const drawer = layout.inspector != null and viewport.w < ui.inspector_breakpoint;
-            try drawEditor(model, window, layout.editor, !prompted and !palette_open and !drawer);
+            try drawEditor(model, window, layout.editor, !prompted and !palette_open and appearance_preview == null and !drawer);
             if (layout.panel) |rect| drawPanel(model, window, rect);
             drawStatus(model, layout.status);
             if (layout.inspector) |rect| drawInspector(model, rect, drawer);
@@ -650,6 +670,8 @@ pub fn App(comptime Host: type) type {
                 drawExtensionTasks(model.extension_tasks, model.extension_task_source);
             } else if (palette_open) {
                 drawPalette(model);
+            } else if (appearance_preview) |preview| {
+                drawAppearance(preview, system_dark);
             } else if (move_focus) {
                 if (anchors.get(focus.region)) |id| {
                     dvui.focusWidget(id, null, null);
@@ -673,7 +695,7 @@ pub fn App(comptime Host: type) type {
             var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{
                 .rect = dvuiRect(rect),
                 .background = true,
-                .color_fill = fill(theme.chrome),
+                .color_fill = fill(theme.colors.chrome),
                 .border = .{ .h = 1 },
                 .padding = .{ .x = inset, .w = 8 },
                 .label = .{ .text = "Workbench toolbar" },
@@ -687,20 +709,20 @@ pub fn App(comptime Host: type) type {
                 .padding = .{ .x = 7, .w = 7, .y = 5, .h = 5 },
                 .border = .{},
                 .margin = .{ .w = 9 },
-                .color_fill = fill(theme.chrome),
+                .color_fill = fill(theme.colors.chrome),
                 .label = .{ .text = if (model.workspace) |name| format("Open Workspace, current workspace {s}", .{name}) else "Open Workspace" },
             });
             workspace.processEvents();
             workspace.drawBackground();
             var identity = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both });
-            smallGlyph(@src(), .zig, theme.accent_text, 16);
+            smallGlyph(@src(), .zig, theme.colors.accent_text, 16);
             shapedLabel(@src(), short(model.workspace orelse "Zigide", if (rect.w < 800) 12 else 20), .{
                 .gravity_y = 0.5,
                 .margin = .{ .x = 6, .w = 7 },
                 .font = theme.uiFont(.heading, 13),
                 .role = .none,
             });
-            smallGlyph(@src(), .down, theme.muted, 12);
+            smallGlyph(@src(), .down, theme.colors.muted, 12);
             identity.deinit();
             workspace.drawFocus();
             const pick_workspace = workspace.clicked();
@@ -717,26 +739,26 @@ pub fn App(comptime Host: type) type {
                 .margin = .{ .w = 10 },
                 .border = .all(1),
                 .label = .{ .text = "Quick Open, Command P" },
-                .color_fill = fill(theme.sunken),
+                .color_fill = fill(theme.colors.sunken),
             });
             command.processEvents();
             command.drawBackground();
             var search = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both });
-            smallGlyph(@src(), .search, theme.muted, 14);
+            smallGlyph(@src(), .search, theme.colors.muted, 14);
             dvui.labelNoFmt(@src(), if (rect.w < 800) "Search workbench" else "Search files, symbols and commands…", .{}, .{
                 .margin = .{ .x = 6 },
                 .gravity_y = 0.5,
                 .font = theme.uiFont(.body, 12),
-                .color_text = fill(theme.muted),
+                .color_text = fill(theme.colors.muted),
                 .role = .none,
             });
             _ = dvui.spacer(@src(), .{ .expand = .horizontal });
             dvui.labelNoFmt(@src(), "Cmd P", .{}, .{
                 .gravity_y = 0.5,
                 .font = theme.uiFont(.mono, 11),
-                .color_text = fill(theme.muted),
+                .color_text = fill(theme.colors.muted),
                 .background = true,
-                .color_fill = fill(theme.raised),
+                .color_fill = fill(theme.colors.raised),
                 .border = .all(1),
                 .padding = .{ .x = 4, .w = 4, .y = 2, .h = 2 },
                 .role = .none,
@@ -757,8 +779,8 @@ pub fn App(comptime Host: type) type {
                     .margin = .{ .w = 8 },
                     .font = theme.uiFont(.heading, 12),
                     .label = .{ .text = if (model.build_running) "Cancel Zig task" else "Run selected Zig task" },
-                    .color_fill = fill(theme.accent),
-                    .color_text = fill(theme.on_accent),
+                    .color_fill = fill(theme.colors.accent),
+                    .color_text = fill(theme.colors.on_accent),
                 })) {
                     if (model.build_running) Host.cancelBuild() else runTask(@enumFromInt(selected_task));
                 }
@@ -770,6 +792,7 @@ pub fn App(comptime Host: type) type {
             }
             if (chromeIcon(@src(), if (focus.panel_visible) "Hide Bottom Panel" else "Show Bottom Panel", .panel, 1)) togglePanel();
             if (chromeIcon(@src(), if (focus.inspector_visible) "Hide Inspector" else "Show Inspector", .inspector, 1)) toggleInspector();
+            if (chromeIcon(@src(), format("Choose Color Theme, {s}", .{displayed_appearance.name()}), .appearance, 1)) openAppearance();
         }
 
         fn runTask(task: ui.ZigTask) void {
@@ -798,7 +821,7 @@ pub fn App(comptime Host: type) type {
         }
 
         fn drawActivityRail(rect: ui.Rect) void {
-            var rail = regionBox(@src(), "Workbench views", rect, theme.chrome, .all(6), .{ .w = 1 });
+            var rail = regionBox(@src(), "Workbench views", rect, theme.colors.chrome, .all(6), .{ .w = 1 });
             defer rail.deinit();
             if (iconButton(@src(), "Focus Explorer", .explorer, 1)) {
                 focus.explorer_visible = true;
@@ -811,7 +834,7 @@ pub fn App(comptime Host: type) type {
         }
 
         fn drawExplorer(model: Model, window: *c.SDL_Window, rect: ui.Rect) void {
-            var box = regionBox(@src(), "Explorer", rect, theme.sidebar, .{}, .{ .w = 1 });
+            var box = regionBox(@src(), "Explorer", rect, theme.colors.sidebar, .{}, .{ .w = 1 });
             defer box.deinit();
             {
                 var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{
@@ -824,12 +847,12 @@ pub fn App(comptime Host: type) type {
                     .gravity_y = 0.5,
                     .padding = .{ .x = 2 },
                     .font = theme.uiFont(.heading, 11),
-                    .color_text = fill(theme.muted),
+                    .color_text = fill(theme.colors.muted),
                 });
                 _ = dvui.spacer(@src(), .{ .expand = .horizontal });
                 if (anchorButton(@src(), .explorer, "Open Folder…", 1)) pick(.folder, window);
             }
-            var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .color_fill = fill(theme.sidebar) });
+            var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .color_fill = fill(theme.colors.sidebar) });
             defer scroll.deinit();
             if (model.files.len != 0) {
                 sectionLabel(@src(), format("OPEN EDITORS  {d}", .{model.files.len}));
@@ -884,7 +907,7 @@ pub fn App(comptime Host: type) type {
         }
 
         fn drawEditor(model: Model, window: *c.SDL_Window, rect: ui.Rect, allow_input: bool) !void {
-            var box = regionBox(@src(), "Editor", rect, theme.editor, .{}, .{});
+            var box = regionBox(@src(), "Editor", rect, theme.colors.editor, .{}, .{});
             defer box.deinit();
             drawEditorTabs(model, window);
             if (Host.cursor()) |current| {
@@ -899,7 +922,7 @@ pub fn App(comptime Host: type) type {
                 .gravity_x = 0.5,
                 .gravity_y = 0.5,
                 .font = theme.uiFont(.heading, 16),
-                .color_text = fill(theme.muted),
+                .color_text = fill(theme.colors.muted),
             });
         }
 
@@ -919,7 +942,7 @@ pub fn App(comptime Host: type) type {
                 .gravity_y = 0.5,
                 .padding = .{},
                 .font = theme.uiFont(.body, 12),
-                .color_text = fill(theme.muted),
+                .color_text = fill(theme.colors.muted),
                 .label = .{ .text = local },
             }, .file_name);
         }
@@ -929,7 +952,7 @@ pub fn App(comptime Host: type) type {
                 .expand = .horizontal,
                 .min_size_content = .{ .h = 36 },
                 .background = true,
-                .color_fill = fill(theme.chrome),
+                .color_fill = fill(theme.colors.chrome),
                 .border = .{ .h = 1 },
             });
             defer bar.deinit();
@@ -951,8 +974,8 @@ pub fn App(comptime Host: type) type {
                         .corners = .square,
                         .border = if (active_tab) .{ .y = 2 } else .{ .w = 1 },
                         .min_size_content = .{ .h = 26 },
-                        .color_fill = fill(if (active_tab) theme.editor else theme.chrome),
-                        .color_border = if (active_tab) fill(theme.accent) else null,
+                        .color_fill = fill(if (active_tab) theme.colors.editor else theme.colors.chrome),
+                        .color_border = if (active_tab) fill(theme.colors.accent) else null,
                         .label = .{ .text = format("{s}{s}", .{ doc.name, state }) },
                     });
                     defer tab.deinit();
@@ -984,7 +1007,7 @@ pub fn App(comptime Host: type) type {
                 problem_severity = 0;
                 @memset(&problem_query, 0);
             }
-            var box = regionBox(@src(), "Workspace Tools", rect, theme.panel, .{}, .{ .y = 1 });
+            var box = regionBox(@src(), "Workspace Tools", rect, theme.colors.panel, .{}, .{ .y = 1 });
             defer box.deinit();
             const captions: std.EnumArray(Panel, []const u8) = .init(.{
                 .problems = if (model.problem_count == 0) "Problems" else format("Problems {d}", .{model.problem_count}),
@@ -997,7 +1020,7 @@ pub fn App(comptime Host: type) type {
             var header = dvui.box(@src(), .{ .dir = .horizontal }, .{
                 .expand = .horizontal,
                 .background = true,
-                .color_fill = fill(theme.chrome),
+                .color_fill = fill(theme.colors.chrome),
                 .border = .{ .h = 1 },
                 .padding = .{ .x = 4, .w = 4 },
                 .min_size_content = .{ .h = 34 },
@@ -1017,9 +1040,9 @@ pub fn App(comptime Host: type) type {
                     .margin = .{},
                     .padding = .{ .x = 7, .w = 7, .y = 9, .h = 8 },
                     .border = .{ .h = 2 },
-                    .color_fill = fill(theme.chrome),
-                    .color_text = fill(if (active) theme.accent_text else theme.muted),
-                    .color_border = fill(if (active) theme.accent else theme.chrome),
+                    .color_fill = fill(theme.colors.chrome),
+                    .color_text = fill(if (active) theme.colors.accent_text else theme.colors.muted),
+                    .color_border = fill(if (active) theme.colors.accent else theme.colors.chrome),
                     .label = .{ .text = caption },
                 });
                 defer tab.deinit();
@@ -1057,7 +1080,7 @@ pub fn App(comptime Host: type) type {
             if ((panel == .problems or (panel == .output and output_choice == 0)) and model.workspace != null) {
                 var build = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
                 var status_data: dvui.WidgetData = undefined;
-                dvui.labelNoFmt(@src(), model.build_status, .{}, .{ .color_text = fill(theme.text), .data_out = &status_data, .role = .status });
+                dvui.labelNoFmt(@src(), model.build_status, .{}, .{ .color_text = fill(theme.colors.text), .data_out = &status_data, .role = .status });
                 if (status_data.accesskit_node()) |node| {
                     dvui.AccessKit.nodeSetLive(node, dvui.AccessKit.Live.polite);
                     dvui.AccessKit.nodeSetLiveAtomic(node);
@@ -1119,7 +1142,7 @@ pub fn App(comptime Host: type) type {
                     .expand = .horizontal,
                     .tab_index = 3,
                     .label = .{ .text = format("Select Zig {s} task", .{@tagName(task)}) },
-                    .color_fill = fill(if (current) theme.raised else theme.panel),
+                    .color_fill = fill(if (current) theme.colors.raised else theme.colors.panel),
                     .border = .{},
                     .margin = .{},
                     .padding = .{ .x = 7, .w = 7, .y = 3, .h = 3 },
@@ -1130,13 +1153,13 @@ pub fn App(comptime Host: type) type {
                 dvui.labelNoFmt(@src(), @tagName(task), .{}, .{
                     .padding = .{},
                     .font = theme.uiFont(.heading, 13),
-                    .color_text = fill(if (current) theme.accent_text else theme.text),
+                    .color_text = fill(if (current) theme.colors.accent_text else theme.colors.text),
                     .role = .none,
                 });
                 dvui.labelNoFmt(@src(), command, .{}, .{
                     .padding = .{},
                     .font = theme.uiFont(.mono, 11),
-                    .color_text = fill(theme.muted),
+                    .color_text = fill(theme.colors.muted),
                     .role = .none,
                 });
                 labels.deinit();
@@ -1182,7 +1205,7 @@ pub fn App(comptime Host: type) type {
             const showing_results = server.pending or server.rows.len != 0 or server.workspace_symbols;
             var controls = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
             var data: dvui.WidgetData = undefined;
-            dvui.labelNoFmt(@src(), server.status, .{}, .{ .color_text = fill(theme.text), .gravity_y = 0.5, .role = .status, .data_out = &data });
+            dvui.labelNoFmt(@src(), server.status, .{}, .{ .color_text = fill(theme.colors.text), .gravity_y = 0.5, .role = .status, .data_out = &data });
             if (data.accesskit_node()) |node| dvui.AccessKit.nodeSetLive(node, dvui.AccessKit.Live.polite);
             if (!server.busy) {
                 if (dvui.button(@src(), "Choose ZLS…", .{}, .{ .tab_index = 3 })) pick(.zls, window);
@@ -1199,14 +1222,14 @@ pub fn App(comptime Host: type) type {
             if (!showing_results) {
                 if (server.executable) |path| {
                     const identity = if (server.version) |version| format("{s} · {s}", .{ version, path }) else path;
-                    shapedLabel(@src(), short(identity, 100), .{ .color_text = fill(theme.text), .label = .{ .text = identity } });
+                    shapedLabel(@src(), short(identity, 100), .{ .color_text = fill(theme.colors.text), .label = .{ .text = identity } });
                 }
-                if (!server.busy and model.workspace != null) shapedLabel(@src(), "ZLS may run this workspace’s Zig build configuration.", .{ .color_text = fill(theme.text) });
-                if (server.activity.len != 0) shapedLabel(@src(), server.activity, .{ .color_text = fill(theme.text) });
+                if (!server.busy and model.workspace != null) shapedLabel(@src(), "ZLS may run this workspace’s Zig build configuration.", .{ .color_text = fill(theme.colors.text) });
+                if (server.activity.len != 0) shapedLabel(@src(), server.activity, .{ .color_text = fill(theme.colors.text) });
             }
             if (server.probe_status.len != 0) {
                 var status_data: dvui.WidgetData = undefined;
-                dvui.labelNoFmt(@src(), server.probe_status, .{}, .{ .color_text = fill(theme.text), .data_out = &status_data, .role = .status });
+                dvui.labelNoFmt(@src(), server.probe_status, .{}, .{ .color_text = fill(theme.colors.text), .data_out = &status_data, .role = .status });
                 if (status_data.accesskit_node()) |node| dvui.AccessKit.nodeSetLive(node, dvui.AccessKit.Live.polite);
             }
             if (server.workspace_symbols) {
@@ -1283,8 +1306,8 @@ pub fn App(comptime Host: type) type {
 
         fn drawSearch(model: Model) void {
             var controls = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
-            if (dvui.button(@src(), "Text", .{}, .{ .tab_index = 3, .color_fill = if (search_mode == .text) fill(theme.accent_text) else null })) switchSearchMode(.text);
-            if (dvui.button(@src(), "Names", .{}, .{ .tab_index = 3, .color_fill = if (search_mode == .filenames) fill(theme.accent_text) else null, .label = .{ .text = "Search filenames and paths" } })) switchSearchMode(.filenames);
+            if (dvui.button(@src(), "Text", .{}, .{ .tab_index = 3, .color_fill = if (search_mode == .text) fill(theme.colors.accent_text) else null })) switchSearchMode(.text);
+            if (dvui.button(@src(), "Names", .{}, .{ .tab_index = 3, .color_fill = if (search_mode == .filenames) fill(theme.colors.accent_text) else null, .label = .{ .text = "Search filenames and paths" } })) switchSearchMode(.filenames);
             const placeholder = if (search_mode == .filenames) "Search workspace filenames" else "Search saved workspace files";
             var query = dvui.textEntry(@src(), .{ .text = .{ .buffer = &search_query }, .placeholder = placeholder }, .{
                 .label = .{ .text = "Find in workspace" },
@@ -1349,7 +1372,7 @@ pub fn App(comptime Host: type) type {
             const status = if (result.failed) "Some diagnostics could not be collected" else if (result.loading) "Waiting for build diagnostics…" else if (result.limited) "Showing a limited diagnostic list" else if (result.rows.len == 0) (if (problem_owner != 0 or problem_severity != 0) "No matching diagnostics" else "No problems") else "";
             if (status.len != 0) {
                 var data: dvui.WidgetData = undefined;
-                dvui.labelNoFmt(@src(), status, .{}, .{ .color_text = fill(theme.text), .role = .status, .data_out = &data });
+                dvui.labelNoFmt(@src(), status, .{}, .{ .color_text = fill(theme.colors.text), .role = .status, .data_out = &data });
                 if (data.accesskit_node()) |node| dvui.AccessKit.nodeSetLive(node, dvui.AccessKit.Live.polite);
             }
             if (result.rows.len == 0) return;
@@ -1373,10 +1396,10 @@ pub fn App(comptime Host: type) type {
                         .id_extra = id,
                         .expand = .horizontal,
                         .background = true,
-                        .color_fill = fill(theme.raised),
+                        .color_fill = fill(theme.colors.raised),
                         .padding = .{ .x = 5, .w = 5, .y = 3, .h = 3 },
                     });
-                    smallGlyph(@src(), .down, theme.muted, 12);
+                    smallGlyph(@src(), .down, theme.colors.muted, 12);
                     fileGlyph(@src(), item.path, false);
                     shapedLabelWithDirection(@src(), if (item.path.len == 0) "Workspace" else item.path, .{
                         .margin = .{ .x = 5 },
@@ -1401,7 +1424,7 @@ pub fn App(comptime Host: type) type {
                 const code = if (item.entry.code.len == 0) "" else format(" [{s}]", .{item.entry.code});
                 const name = format("{s}{s} · {s}", .{ heading_text, code, item.entry.message });
                 if (row.location != .available) {
-                    shapedLabel(@src(), short(name, 120), .{ .id_extra = id, .label = .{ .text = name }, .color_text = fill(theme.text) });
+                    shapedLabel(@src(), short(name, 120), .{ .id_extra = id, .label = .{ .text = name }, .color_text = fill(theme.colors.text) });
                     continue;
                 }
                 var entry: dvui.ButtonWidget = undefined;
@@ -1410,7 +1433,7 @@ pub fn App(comptime Host: type) type {
                     .expand = .horizontal,
                     .tab_index = 3,
                     .label = .{ .text = name },
-                    .color_fill = fill(theme.panel),
+                    .color_fill = fill(theme.colors.panel),
                     .border = .{},
                     .margin = .{},
                     .padding = .{ .x = 20, .w = 5, .y = 4, .h = 4 },
@@ -1419,9 +1442,9 @@ pub fn App(comptime Host: type) type {
                 entry.drawBackground();
                 var details = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both, .role = .none });
                 const tint: dvui.Color = switch (item.entry.severity) {
-                    .err => .fromHex("ef8080"),
-                    .warning => .fromHex("e5af62"),
-                    else => theme.muted,
+                    .err => theme.colors.error_text,
+                    .warning => theme.colors.warning,
+                    else => theme.colors.muted,
                 };
                 smallGlyph(@src(), .problems, tint, 14);
                 shapedLabel(@src(), short(item.entry.message, message_limit), .{
@@ -1432,7 +1455,7 @@ pub fn App(comptime Host: type) type {
                 });
                 _ = dvui.spacer(@src(), .{ .expand = .horizontal });
                 const location = if (item.entry.line) |line| format("{s} [{d}:{d}]", .{ source, line, item.entry.column orelse 1 }) else source;
-                shapedLabel(@src(), location, .{ .gravity_y = 0.5, .font = theme.uiFont(.mono, 11), .color_text = fill(theme.muted), .role = .none });
+                shapedLabel(@src(), location, .{ .gravity_y = 0.5, .font = theme.uiFont(.mono, 11), .color_text = fill(theme.colors.muted), .role = .none });
                 details.deinit();
                 entry.drawFocus();
                 if (entry.clicked() and Host.goToProblem(item)) {
@@ -1471,12 +1494,12 @@ pub fn App(comptime Host: type) type {
                 drawTaskStream(model);
             } else {
                 const records = Host.output(dvui.currentWindow().arena(), channel);
-                var logs = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .color_fill = fill(theme.sunken) });
+                var logs = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .color_fill = fill(theme.colors.sunken) });
                 defer logs.deinit();
-                if (records.lines.len == 0) shapedLabel(@src(), "No output in this channel", .{ .color_text = fill(theme.text) });
-                if (records.dropped != 0) shapedLabel(@src(), format("{d} older entries omitted", .{records.dropped}), .{ .color_text = fill(theme.text) });
-                for (records.lines, 0..) |line, index| shapedLabel(@src(), line, .{ .id_extra = index, .color_text = fill(theme.text), .font = theme.uiFont(.mono, 12) });
-                if (records.clipped) shapedLabel(@src(), "Some entries were clipped", .{ .color_text = fill(theme.text) });
+                if (records.lines.len == 0) shapedLabel(@src(), "No output in this channel", .{ .color_text = fill(theme.colors.text) });
+                if (records.dropped != 0) shapedLabel(@src(), format("{d} older entries omitted", .{records.dropped}), .{ .color_text = fill(theme.colors.text) });
+                for (records.lines, 0..) |line, index| shapedLabel(@src(), line, .{ .id_extra = index, .color_text = fill(theme.colors.text), .font = theme.uiFont(.mono, 12) });
+                if (records.clipped) shapedLabel(@src(), "Some entries were clipped", .{ .color_text = fill(theme.colors.text) });
             }
             if (model.recoveries.len != 0) {
                 var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both });
@@ -1490,24 +1513,24 @@ pub fn App(comptime Host: type) type {
         }
 
         fn drawTaskStream(model: Model) void {
-            var logs = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .color_fill = fill(theme.sunken) });
+            var logs = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .color_fill = fill(theme.colors.sunken) });
             defer logs.deinit();
             var previous: ?ui_mod.TaskOutput.Stream = null;
             for (model.build_lines, 0..) |line, index| {
                 if (previous != line.stream) {
                     const title = if (line.stream == .stdout) "Standard output" else "Standard error";
-                    shapedLabel(@src(), title, .{ .id_extra = index, .font = theme.uiFont(.mono, 12), .color_text = fill(theme.accent_text) });
+                    shapedLabel(@src(), title, .{ .id_extra = index, .font = theme.uiFont(.mono, 12), .color_text = fill(theme.colors.accent_text) });
                     previous = line.stream;
                 }
                 const text = ui_mod.work_loop.displayBuildLine(dvui.currentWindow().arena(), line.bytes) catch break;
-                shapedLabel(@src(), text, .{ .id_extra = index, .font = theme.uiFont(.mono, 12), .color_text = fill(theme.text) });
+                shapedLabel(@src(), text, .{ .id_extra = index, .font = theme.uiFont(.mono, 12), .color_text = fill(theme.colors.text) });
             }
             if (model.output_truncated) label("Some task output was omitted.");
         }
 
         fn drawInspector(model: Model, rect: ui.Rect, drawer: bool) void {
             if (!drawer) {
-                var region = regionBox(@src(), "Inspector", rect, theme.sidebar, .{}, .{ .x = 1 });
+                var region = regionBox(@src(), "Inspector", rect, theme.colors.sidebar, .{}, .{ .x = 1 });
                 defer region.deinit();
                 drawInspectorBody(model);
                 return;
@@ -1525,7 +1548,7 @@ pub fn App(comptime Host: type) type {
                 .padding = .{},
                 .margin = .{},
                 .corners = .{},
-                .color_fill = fill(theme.sidebar),
+                .color_fill = fill(theme.colors.sidebar),
             });
             defer floating.deinit();
             drawInspectorBody(model);
@@ -1543,7 +1566,7 @@ pub fn App(comptime Host: type) type {
                 .expand = .horizontal,
                 .padding = .{ .x = 8, .w = 4 },
                 .background = true,
-                .color_fill = fill(theme.chrome),
+                .color_fill = fill(theme.colors.chrome),
                 .border = .{ .h = 1 },
             });
             sectionLabel(@src(), "INSPECTOR");
@@ -1558,7 +1581,7 @@ pub fn App(comptime Host: type) type {
                 .padding = .all(4),
                 .border = .{},
                 .margin = .{},
-                .color_fill = fill(theme.chrome),
+                .color_fill = fill(theme.colors.chrome),
             })) toggleInspector();
             anchors.set(.inspector, close_data.id);
             title_row.deinit();
@@ -1635,15 +1658,15 @@ pub fn App(comptime Host: type) type {
                     .label = .{ .text = row.title },
                     .border = .{},
                     .margin = .{},
-                    .color_fill = fill(if (model.status != null and model.status.?.line == line) theme.accent_soft else theme.sidebar),
+                    .color_fill = fill(if (model.status != null and model.status.?.line == line) theme.colors.accent_soft else theme.colors.sidebar),
                 });
                 item.processEvents();
                 item.drawBackground();
                 var parts = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .role = .none });
-                smallGlyph(@src(), if (std.ascii.eqlIgnoreCase(row.kind, "function")) .function else .document, theme.accent_text, 13);
+                smallGlyph(@src(), if (std.ascii.eqlIgnoreCase(row.kind, "function")) .function else .document, theme.colors.accent_text, 13);
                 shapedLabel(@src(), short(row.name, 23), .{ .margin = .{ .x = 5 }, .font = theme.uiFont(.body, 13), .role = .none });
                 _ = dvui.spacer(@src(), .{ .expand = .horizontal });
-                dvui.labelNoFmt(@src(), format("{d}", .{line}), .{}, .{ .font = theme.uiFont(.mono, 11), .color_text = fill(theme.muted), .role = .none });
+                dvui.labelNoFmt(@src(), format("{d}", .{line}), .{}, .{ .font = theme.uiFont(.mono, 11), .color_text = fill(theme.colors.muted), .role = .none });
                 parts.deinit();
                 item.drawFocus();
                 const chosen = item.clicked();
@@ -1672,7 +1695,7 @@ pub fn App(comptime Host: type) type {
                         .expand = .horizontal,
                         .tab_index = 5,
                         .label = .{ .text = accessible },
-                        .color_fill = fill(theme.sidebar),
+                        .color_fill = fill(theme.colors.sidebar),
                         .border = .{},
                     }) and Host.goToProblem(row.diagnostic)) revealFromInspector();
                 } else shapedLabel(@src(), short(text, 34), .{
@@ -1694,7 +1717,7 @@ pub fn App(comptime Host: type) type {
             var box = dvui.box(@src(), .{ .dir = .horizontal }, .{
                 .rect = dvuiRect(rect),
                 .background = true,
-                .color_fill = fill(theme.chrome),
+                .color_fill = fill(theme.colors.chrome),
                 .border = .{ .y = 1 },
                 .padding = .{ .x = 6, .w = 6 },
                 .label = .{ .text = "Status" },
@@ -1705,7 +1728,7 @@ pub fn App(comptime Host: type) type {
             if (model.workspace != null) {
                 const trusted = if (model.workspace_trusted) "Trusted" else "Restricted";
                 var trust = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_y = 0.5 });
-                smallGlyph(@src(), .shield, if (model.workspace_trusted) theme.muted else theme.accent_text, 13);
+                smallGlyph(@src(), .shield, if (model.workspace_trusted) theme.colors.muted else theme.colors.accent_text, 13);
                 statusLabel(@src(), trusted);
                 trust.deinit();
                 const errors = model.problem_severities.get(.err);
@@ -1743,7 +1766,7 @@ pub fn App(comptime Host: type) type {
                     .data_out = &data,
                     .gravity_y = 0.5,
                     .font = theme.uiFont(.body, 12),
-                    .color_text = fill(theme.accent_text),
+                    .color_text = fill(theme.colors.accent_text),
                 });
                 if (data.accesskit_node()) |node| dvui.AccessKit.nodeSetLive(node, dvui.AccessKit.Live.polite);
                 if (chromeIcon(@src(), "Dismiss Notification", .close, 4)) Host.clearMessage();
@@ -1761,7 +1784,159 @@ pub fn App(comptime Host: type) type {
             }
         }
 
+        fn openAppearance() void {
+            if (inspectorDrawerOpen()) toggleInspector();
+            appearance_preview = appearance;
+            appearance_needs_focus = true;
+            dvui.refresh(null, @src(), null);
+        }
+
+        fn closeAppearance(apply: bool) void {
+            const preview = appearance_preview orelse return;
+            if (apply) appearance = preview;
+            appearance_preview = null;
+            dvui.focusSubwindow(dvui.currentWindow().data().id, null);
+            move_focus = true;
+            dvui.refresh(null, @src(), null);
+        }
+
+        fn appearanceKey(key: dvui.enums.Key) bool {
+            const preview = appearance_preview orelse return false;
+            const choices = std.enums.values(theme.Choice);
+            const at: usize = @intFromEnum(preview);
+            switch (key) {
+                .escape => closeAppearance(false),
+                .up, .down => {
+                    const step = if (key == .up) choices.len - 1 else 1;
+                    appearance_preview = choices[(at + step) % choices.len];
+                    appearance_needs_focus = true;
+                    dvui.refresh(null, @src(), null);
+                },
+                else => return false,
+            }
+            return true;
+        }
+
+        fn drawAppearance(preview: theme.Choice, system_dark: bool) void {
+            const viewport = dvui.windowRect();
+            const width = @min(theme.palette_width, viewport.w - 32);
+            var placement: dvui.Rect = .{
+                .x = (viewport.w - width) / 2,
+                .y = viewport.h * 0.10,
+                .w = width,
+                .h = 308,
+            };
+            var dialog_box = dvui.floatingWindow(@src(), .{
+                .modal = true,
+                .modal_alpha = 32,
+                .stay_above_parent_window = true,
+                .rect = &placement,
+                .resize = .none,
+                .window_avoid = .none,
+            }, .{
+                .corners = .all(10),
+                .padding = .{ .x = 8, .w = 8, .y = 5, .h = 5 },
+                .label = .{ .text = "Color Theme" },
+            });
+            defer dialog_box.deinit();
+            var header = dvui.box(@src(), .{ .dir = .horizontal }, .{
+                .expand = .horizontal,
+                .padding = .{ .x = 5, .w = 5, .h = 4 },
+                .border = .{ .h = 1 },
+            });
+            heading("Color Theme");
+            _ = dvui.spacer(@src(), .{ .expand = .horizontal });
+            if (chromeIcon(@src(), "Cancel Theme Preview", .close, 1)) closeAppearance(false);
+            header.deinit();
+
+            const motion = dvui.mouseTotalMotion();
+            for (std.enums.values(theme.Choice)) |choice| {
+                if (choice == .daylight) sectionLabel(@src(), "LIGHT THEMES");
+                if (choice == .ember) sectionLabel(@src(), "DARK THEMES");
+                const colors = theme.palettes.get(choice.palette(system_dark));
+                var row: dvui.ButtonWidget = undefined;
+                row.init(@src(), .{}, .{
+                    .id_extra = @intFromEnum(choice),
+                    .tab_index = 1,
+                    .expand = .horizontal,
+                    .label = .{ .text = if (choice == appearance) format("{s}, current theme", .{choice.name()}) else choice.name() },
+                    .color_fill = fill(if (choice == preview) theme.colors.accent_soft else theme.colors.raised),
+                    .color_fill_hover = fill(theme.colors.hover),
+                    .padding = .{ .x = 6, .w = 8, .y = 4, .h = 4 },
+                    .margin = .{},
+                    .border = .{},
+                });
+                row.processEvents();
+                row.drawBackground();
+                var contents = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both, .role = .none });
+                var swatch = dvui.box(@src(), .{ .dir = .horizontal }, .{
+                    .border = .all(1),
+                    .color_border = fill(colors.border_strong),
+                    .margin = .{ .w = 8 },
+                    .gravity_y = 0.5,
+                    .role = .none,
+                });
+                for ([_]dvui.Color{ colors.sidebar, colors.editor, colors.accent }, 0..) |color, index| {
+                    _ = dvui.spacer(@src(), .{
+                        .id_extra = index,
+                        .min_size_content = .{ .w = 12, .h = 13 },
+                        .background = true,
+                        .color_fill = fill(color),
+                        .role = .none,
+                    });
+                }
+                swatch.deinit();
+                dvui.labelNoFmt(@src(), choice.name(), .{}, .{
+                    .gravity_y = 0.5,
+                    .font = theme.uiFont(.body, 13),
+                    .role = .none,
+                });
+                const description = switch (choice) {
+                    .system => format("Currently {s}", .{choice.palette(system_dark).name()}),
+                    .daylight => "White surfaces and a blue accent",
+                    .paper => "Warm paper and a copper accent",
+                    .ember => "Warm charcoal and a copper accent",
+                    .midnight => "Blue-gray slate and a soft blue accent",
+                };
+                if (width > 360) dvui.labelNoFmt(@src(), description, .{}, .{
+                    .gravity_y = 0.5,
+                    .margin = .{ .x = 8 },
+                    .font = theme.uiFont(.body, 12),
+                    .color_text = fill(theme.colors.muted),
+                    .role = .none,
+                });
+                _ = dvui.spacer(@src(), .{ .expand = .horizontal });
+                if (choice == appearance) smallGlyph(@src(), .check, theme.colors.accent_text, 14);
+                contents.deinit();
+                if (appearance_needs_focus and choice == preview and appearance_preview != null) {
+                    dvui.focusSubwindow(dialog_box.data().id, null);
+                    dvui.focusWidget(row.data().id, dialog_box.data().id, null);
+                    appearance_needs_focus = false;
+                }
+                row.drawFocus();
+                if (appearance_preview != null) {
+                    if (row.clicked()) {
+                        appearance_preview = choice;
+                        closeAppearance(true);
+                    } else if (row.hovered() and (motion.x != 0 or motion.y != 0) and appearance_preview != choice) {
+                        appearance_preview = choice;
+                        appearance_needs_focus = true;
+                        dvui.refresh(null, @src(), null);
+                    }
+                }
+                row.deinit();
+            }
+            dvui.labelNoFmt(@src(), "Up / Down  Preview     Return  Apply     Esc  Cancel", .{}, .{
+                .expand = .horizontal,
+                .border = .{ .y = 1 },
+                .padding = .{ .y = 7 },
+                .font = theme.uiFont(.body, 11),
+                .color_text = fill(theme.colors.muted),
+            });
+        }
+
         fn openPalette(mode: PaletteMode) void {
+            closeAppearance(false);
             palette_selection = 0;
             palette_previous_mode = null;
             palette_feedback = null;
@@ -1849,7 +2024,7 @@ pub fn App(comptime Host: type) type {
                     .border = .{ .h = 1 },
                 });
                 defer field.deinit();
-                smallGlyph(@src(), .search, theme.faint, 15);
+                smallGlyph(@src(), .search, theme.colors.faint, 15);
                 var query = dvui.textEntry(@src(), .{ .text = .{ .buffer = &palette_query }, .placeholder = "Search files, symbols and commands" }, .{
                     .expand = .horizontal,
                     .gravity_y = 0.5,
@@ -1914,14 +2089,14 @@ pub fn App(comptime Host: type) type {
                 var list = dvui.scrollArea(@src(), .{}, .{
                     .expand = .both,
                     .padding = .{ .x = 6, .w = 6, .y = 4 },
-                    .color_fill = fill(theme.raised),
+                    .color_fill = fill(theme.colors.raised),
                     .label = .{ .text = "Quick Open results" },
                 });
                 defer list.deinit();
                 if (items.len == 0) {
                     dvui.labelNoFmt(@src(), palette_feedback orelse emptyPalette(model, mode, search_text, changed), .{}, .{
                         .font = theme.uiFont(.body, 13),
-                        .color_text = fill(theme.muted),
+                        .color_text = fill(theme.colors.muted),
                         .role = .status,
                     });
                 } else {
@@ -2219,7 +2394,7 @@ fn statusLabel(src: std.builtin.SourceLocation, text: []const u8) void {
         .gravity_y = 0.5,
         .padding = .{ .x = 6, .w = 6 },
         .font = theme.uiFont(.body, 12),
-        .color_text = fill(theme.muted),
+        .color_text = fill(theme.colors.muted),
     });
 }
 
@@ -2233,8 +2408,8 @@ fn statusButton(src: std.builtin.SourceLocation, caption: []const u8, title: []c
         .padding = .{ .x = 5, .w = 5, .y = 4, .h = 4 },
         .margin = .{},
         .border = .{},
-        .color_fill = fill(theme.chrome),
-        .color_text = fill(theme.muted),
+        .color_fill = fill(theme.colors.chrome),
+        .color_text = fill(theme.colors.muted),
     });
 }
 
@@ -2242,7 +2417,7 @@ fn inspectorHeading(src: std.builtin.SourceLocation, text: []const u8) void {
     dvui.labelNoFmt(src, tryUpper(text), .{}, .{
         .expand = .horizontal,
         .font = theme.uiFont(.heading, 11),
-        .color_text = fill(theme.muted),
+        .color_text = fill(theme.colors.muted),
         .padding = .{ .y = 8, .h = 5 },
         .border = .{ .y = 1 },
         .label = .{ .text = text },
@@ -2255,7 +2430,7 @@ fn inspectorFact(src: std.builtin.SourceLocation, caption: []const u8, value: []
     dvui.labelNoFmt(@src(), caption, .{}, .{
         .min_size_content = .{ .w = 61 },
         .font = theme.uiFont(.body, 12),
-        .color_text = fill(theme.muted),
+        .color_text = fill(theme.colors.muted),
         .role = .none,
     });
     shapedLabelWithDirection(@src(), value, .{
@@ -2277,7 +2452,7 @@ fn sectionLabelIndexed(src: std.builtin.SourceLocation, text: []const u8, id: us
         .id_extra = id,
         .padding = .{ .x = 14, .y = 7, .h = 4 },
         .font = theme.uiFont(.heading, 11),
-        .color_text = fill(theme.muted),
+        .color_text = fill(theme.colors.muted),
     }, .file_name);
 }
 
@@ -2309,9 +2484,9 @@ fn drawPaletteModes(active: PaletteMode, width: f32) ?PaletteMode {
             .margin = .{ .x = 2, .w = 2 },
             .font = theme.uiFont(.body, 11),
             .corners = .all(12),
-            .color_fill = fill(if (current) theme.accent_soft else theme.raised),
-            .color_text = fill(if (current) theme.accent_text else theme.muted),
-            .color_border = fill(if (current) theme.accent else theme.border),
+            .color_fill = fill(if (current) theme.colors.accent_soft else theme.colors.raised),
+            .color_text = fill(if (current) theme.colors.accent_text else theme.colors.muted),
+            .color_border = fill(if (current) theme.colors.accent else theme.colors.border),
             .border = .all(1),
         });
         if (data.accesskit_node()) |node| dvui.AccessKit.nodeSetSelected(node, current);
@@ -2363,7 +2538,7 @@ fn drawShapedQuery(query: *dvui.TextEntryWidget) void {
     // visible query so that mixed-direction search terms compose like paths.
     const clip = dvui.clip(field.r);
     defer dvui.clipSet(clip);
-    field.r.fill(.square, .{ .color = fill(theme.sunken) });
+    field.r.fill(.square, .{ .color = fill(theme.colors.sunken) });
     const caret = shaped.caret(selection.cursor);
     const inset = 4 * field.s;
     const scroll = @max(0, caret - field.r.w + 2 * inset);
@@ -2373,13 +2548,13 @@ fn drawShapedQuery(query: *dvui.TextEntryWidget) void {
         const ranges = shaped.boxes(dvui.currentWindow().arena(), selection.start, selection.end) catch &.{};
         for (ranges) |range| {
             const rect: dvui.Rect.Physical = .{ .x = text_rect.r.x + range.left + 2, .y = field.r.y + inset, .w = range.right - range.left, .h = field.r.h - 2 * inset };
-            rect.fill(.square, .{ .color = fill(theme.selection) });
+            rect.fill(.square, .{ .color = fill(theme.colors.selection) });
         }
     }
-    shaped.draw(text_rect, theme.text) catch return;
+    shaped.draw(text_rect, theme.colors.text) catch return;
     if (focused) {
         const caret_rect: dvui.Rect.Physical = .{ .x = text_rect.r.x + caret + 2, .y = field.r.y + inset, .w = field.s, .h = field.r.h - 2 * inset };
-        caret_rect.fill(.square, .{ .color = fill(theme.accent) });
+        caret_rect.fill(.square, .{ .color = fill(theme.colors.accent) });
         dvui.wantTextInput(caret_rect.toNatural());
     }
 }
@@ -2397,8 +2572,8 @@ fn paletteRow(src: std.builtin.SourceLocation, item: PaletteItem, index: usize, 
         .tab_index = if (disabled) 0 else 3,
         .label = .{ .text = title },
         .role = if (disabled) .group else .button,
-        .color_fill = fill(if (selected and !disabled) theme.accent_soft else theme.raised),
-        .color_fill_hover = fill(if (selected) theme.accent_soft else theme.hover),
+        .color_fill = fill(if (selected and !disabled) theme.colors.accent_soft else theme.colors.raised),
+        .color_fill_hover = fill(if (selected) theme.colors.accent_soft else theme.colors.hover),
     });
     defer button.deinit();
     if (!disabled) button.processEvents();
@@ -2415,14 +2590,14 @@ fn paletteRow(src: std.builtin.SourceLocation, item: PaletteItem, index: usize, 
         .role = .none,
         .padding = .{ .x = if (item.file) 7 else 0, .w = 7 },
         .font = theme.uiFont(.body, 13),
-        .color_text = fill(if (disabled) theme.muted else theme.text),
+        .color_text = fill(if (disabled) theme.colors.muted else theme.colors.text),
         .gravity_y = 0.5,
     }, if (item.file) .file_name else .natural);
     if (item.detail.len != 0) shapedLabelWithDirection(@src(), short(item.detail, 70), .{
         .role = .none,
         .padding = .{},
         .font = theme.uiFont(.body, 11),
-        .color_text = fill(theme.muted),
+        .color_text = fill(theme.colors.muted),
         .gravity_y = 0.5,
     }, if (item.file) .file_name else .natural);
     button.drawFocus();
@@ -2452,8 +2627,8 @@ fn fileRow(src: std.builtin.SourceLocation, id: usize, name: []const u8, opts: F
         .margin = .{},
         .padding = .{ .x = 4 + @as(f32, @floatFromInt(opts.depth)) * 12, .w = 4 },
         .corners = .square,
-        .color_fill = fill(if (opts.selected) theme.accent_soft else theme.sidebar),
-        .color_fill_hover = fill(if (opts.selected) theme.accent_soft else theme.hover),
+        .color_fill = fill(if (opts.selected) theme.colors.accent_soft else theme.colors.sidebar),
+        .color_fill_hover = fill(if (opts.selected) theme.colors.accent_soft else theme.colors.hover),
         .label = .{ .text = accessibility },
     });
     defer button.deinit();
@@ -2461,12 +2636,12 @@ fn fileRow(src: std.builtin.SourceLocation, id: usize, name: []const u8, opts: F
     button.drawBackground();
     if (opts.selected) {
         const bounds = button.data().borderRectScale();
-        dvui.Rect.Physical.fill(.{ .x = bounds.r.x, .y = bounds.r.y, .w = 2 * bounds.s, .h = bounds.r.h }, .square, .{ .color = fill(theme.accent) });
+        dvui.Rect.Physical.fill(.{ .x = bounds.r.x, .y = bounds.r.y, .w = 2 * bounds.s, .h = bounds.r.h }, .square, .{ .color = fill(theme.colors.accent) });
     }
     var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both });
     defer row.deinit();
     if (opts.folder) {
-        smallGlyph(@src(), if (opts.expanded) .down else .right, theme.faint, 13);
+        smallGlyph(@src(), if (opts.expanded) .down else .right, theme.colors.faint, 13);
     } else _ = dvui.spacer(@src(), .{ .min_size_content = .width(13) });
     fileGlyph(@src(), name, opts.folder);
     const caption = if (opts.dirty) format("{s} *", .{short(name, 38)}) else short(name, 38);
@@ -2474,14 +2649,14 @@ fn fileRow(src: std.builtin.SourceLocation, id: usize, name: []const u8, opts: F
         .role = .none,
         .padding = .{ .x = 6, .w = 4 },
         .font = theme.uiFont(.body, 13),
-        .color_text = fill(theme.text),
+        .color_text = fill(theme.colors.text),
         .gravity_y = 0.5,
     }, .file_name);
     if (opts.detail.len != 0) shapedLabelWithDirection(@src(), short(opts.detail, 19), .{
         .role = .none,
         .padding = .{},
         .font = theme.uiFont(.body, 11),
-        .color_text = fill(theme.faint),
+        .color_text = fill(theme.colors.faint),
         .gravity_y = 0.5,
     }, .file_name);
     button.drawFocus();
@@ -2489,7 +2664,7 @@ fn fileRow(src: std.builtin.SourceLocation, id: usize, name: []const u8, opts: F
 }
 
 fn explorerLabel(src: std.builtin.SourceLocation, text: []const u8, depth: u8, id: usize) void {
-    shapedLabel(src, text, .{ .id_extra = id, .color_text = fill(theme.muted), .margin = .{ .x = @as(f32, @floatFromInt(depth)) * 9, .y = 4 } });
+    shapedLabel(src, text, .{ .id_extra = id, .color_text = fill(theme.colors.muted), .margin = .{ .x = @as(f32, @floatFromInt(depth)) * 9, .y = 4 } });
 }
 
 fn namedButton(src: std.builtin.SourceLocation, text: []const u8, opts: dvui.Options) bool {
@@ -2519,7 +2694,7 @@ fn compactDropdown(src: std.builtin.SourceLocation, title: []const u8, entries: 
         .font = theme.uiFont(.body, 12),
         .padding = .{ .x = 7, .w = 7, .y = 4, .h = 4 },
         .border = .all(1),
-        .color_fill = fill(theme.sunken),
+        .color_fill = fill(theme.colors.sunken),
     });
     defer dropdown.deinit();
     // The native build disables TinyVG. Supply the caption here so DVUI's
@@ -2532,7 +2707,7 @@ fn compactDropdown(src: std.builtin.SourceLocation, title: []const u8, entries: 
         .padding = .{},
         .margin = .{ .w = 6 },
     });
-    smallGlyph(@src(), .down, theme.muted, 12);
+    smallGlyph(@src(), .down, theme.colors.muted, 12);
     caption.deinit();
     if (dropdown.dropped()) {
         for (entries, 0..) |entry, item| {
@@ -2541,7 +2716,7 @@ fn compactDropdown(src: std.builtin.SourceLocation, title: []const u8, entries: 
     }
 }
 
-const Icon = enum { explorer, search, problems, output, close, document, zig, down, up, right, sidebar, panel, play, stop, inspector, function, shield };
+const Icon = enum { explorer, search, problems, output, close, document, zig, down, up, right, sidebar, panel, play, stop, inspector, function, shield, appearance, check };
 
 fn chromeIcon(src: std.builtin.SourceLocation, title: []const u8, icon: Icon, index: u16) bool {
     return glyphButton(src, icon, .{
@@ -2552,8 +2727,8 @@ fn chromeIcon(src: std.builtin.SourceLocation, title: []const u8, icon: Icon, in
         .padding = .all(4),
         .border = .{},
         .margin = .{},
-        .color_fill = fill(theme.chrome),
-        .color_text = fill(theme.muted),
+        .color_fill = fill(theme.colors.chrome),
+        .color_text = fill(theme.colors.muted),
     });
 }
 
@@ -2568,7 +2743,7 @@ fn iconButton(src: std.builtin.SourceLocation, title: []const u8, icon: Icon, in
         .padding = .all(if (compact) 2 else 7),
         .border = .{},
         .margin = .{},
-        .color_fill = fill(theme.chrome),
+        .color_fill = fill(theme.colors.chrome),
     });
 }
 
@@ -2585,7 +2760,7 @@ fn glyphButton(src: std.builtin.SourceLocation, icon: Icon, options: dvui.Option
 
 fn fileGlyph(src: std.builtin.SourceLocation, name: []const u8, folder: bool) void {
     const zig = std.ascii.endsWithIgnoreCase(name, ".zig");
-    smallGlyph(src, if (folder) .explorer else if (zig) .zig else .document, if (zig) theme.accent_text else theme.muted, 15);
+    smallGlyph(src, if (folder) .explorer else if (zig) .zig else .document, if (zig) theme.colors.accent_text else theme.colors.muted, 15);
 }
 
 fn smallGlyph(src: std.builtin.SourceLocation, icon: Icon, tint: dvui.Color, size: f32) void {
@@ -2628,6 +2803,18 @@ fn drawGlyph(rect: dvui.RectScale, icon: Icon, tint: dvui.ColorOrGradient) void 
             &.{ .{ 5, 7 }, .{ 11, 7 } },
         },
         .shield => &.{&.{ .{ 8, 1 }, .{ 14, 4 }, .{ 13, 10 }, .{ 8, 15 }, .{ 3, 10 }, .{ 2, 4 }, .{ 8, 1 } }},
+        .appearance => &.{
+            &.{ .{ 8, 4 }, .{ 11, 5 }, .{ 12, 8 }, .{ 11, 11 }, .{ 8, 12 }, .{ 5, 11 }, .{ 4, 8 }, .{ 5, 5 }, .{ 8, 4 } },
+            &.{ .{ 8, 0 }, .{ 8, 2 } },
+            &.{ .{ 8, 14 }, .{ 8, 16 } },
+            &.{ .{ 0, 8 }, .{ 2, 8 } },
+            &.{ .{ 14, 8 }, .{ 16, 8 } },
+            &.{ .{ 2, 2 }, .{ 4, 4 } },
+            &.{ .{ 12, 12 }, .{ 14, 14 } },
+            &.{ .{ 2, 14 }, .{ 4, 12 } },
+            &.{ .{ 12, 4 }, .{ 14, 2 } },
+        },
+        .check => &.{&.{ .{ 2, 8 }, .{ 6, 12 }, .{ 14, 4 } }},
     };
     for (strokes) |points| {
         var path: dvui.Path.Builder = .init(dvui.currentWindow().lifo());

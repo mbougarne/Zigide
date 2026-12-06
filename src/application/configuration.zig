@@ -132,8 +132,20 @@ pub const ReloadResult = struct {
     }
 };
 
+const appearance_prefix: keybindings.Stroke = .{ .key = .k, .modifiers = .initOne(.cmd) };
+
 pub const defaults: []const keybindings.Binding = &.{
     .{ .chord = keybindings.Chord.parse("cmd+comma") catch unreachable, .command = "zigide.configuration.editUser", .entry = 1 },
+    .{
+        .chord = .{ .first = appearance_prefix, .second = .{ .key = .t, .modifiers = .init(.{ .cmd = true, .shift = true }) } },
+        .command = "zigide.theme.select",
+        .entry = 2,
+    },
+    .{
+        .chord = .{ .first = appearance_prefix, .second = .{ .key = .t, .modifiers = .initOne(.cmd) } },
+        .command = "zigide.theme.toggle",
+        .entry = 3,
+    },
 };
 
 /// Single application-thread owner. Paths are absolute, explicitly provided by

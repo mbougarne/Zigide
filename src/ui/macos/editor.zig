@@ -170,14 +170,14 @@ pub fn draw(
         .min_size_content = .{ .w = theme.editor_gutter_width },
         .role = .none,
         .background = true,
-        .color_fill = .{ .color = theme.editor },
+        .color_fill = .{ .color = theme.colors.editor },
     });
     const gutter_rect = gutter.data().contentRectScale();
     gutter.deinit();
     state.scroll.virtual_size.h = @as(f32, @floatFromInt(line_count)) * line_height;
     var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &state.scroll }, .{
         .expand = .both,
-        .color_fill = .{ .color = theme.editor },
+        .color_fill = .{ .color = theme.colors.editor },
     });
     defer scroll.deinit();
     const clip = scroll.scroll.?.data().contentRectScale();
@@ -260,7 +260,7 @@ fn drawLineNumbers(gutter: dvui.RectScale, code: dvui.RectScale, parent_clip: dv
     for (snapshot.lines, snapshot.first..) |_, index| {
         const y = code.r.y + (@as(f32, @floatFromInt(index)) * height - scroll_y) * code.s;
         const rect: dvui.Rect.Physical = .{ .x = gutter.r.x, .y = y, .w = gutter.r.w, .h = height * code.s };
-        if (index == active) rect.fill(.square, .{ .color = .{ .color = theme.current_line } });
+        if (index == active) rect.fill(.square, .{ .color = .{ .color = theme.colors.current_line } });
         var digits: [24]u8 = undefined;
         const label = std.fmt.bufPrint(&digits, "{d}", .{index + 1}) catch continue;
         const x = rect.x + rect.w - (10 + numbers.textSize(label).w) * code.s;
@@ -268,7 +268,7 @@ fn drawLineNumbers(gutter: dvui.RectScale, code: dvui.RectScale, parent_clip: dv
             .font = numbers,
             .text = label,
             .rs = .{ .r = .{ .x = x, .y = y, .w = rect.w, .h = rect.h }, .s = code.s },
-            .color = if (index == active) theme.text else theme.faint,
+            .color = if (index == active) theme.colors.text else theme.colors.faint,
         }) catch {};
     }
 }
@@ -276,7 +276,7 @@ fn drawLineNumbers(gutter: dvui.RectScale, code: dvui.RectScale, parent_clip: dv
 fn syntaxGradient(row: Text, scale: dvui.RectScale) ?dvui.Gradient {
     if (row.highlights.len == 0 or scale.r.w <= 0) return null;
     const stops = dvui.currentWindow().arena().alloc(dvui.Gradient.Stop, row.highlights.len * 4 + 1) catch return null;
-    stops[0] = .{ .color = theme.text, .offset = 0 };
+    stops[0] = .{ .color = theme.colors.text, .offset = 0 };
     var next: usize = 1;
     var previous: usize = 0;
     var advance: f32 = 0;
@@ -286,10 +286,10 @@ fn syntaxGradient(row: Text, scale: dvui.RectScale) ?dvui.Gradient {
         advance += row.font.textSize(row.bytes[span.start..span.end]).w;
         const end = advance * scale.s / scale.r.w;
         stops[next..][0..4].* = .{
-            .{ .color = theme.text, .offset = start },
+            .{ .color = theme.colors.text, .offset = start },
             .{ .color = span.color, .offset = start },
             .{ .color = span.color, .offset = end },
-            .{ .color = theme.text, .offset = end },
+            .{ .color = theme.colors.text, .offset = end },
         };
         next += 4;
         previous = span.end;
@@ -589,7 +589,7 @@ fn paint(
     var complete = snapshot.first == 0 and rows.len == line_count and state.column == 0;
     const selection_start = @min(current.anchor, current.caret);
     const selection_end = @max(current.anchor, current.caret);
-    const selection_color = if (focused) theme.selection else theme.accent_soft;
+    const selection_color = if (focused) theme.colors.selection else theme.colors.accent_soft;
     state.accessibility.clearRetainingCapacity();
     state.ax_cursor = null;
     for (snapshot.lines, rows, snapshot.first..) |line, row, index| {
@@ -603,7 +603,7 @@ fn paint(
         const scale: dvui.RectScale = .{ .r = clip.rectToPhysical(rect), .s = clip.s };
         if (index == current.line) {
             const highlight: dvui.Rect.Physical = .{ .x = clip.r.x, .y = scale.r.y, .w = clip.r.w, .h = scale.r.h };
-            highlight.fill(.square, .{ .color = .{ .color = theme.current_line } });
+            highlight.fill(.square, .{ .color = .{ .color = theme.colors.current_line } });
         }
         var run: ?*dvui.OverlayWidget = null;
         if (ak != null) run = dvui.overlay(@src(), .{ .rect = rect, .id_extra = index, .role = .text_run });
@@ -649,7 +649,7 @@ fn paint(
             clip.rectToPhysical(newline).fill(.square, .{ .color = .{ .color = selection_color } });
         }
         const ak_options: ?AX.TextRunOptions = if (run) |node| .{ .node_id = node.data().id, .node_parent_id = wd.id, .controlling_widget_id = wd.id, .line = index, .byte_offset = byte_offset } else null;
-        const foreground = theme.text;
+        const foreground = theme.colors.text;
         if (row.shaped) |shaped| {
             for (try shaped.boxes(win.arena(), from, to)) |span| {
                 const selected_rect: dvui.Rect.Physical = .{ .x = scale.r.x + span.left + 2, .y = scale.r.y, .w = span.right - span.left, .h = scale.r.h };
@@ -676,7 +676,7 @@ fn paint(
             const caret: dvui.Rect = .{ .x = x, .y = rect.y, .w = 1.5, .h = height };
             hover_anchor = caret;
             const on_screen = clip.rectToPhysical(caret);
-            const caret_color = if (focused) theme.text else theme.muted;
+            const caret_color = if (focused) theme.colors.text else theme.colors.muted;
             on_screen.fill(.square, .{ .color = .{ .color = caret_color } });
             if (!focused) continue;
             dvui.wantTextInput(on_screen.toNatural());
@@ -686,8 +686,8 @@ fn paint(
                 var mark_rect = caret;
                 mark_rect.w = @max(2, marked_font.textSize(mark).w + 4);
                 const mark_screen = clip.rectToPhysical(mark_rect);
-                mark_screen.fill(.square, .{ .color = .{ .color = theme.selection } });
-                try dvui.renderText(.{ .font = marked_font, .text = mark, .rs = .{ .r = mark_screen, .s = clip.s }, .color = theme.text });
+                mark_screen.fill(.square, .{ .color = .{ .color = theme.colors.selection } });
+                try dvui.renderText(.{ .font = marked_font, .text = mark, .rs = .{ .r = mark_screen, .s = clip.s }, .color = theme.colors.text });
             }
         }
     }
@@ -727,7 +727,7 @@ fn drawHover(viewport: dvui.Rect, caret: dvui.Rect, text: []const u8) void {
         .padding = dvui.Rect.all(6),
         .border = dvui.Rect.all(1),
         .background = true,
-        .color_fill = .{ .color = .{ .r = 37, .g = 51, .b = 72, .a = 255 } },
+        .color_fill = .{ .color = theme.colors.raised },
     });
     defer card.deinit();
     var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both });
@@ -749,13 +749,13 @@ fn drawHover(viewport: dvui.Rect, caret: dvui.Rect, text: []const u8) void {
                 const rect = row.data().contentRectScale();
                 const previous = dvui.clip(rect.r);
                 defer dvui.clipSet(previous);
-                rendered.draw(rect, .white) catch {};
+                rendered.draw(rect, theme.colors.text) catch {};
                 continue;
             } else |_| {};
-            dvui.labelNoFmt(@src(), line, .{}, .{ .id_extra = index, .role = .none, .color_text = .white });
+            dvui.labelNoFmt(@src(), line, .{}, .{ .id_extra = index, .role = .none, .color_text = .{ .color = theme.colors.text } });
         }
     } else {
-        var contents = dvui.textLayout(@src(), .{}, .{ .expand = .horizontal, .role = .none, .color_text = .white });
+        var contents = dvui.textLayout(@src(), .{}, .{ .expand = .horizontal, .role = .none, .color_text = .{ .color = theme.colors.text } });
         contents.addText(text, .{});
         contents.deinit();
     }

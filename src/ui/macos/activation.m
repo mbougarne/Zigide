@@ -10,6 +10,11 @@ void zigide_configure_titlebar(void *window) {
     target.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
 }
 
+void zigide_set_window_appearance(void *window, bool dark) {
+    NSWindow *target = (__bridge NSWindow *)window;
+    target.appearance = [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+}
+
 float zigide_titlebar_inset(void *window) {
     NSWindow *target = (__bridge NSWindow *)window;
     NSButton *zoom = [target standardWindowButton:NSWindowZoomButton];
