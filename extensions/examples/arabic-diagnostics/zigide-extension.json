@@ -1,0 +1,14 @@
+{
+  "manifestVersion": 1,
+  "id": "example.arabic-diagnostics",
+  "version": "0.1.0",
+  "displayName": "Arabic Diagnostics",
+  "protocol": {"major": 1, "minor": 0},
+  "entrypoints": {"macos-arm64": "bin/zigide-arabic-diagnostics"},
+  "activationEvents": ["onCommand:example.arabic-diagnostics.inspect"],
+  "contributes": {
+    "commands": [{"id": "example.arabic-diagnostics.inspect", "title": "Inspect Arabic Text"}]
+  },
+  "permissions": ["commands:execute", "documents:read", "diagnostics:publish", "output:write"],
+  "requiredPermissions": ["commands:execute", "documents:read", "diagnostics:publish"]
+}

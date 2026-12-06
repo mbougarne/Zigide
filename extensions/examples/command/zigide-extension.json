@@ -1,0 +1,14 @@
+{
+  "manifestVersion": 1,
+  "id": "example.hello",
+  "version": "0.1.0",
+  "displayName": "Hello from Zig",
+  "protocol": {"major": 1, "minor": 0},
+  "entrypoints": {"macos-arm64": "bin/zigide-hello"},
+  "activationEvents": ["onCommand:example.hello.sayHello"],
+  "contributes": {
+    "commands": [{"id": "example.hello.sayHello", "title": "Say Hello from Zig"}]
+  },
+  "permissions": ["commands:execute", "notifications:show"],
+  "requiredPermissions": ["commands:execute", "notifications:show"]
+}

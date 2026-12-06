@@ -1,0 +1,8 @@
+.{
+    .name = .zigide_example_command,
+    .version = "0.1.0",
+    .fingerprint = 0x2ab38301af154840,
+    .minimum_zig_version = "0.16.0",
+    .dependencies = .{ .zigide_extension_sdk = .{ .path = "../../sdk" } },
+    .paths = .{ "build.zig", "build.zig.zon", "src", "zigide-extension.json" },
+}
