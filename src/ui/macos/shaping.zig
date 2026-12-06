@@ -222,7 +222,7 @@ fn styledText(attributed: Ref, text: []const u8, highlights: []const syntax.Span
     errdefer CFRelease(result);
     const full: Range = .{ .location = 0, .length = utf16Offset(text) };
     CFAttributedStringRemoveAttribute(result, full, kCTForegroundColorFromContextAttributeName);
-    try setForeground(result, full, theme.text);
+    try setForeground(result, full, theme.colors.text);
     var end: usize = 0;
     var units: c_long = 0;
     for (highlights) |span| {

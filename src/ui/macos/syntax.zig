@@ -17,7 +17,7 @@ pub fn spans(a: std.mem.Allocator, bytes: []const u8) ![]const Span {
         // newline, so the skipped suffix runs to the same row's end.
         if (token.loc.start >= previous_end) {
             if (std.mem.indexOf(u8, line[previous_end..token.loc.start], "//")) |start| {
-                try rendered.append(a, .{ .start = previous_end + start, .end = bytes.len, .color = theme.code_comment });
+                try rendered.append(a, .{ .start = previous_end + start, .end = bytes.len, .color = theme.colors.code_comment });
                 break;
             }
         }
@@ -33,11 +33,11 @@ pub fn spans(a: std.mem.Allocator, bytes: []const u8) ![]const Span {
 
 fn tokenColor(tag: std.zig.Token.Tag) ?dvui.Color {
     return switch (tag) {
-        .string_literal, .char_literal, .multiline_string_literal_line => theme.code_string,
-        .doc_comment, .container_doc_comment => theme.code_comment,
-        .number_literal => theme.code_number,
-        .builtin => theme.code_builtin,
-        else => if (std.mem.startsWith(u8, @tagName(tag), "keyword_")) theme.code_keyword else null,
+        .string_literal, .char_literal, .multiline_string_literal_line => theme.colors.code_string,
+        .doc_comment, .container_doc_comment => theme.colors.code_comment,
+        .number_literal => theme.colors.code_number,
+        .builtin => theme.colors.code_builtin,
+        else => if (std.mem.startsWith(u8, @tagName(tag), "keyword_")) theme.colors.code_keyword else null,
     };
 }
 
