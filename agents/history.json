@@ -3011,6 +3011,38 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "014c1cad-edbf-41cf-aedc-54d038446b03",
+      "timestamp": "2026-12-06T15:56:24Z",
+      "kind": "implementation",
+      "summary": "Port the first native workbench slice and test the Arabic build workflow",
+      "intentTags": [
+        "Zig",
+        "DVUI",
+        "macOS",
+        "Arabic",
+        "accessibility"
+      ],
+      "conversation": "conversations/2026-12-06-15-56-24-014c1cad-edbf-41cf-aedc-54d038446b03.md",
+      "research": "researches/2026-12-06-15-56-24-014c1cad-edbf-41cf-aedc-54d038446b03.md",
+      "commands": "commands/2026-12-06-15-56-24-014c1cad-edbf-41cf-aedc-54d038446b03.md",
+      "artifacts": [],
+      "decisions": [
+        "Use the prototype's Ember palette and retain the existing native editor and workspace services",
+        "Keep extension compatibility work separate"
+      ],
+      "verification": [
+        "Repository check, native shell smoke and native Arabic shaping passed",
+        "On the signed app, keyboard and VoiceOver activation completed the Arabic edit, failing build, diagnostic navigation and successful rebuild",
+        "Tab switching and panel visibility passed",
+        "VoiceOver and the input source were restored and compared against their initial state",
+        "Kana input reached the editor as committed text. Cancellation of marked text was not observed at record creation."
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }
