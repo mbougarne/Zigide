@@ -2,6 +2,8 @@
 //! Positions returned to the editor remain offsets in the original UTF-8.
 const std = @import("std");
 const dvui = @import("dvui");
+const syntax = @import("syntax.zig");
+const theme = @import("theme.zig");
 
 const Ref = *const anyopaque;
 const Point = extern struct { x: f64, y: f64 };
@@ -14,6 +16,7 @@ const rgba_premultiplied: u32 = (4 << 12) | 1;
 
 extern var kCTFontAttributeName: Ref;
 extern var kCTForegroundColorFromContextAttributeName: Ref;
+extern var kCTForegroundColorAttributeName: Ref;
 extern var kCTParagraphStyleAttributeName: Ref;
 extern var kCFBooleanTrue: Ref;
 // These Core Foundation callback tables are borrowed only by address.
@@ -22,6 +25,9 @@ extern var kCFTypeDictionaryValueCallBacks: u8;
 extern fn CFStringCreateWithBytes(?Ref, [*]const u8, c_long, u32, u8) ?Ref;
 extern fn CFDictionaryCreate(?Ref, [*]const Ref, [*]const Ref, c_long, ?Ref, ?Ref) ?Ref;
 extern fn CFAttributedStringCreate(?Ref, Ref, Ref) ?Ref;
+extern fn CFAttributedStringCreateMutableCopy(?Ref, c_long, Ref) ?Ref;
+extern fn CFAttributedStringRemoveAttribute(Ref, Range, Ref) void;
+extern fn CFAttributedStringSetAttribute(Ref, Range, Ref, Ref) void;
 extern fn CFArrayGetCount(Ref) c_long;
 extern fn CFArrayGetValueAtIndex(Ref, c_long) Ref;
 extern fn CFRelease(Ref) void;
@@ -38,6 +44,7 @@ extern fn CTRunGetPositions(Ref, Range, *Point) void;
 extern fn CTRunGetTypographicBounds(Ref, Range, ?*f64, ?*f64, ?*f64) f64;
 extern fn CTLineDraw(Ref, Ref) void;
 extern fn CGColorSpaceCreateDeviceRGB() ?Ref;
+extern fn CGColorCreateGenericRGB(f64, f64, f64, f64) ?Ref;
 extern fn CGColorSpaceRelease(Ref) void;
 extern fn CGBitmapContextCreate([*]u8, usize, usize, usize, usize, Ref, u32) ?Ref;
 extern fn CGContextRelease(Ref) void;
@@ -66,22 +73,27 @@ pub const Line = struct {
     ascent: f32,
     descent: f32,
     direction: BaseDirection,
+    colored: bool,
 
     pub fn init(text: []const u8, size: f32) !Line {
-        return create(text, size, .natural);
+        return create(text, size, .natural, &.{});
     }
 
     pub fn fileName(text: []const u8, size: f32) !Line {
-        return create(text, size, .left_to_right);
+        return create(text, size, .left_to_right, &.{});
     }
 
     pub fn source(text: []const u8, size: f32) !Line {
-        // Zig's comment marker belongs before its body at the source margin.
-        const trimmed = std.mem.trimStart(u8, text, " \t");
-        return create(text, size, if (std.mem.startsWith(u8, trimmed, "//")) .left_to_right else .natural);
+        return sourceStyled(text, size, &.{});
     }
 
-    fn create(text: []const u8, size: f32, direction: BaseDirection) !Line {
+    pub fn sourceStyled(text: []const u8, size: f32, highlights: []const syntax.Span) !Line {
+        // Zig's comment marker belongs before its body at the source margin.
+        const trimmed = std.mem.trimStart(u8, text, " \t");
+        return create(text, size, if (std.mem.startsWith(u8, trimmed, "//")) .left_to_right else .natural, highlights);
+    }
+
+    fn create(text: []const u8, size: f32, direction: BaseDirection, highlights: []const syntax.Span) !Line {
         const content = try string(text);
         defer CFRelease(content);
         const font_name = try string("Menlo");
@@ -96,11 +108,13 @@ pub const Line = struct {
         defer CFRelease(traits);
         const attributed = CFAttributedStringCreate(null, content, traits) orelse return error.TextLayoutUnavailable;
         defer CFRelease(attributed);
-        const line = CTLineCreateWithAttributedString(attributed) orelse return error.TextLayoutUnavailable;
+        const styled = if (highlights.len != 0) try styledText(attributed, text, highlights) else null;
+        defer if (styled) |value| CFRelease(value);
+        const line = CTLineCreateWithAttributedString(styled orelse attributed) orelse return error.TextLayoutUnavailable;
         var ascent: f64 = 0;
         var descent: f64 = 0;
         const width = CTLineGetTypographicBounds(line, &ascent, &descent, null);
-        return .{ .ref = line, .text = text, .size = size, .width = @floatCast(width), .ascent = @floatCast(ascent), .descent = @floatCast(descent), .direction = direction };
+        return .{ .ref = line, .text = text, .size = size, .width = @floatCast(width), .ascent = @floatCast(ascent), .descent = @floatCast(descent), .direction = direction, .colored = styled != null };
     }
 
     pub fn deinit(self: Line) void {
@@ -171,6 +185,7 @@ pub const Line = struct {
         var hash = std.hash.Wyhash.init(0x436f726554657874);
         hash.update(self.text);
         hash.update(std.mem.asBytes(&self.direction));
+        hash.update(std.mem.asBytes(&self.colored));
         hash.update(std.mem.asBytes(&self.size));
         hash.update(std.mem.asBytes(&width));
         hash.update(std.mem.asBytes(&height));
@@ -186,7 +201,7 @@ pub const Line = struct {
             win.texture_cache.add(win.gpa, hash.final(), tex) catch tex.destroyLater();
             break :blk tex;
         };
-        try dvui.renderTexture(texture, .{ .r = region, .s = rs.s }, .{ .colormod = color });
+        try dvui.renderTexture(texture, .{ .r = region, .s = rs.s }, .{ .colormod = if (self.colored) .white else color });
     }
 
     fn raster(self: Line, pixels: []dvui.Color.PMA, width: u32, height: u32, x: f32, y: f32) !void {
@@ -201,6 +216,35 @@ pub const Line = struct {
         CTLineDraw(self.ref, context);
     }
 };
+
+fn styledText(attributed: Ref, text: []const u8, highlights: []const syntax.Span) !Ref {
+    const result = CFAttributedStringCreateMutableCopy(null, 0, attributed) orelse return error.TextLayoutUnavailable;
+    errdefer CFRelease(result);
+    const full: Range = .{ .location = 0, .length = utf16Offset(text) };
+    CFAttributedStringRemoveAttribute(result, full, kCTForegroundColorFromContextAttributeName);
+    try setForeground(result, full, theme.text);
+    var end: usize = 0;
+    var units: c_long = 0;
+    for (highlights) |span| {
+        const start = units + utf16Offset(text[end..span.start]);
+        const length = utf16Offset(text[span.start..span.end]);
+        try setForeground(result, .{ .location = start, .length = length }, span.color);
+        end = span.end;
+        units = start + length;
+    }
+    return result;
+}
+
+fn setForeground(attributed: Ref, range: Range, color: dvui.Color) !void {
+    const ref = CGColorCreateGenericRGB(
+        @as(f64, @floatFromInt(color.r)) / 255,
+        @as(f64, @floatFromInt(color.g)) / 255,
+        @as(f64, @floatFromInt(color.b)) / 255,
+        1,
+    ) orelse return error.TextLayoutUnavailable;
+    defer CFRelease(ref);
+    CFAttributedStringSetAttribute(attributed, range, kCTForegroundColorAttributeName, ref);
+}
 
 pub const Span = struct { left: f32, right: f32 };
 

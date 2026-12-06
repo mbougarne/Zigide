@@ -23,7 +23,55 @@ pub const BuildChoice = enum { cancel, saved, save };
 pub const Pick = enum { folder, file, zls };
 pub const WorkAction = enum { find, build, language, hover, format, problems, output };
 const Panel = enum { search, problems, output, language };
-pub const File = struct { id: u64, name: []const u8, dirty: bool, external: bool = false };
+const PaletteMode = enum {
+    files,
+    commands,
+    document_symbols,
+    workspace_symbols,
+    line,
+
+    fn prefix(self: PaletteMode) []const u8 {
+        return switch (self) {
+            .files => "",
+            .commands => ">",
+            .document_symbols => "@",
+            .workspace_symbols => "#",
+            .line => ":",
+        };
+    }
+
+    fn caption(self: PaletteMode) []const u8 {
+        return switch (self) {
+            .files => "Files",
+            .commands => ">  Commands",
+            .document_symbols => "@  Symbols in file",
+            .workspace_symbols => "#  Workspace symbols",
+            .line => ":  Go to line",
+        };
+    }
+
+    fn parse(text: []const u8) PaletteMode {
+        for (std.enums.values(PaletteMode)[1..]) |mode| {
+            if (std.mem.startsWith(u8, text, mode.prefix())) return mode;
+        }
+        return .files;
+    }
+};
+const PaletteAction = union(enum) {
+    document: u64,
+    file: ui_mod.work_loop.Location,
+    command: ui_mod.palette.Command,
+    symbol: usize,
+    line: usize,
+};
+const PaletteItem = struct {
+    title: []const u8,
+    detail: []const u8 = "",
+    section: ?[]const u8 = null,
+    file: bool = false,
+    action: ?PaletteAction = null,
+};
+pub const File = struct { id: u64, name: []const u8, path: []const u8, dirty: bool, external: bool = false };
 pub const Cursor = editor_ui.Cursor;
 pub const RecoveryFile = struct { index: usize, name: []const u8 };
 pub const ProblemLocation = enum { available, unavailable, stale, unverified };
@@ -40,6 +88,7 @@ pub const ProblemView = struct {
     limited: bool = false,
 };
 pub const LanguageRow = struct { index: usize, title: []const u8 };
+pub const SymbolScope = enum { document, workspace };
 pub const LanguageModel = struct {
     status: []const u8 = "",
     executable: ?[]const u8 = null,
@@ -51,6 +100,7 @@ pub const LanguageModel = struct {
     document_symbols: bool = false,
     workspace_symbols: bool = false,
     completion: bool = false,
+    symbol_scope: ?SymbolScope = null,
     pending: bool = false,
     rows: []const LanguageRow = &.{},
     hover: []const u8 = "",
@@ -67,6 +117,7 @@ pub const Model = struct {
     workspace_path: ?[]const u8 = null,
     files: []const File = &.{},
     active: ?u64 = null,
+    active_path: []const u8 = "",
     tree: []const ui_mod.explorer.Row = &.{},
     status: ?ui_mod.status.Document = null,
     line_count: usize = 0,
@@ -78,6 +129,8 @@ pub const Model = struct {
     recoveries: []const RecoveryFile = &.{},
     recovery_prompt: ?[]const u8 = null,
     matches: []const ui_mod.work_loop.Location = &.{},
+    quick_matches: []const ui_mod.work_loop.Location = &.{},
+    quick_status: []const u8 = "",
     search_result_mode: ?ui_mod.work_loop.SearchMode = null,
     search_status: []const u8 = "",
     search_running: bool = false,
@@ -153,6 +206,10 @@ pub fn App(comptime Host: type) type {
         var palette_focus = false;
         var palette_selection: usize = 0;
         var palette_query: [256]u8 = @splat(0);
+        var palette_previous_mode: ?PaletteMode = null;
+        var palette_symbol_scope: ?SymbolScope = null;
+        var palette_feedback: ?[]const u8 = null;
+        var palette_rows_height: f32 = 350;
         var palette_pending: ?struct { command: ui_mod.palette.Command, presented: bool = false } = null;
         var palette_message: ?[]const u8 = null;
         var panel: Panel = .output;
@@ -185,13 +242,13 @@ pub fn App(comptime Host: type) type {
                 .size = .{ .w = 1060, .h = 690 },
                 .min_size = .{ .w = ui.minimum_width, .h = ui.minimum_height },
                 .persist_window_geometry = false,
+                .window_init_options = .{ .theme = theme.ember, .keybinds_zoom = true },
                 .hidden = Host.smoke(),
             };
         }
 
         fn initialize(win: *dvui.Window) !void {
             _ = c.SDL_SetAppMetadata("Zigide", "0.0.0", "org.zigide.editor");
-            win.themeSet(theme.ember);
             Host.clipboard(editor_ui.clipboard(win));
             editor_ui.loadFallback(win, dvui.App.main_init.?.io) catch |err| {
                 std.log.warn("The macOS editor fallback font could not load: {s}", .{@errorName(err)});
@@ -296,8 +353,8 @@ pub fn App(comptime Host: type) type {
                         {
                             Host.workAction(if (e.code == .f) .find else .build);
                             event.handled = true;
-                        } else if (e.code == .p and e.mod.command() and e.mod.shift() and !e.mod.alt() and !e.mod.control() and !previous_choice_prompt) {
-                            if (palette_open) closePalette() else openPalette();
+                        } else if (e.code == .p and e.mod.command() and !e.mod.alt() and !e.mod.control() and !previous_choice_prompt) {
+                            if (palette_open) closePalette() else openPalette(if (e.mod.shift()) .commands else .files);
                             event.handled = true;
                         } else if (e.code == .f6 and !e.mod.command() and !e.mod.alt() and !e.mod.control()) {
                             if (!previous_choice_prompt) focus.advance(e.mod.shift());
@@ -537,7 +594,7 @@ pub fn App(comptime Host: type) type {
             } else if (model.extension_tasks.len != 0) {
                 drawExtensionTasks(model.extension_tasks, model.extension_task_source);
             } else if (palette_open) {
-                drawPalette();
+                drawPalette(model);
             } else if (move_focus) {
                 if (anchors.get(focus.region)) |id| dvui.focusWidget(id, null, null);
                 move_focus = false;
@@ -574,14 +631,16 @@ pub fn App(comptime Host: type) type {
                 });
             }
             _ = dvui.spacer(@src(), .{ .expand = .horizontal });
-            const prompt = if (rect.w < 800) "Search commands" else "Search commands  Cmd+Shift+P";
-            if (dvui.button(@src(), prompt, .{}, .{
+            const prompt = if (rect.w < 800) "Search workbench" else "Search files, symbols and commands";
+            if (namedButton(@src(), prompt, .{
                 .tab_index = 1,
                 .gravity_y = 0.5,
-                .padding = .{ .x = 12, .y = 6, .w = 12, .h = 6 },
-                .label = .{ .text = "Command Palette" },
+                .min_size_content = .{ .w = if (rect.w < 800) 170 else 360, .h = 24 },
+                .padding = .{ .x = 12, .w = 12 },
+                .font = theme.uiFont(.body, 13),
+                .label = .{ .text = "Quick Open, Command P" },
                 .color_fill = fill(theme.sunken),
-            })) openPalette();
+            })) openPalette(.files);
             _ = dvui.spacer(@src(), .{ .expand = .horizontal });
             if (model.workspace != null) {
                 const caption = if (model.build_running) "Cancel Build" else "Build";
@@ -610,34 +669,54 @@ pub fn App(comptime Host: type) type {
         }
 
         fn drawExplorer(model: Model, window: *c.SDL_Window, rect: ui.Rect) void {
-            var box = regionBox(@src(), "Explorer", rect, theme.sidebar, .all(8), .{ .w = 1 });
+            var box = regionBox(@src(), "Explorer", rect, theme.sidebar, .{}, .{ .w = 1 });
             defer box.deinit();
-            heading("Explorer");
-            if (anchorButton(@src(), .explorer, "Open Folder…", 0)) pick(.folder, window);
+            {
+                var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{
+                    .expand = .horizontal,
+                    .padding = .{ .x = 12, .w = 4 },
+                    .min_size_content = .{ .h = 32 },
+                });
+                defer bar.deinit();
+                dvui.labelNoFmt(@src(), "EXPLORER", .{}, .{
+                    .gravity_y = 0.5,
+                    .padding = .{ .x = 2 },
+                    .font = theme.uiFont(.heading, 11),
+                    .color_text = fill(theme.muted),
+                });
+                _ = dvui.spacer(@src(), .{ .expand = .horizontal });
+                if (anchorButton(@src(), .explorer, "Open Folder…", 1)) pick(.folder, window);
+            }
+            var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .color_fill = fill(theme.sidebar) });
+            defer scroll.deinit();
+            if (model.files.len != 0) {
+                sectionLabel(@src(), format("OPEN EDITORS  {d}", .{model.files.len}));
+                for (model.files) |doc| {
+                    const parent = if (!std.fs.path.isAbsolute(doc.path)) std.fs.path.dirname(doc.path) orelse "" else "";
+                    if (fileRow(@src(), @intCast(doc.id), doc.name, .{
+                        .detail = parent,
+                        .dirty = doc.dirty,
+                        .selected = model.active == doc.id,
+                    })) {
+                        Host.activate(doc.id);
+                        focus.region = .editor;
+                        move_focus = true;
+                    }
+                }
+            }
             if (model.tree.len != 0) {
-                var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both });
-                defer scroll.deinit();
-                if (model.workspace) |name| explorerLabel(@src(), short(name, 21), 0, 0);
+                if (model.workspace) |name| sectionLabel(@src(), tryUpper(short(name, 24)));
                 for (model.tree) |row| {
                     if (!row.root) {
-                        const op = switch (row.kind) {
-                            .folder => if (row.expanded) "Collapse" else "Expand",
-                            .file => "Open",
-                            .blocked => "Unavailable",
-                        };
                         const depth = @min(row.depth, 7);
                         if (row.kind == .blocked) {
                             explorerLabel(@src(), format("{s} (blocked)", .{short(row.name, 27)}), depth, row.identity);
-                        } else if (namedButtonWithDirection(@src(), format("{s}{s}", .{ if (row.kind == .folder) (if (row.expanded) "- " else "+ ") else "  ", short(row.name, 24) }), .{
-                            .id_extra = row.identity,
-                            .expand = .horizontal,
-                            .tab_index = 1,
-                            .margin = .{ .x = @as(f32, @floatFromInt(depth)) * 9 },
-                            .padding = .{ .x = 6, .w = 4, .y = 4, .h = 4 },
-                            .border = .{},
-                            .color_fill = fill(theme.sidebar),
-                            .label = .{ .text = format("{s} {s}", .{ op, row.name }) },
-                        }, .file_name)) {
+                        } else if (fileRow(@src(), row.identity, row.name, .{
+                            .depth = depth,
+                            .folder = row.kind == .folder,
+                            .expanded = row.expanded,
+                            .selected = std.mem.eql(u8, model.active_path, row.path),
+                        })) {
                             if (row.kind == .folder) {
                                 Host.treeToggle(row.id);
                             } else {
@@ -667,23 +746,46 @@ pub fn App(comptime Host: type) type {
             defer box.deinit();
             drawEditorTabs(model, window);
             if (Host.cursor()) |current| {
-                var body = dvui.box(@src(), .{}, .{ .expand = .both, .padding = .{ .x = 10, .y = 4 } });
+                drawBreadcrumb(model.active_path);
+                var body = dvui.box(@src(), .{}, .{ .expand = .both, .padding = .{ .y = 3 } });
                 defer body.deinit();
                 var font = dvui.Font.theme(.mono);
                 font.size = model.font_size;
-                anchors.set(.editor, try editor_ui.draw(Host, &editor, current, model.line_count, font, model.tab_size, allow_input, model.language.hover));
+                const is_zig = std.ascii.endsWithIgnoreCase(model.active_path, ".zig") or std.ascii.endsWithIgnoreCase(model.active_path, ".zon");
+                anchors.set(.editor, try editor_ui.draw(Host, &editor, current, model.line_count, font, model.tab_size, is_zig, allow_input, model.language.hover));
             } else dvui.labelNoFmt(@src(), "Open a file to start editing", .{}, .{
                 .gravity_x = 0.5,
                 .gravity_y = 0.5,
-                .font = dvui.Font.theme(.heading).withSize(16),
+                .font = theme.uiFont(.heading, 16),
                 .color_text = fill(theme.muted),
             });
+        }
+
+        fn drawBreadcrumb(path: []const u8) void {
+            if (path.len == 0) return;
+            var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{
+                .expand = .horizontal,
+                .min_size_content = .{ .h = 30 },
+                .padding = .{ .x = 14, .w = 6 },
+                .label = .{ .text = "Editor breadcrumb" },
+                .role = .group,
+            });
+            defer bar.deinit();
+            const local = if (std.fs.path.isAbsolute(path)) std.fs.path.basename(path) else path;
+            const caption = std.mem.replaceOwned(u8, dvui.currentWindow().arena(), local, "/", "   /   ") catch local;
+            shapedLabelWithDirection(@src(), caption, .{
+                .gravity_y = 0.5,
+                .padding = .{},
+                .font = theme.uiFont(.body, 12),
+                .color_text = fill(theme.muted),
+                .label = .{ .text = local },
+            }, .file_name);
         }
 
         fn drawEditorTabs(model: Model, window: *c.SDL_Window) void {
             var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{
                 .expand = .horizontal,
-                .min_size_content = .{ .h = 35 },
+                .min_size_content = .{ .h = 36 },
                 .background = true,
                 .color_fill = fill(theme.chrome),
                 .border = .{ .h = 1 },
@@ -703,13 +805,20 @@ pub fn App(comptime Host: type) type {
                     const state = if (doc.external) ", changed on disk" else if (doc.dirty) ", unsaved" else "";
                     var tab = tabs.addTab(active_tab, .{}, .{
                         .id_extra = @intCast(doc.id),
+                        .padding = .{ .x = 8, .y = 2, .w = 8, .h = 2 },
+                        .corners = .square,
+                        .border = if (active_tab) .{ .y = 2 } else .{ .w = 1 },
+                        .min_size_content = .{ .h = 26 },
                         .color_fill = fill(if (active_tab) theme.editor else theme.chrome),
                         .color_border = if (active_tab) fill(theme.accent) else null,
                         .label = .{ .text = format("{s}{s}", .{ doc.name, state }) },
                     });
                     defer tab.deinit();
                     const caption = format("{s}{s}", .{ short(doc.name, 27), if (doc.external) " !" else if (doc.dirty) " *" else "" });
-                    shapedLabelWithDirection(@src(), caption, tab.data().options.strip().override(.{ .role = .none }), .file_name);
+                    var face = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_y = 0.5 });
+                    defer face.deinit();
+                    fileGlyph(@src(), doc.name, false);
+                    shapedLabelWithDirection(@src(), caption, tab.data().options.strip().override(.{ .role = .none, .gravity_y = 0.5, .padding = .{ .x = 6 }, .font = theme.uiFont(.body, 13) }), .file_name);
                     if (tab.clicked()) {
                         Host.activate(doc.id);
                         focus.region = .editor;
@@ -1087,30 +1196,60 @@ pub fn App(comptime Host: type) type {
             } else statusLabel(@src(), if (model.workspace == null) "No workspace open" else "Ready");
         }
 
-        fn openPalette() void {
-            @memset(&palette_query, 0);
+        fn openPalette(mode: PaletteMode) void {
             palette_selection = 0;
-            palette_focus = true;
+            palette_previous_mode = null;
+            palette_feedback = null;
+            palette_rows_height = 350;
             palette_open = true;
             palette_message = null;
+            setPaletteMode(mode);
+        }
+
+        fn setPaletteMode(mode: PaletteMode) void {
+            @memset(&palette_query, 0);
+            @memcpy(palette_query[0..mode.prefix().len], mode.prefix());
+            palette_previous_mode = null;
+            palette_focus = true;
+            palette_selection = 0;
+            dvui.refresh(null, @src(), null);
         }
 
         fn closePalette() void {
             palette_open = false;
             palette_pending = null;
+            Host.closeQuickOpen();
+            if (palette_symbol_scope != null) Host.clearLanguageResults();
+            palette_symbol_scope = null;
             dvui.focusSubwindow(dvui.currentWindow().data().id, null);
             move_focus = true;
         }
 
-        fn drawPalette() void {
-            var modal = dvui.floatingWindow(@src(), .{ .modal = true, .stay_above_parent_window = true }, .{
-                .min_size_content = .{ .w = 390, .h = 305 },
+        fn drawPalette(model: Model) void {
+            const view = dvui.windowRect();
+            const width = @min(theme.palette_width, view.w - 32);
+            var placement: dvui.Rect = .{
+                .x = (view.w - width) / 2,
+                .y = view.h * 0.10,
+                .w = width,
+                .h = @min(view.h * 0.72, palette_rows_height + 109),
+            };
+            dvui.windowRectPixels().fill(.square, .{ .color = .{ .color = .{ .r = 0, .g = 0, .b = 0, .a = 35 } } });
+            var modal = dvui.floatingWindow(@src(), .{
+                .modal = true,
+                .modal_alpha = 0,
+                .stay_above_parent_window = true,
+                .rect = &placement,
+                .resize = .none,
+                .window_avoid = .none,
+            }, .{
+                .corners = .all(14),
+                .padding = .{},
                 .label = .{ .text = "Command Palette" },
             });
             defer modal.deinit();
-            dvui.labelNoFmt(@src(), "Command Palette", .{}, .{ .font = .theme(.heading) });
             if (palette_pending) |*pending| {
-                dvui.labelNoFmt(@src(), "Running command…", .{}, .{});
+                dvui.labelNoFmt(@src(), "Running command…", .{}, .{ .role = .status });
                 if (dvui.button(@src(), "Cancel", .{}, .{})) {
                     palette_message = "Command cancelled";
                 } else if (pending.presented) {
@@ -1134,42 +1273,205 @@ pub fn App(comptime Host: type) type {
                 }
                 event.handled = true;
             }
-            var query = dvui.textEntry(@src(), .{ .text = .{ .buffer = &palette_query }, .placeholder = "Search commands" }, .{
-                .expand = .horizontal,
-                .tab_index = 0,
-                .label = .{ .text = "Search commands" },
-            });
-            if (palette_focus or dvui.focusedSubwindowId() != modal.data().id) {
-                dvui.focusSubwindow(modal.data().id, null);
-                dvui.focusWidget(query.data().id, modal.data().id, null);
-                // The floating window hides its first frame while it sizes.
-                // Keep the focus request until the field has a visible rect.
-                palette_focus = !query.data().visible();
-            }
-            const results = Host.paletteEntries(dvui.currentWindow().arena(), query.textGet());
-            if (query.text_changed) palette_selection = 0;
-            const enter = query.enter_pressed;
-            query.deinit();
-            if (results.len == 0) {
-                dvui.labelNoFmt(@src(), "No matching commands", .{}, .{});
-                return;
-            }
-            palette_selection = @min(if (step < 0) palette_selection -| 1 else palette_selection + @intFromBool(step > 0), results.len - 1);
-            if (enter and results[palette_selection].disabled == null) palette_pending = .{ .command = results[palette_selection].command.registration };
-            const first = palette_selection / 7 * 7;
-            for (results[first..@min(first + 7, results.len)], first..) |entry, index| {
-                if (entry.disabled) |reason| {
-                    dvui.labelNoFmt(@src(), format("{s} — {s}", .{ entry.command.title, reason }), .{}, .{ .id_extra = index });
-                } else if (dvui.button(@src(), entry.command.title, .{}, .{
-                    .id_extra = index,
+            var enter = false;
+            var edited = false;
+            var mode = PaletteMode.parse(paletteText());
+            {
+                var field = dvui.box(@src(), .{ .dir = .horizontal }, .{
                     .expand = .horizontal,
+                    .min_size_content = .height(47),
+                    .padding = .{ .x = 14, .w = 10 },
+                    .border = .{ .h = 1 },
+                });
+                defer field.deinit();
+                smallGlyph(@src(), .search, theme.faint, 15);
+                var query = dvui.textEntry(@src(), .{ .text = .{ .buffer = &palette_query }, .placeholder = "Search files, symbols and commands" }, .{
+                    .expand = .horizontal,
+                    .gravity_y = 0.5,
+                    .font = theme.uiFont(.body, 15),
+                    .margin = .{ .x = 6, .w = 6 },
+                    .border = .{},
+                    .background = false,
                     .tab_index = 1,
-                    .background = true,
-                    .color_fill = if (index == palette_selection) fill(theme.accent_soft) else null,
-                    .color_text = if (index == palette_selection) fill(theme.accent_text) else null,
-                })) palette_pending = .{ .command = entry.command.registration };
+                    .label = .{ .text = "Quick Open query" },
+                });
+                if (palette_focus or dvui.focusedSubwindowId() != modal.data().id) {
+                    dvui.focusSubwindow(modal.data().id, null);
+                    dvui.focusWidget(query.data().id, modal.data().id, null);
+                    if (palette_focus) query.textLayout.selection.moveCursor(query.textGet().len, false);
+                    palette_focus = !query.data().visible();
+                }
+                enter = query.enter_pressed;
+                edited = query.text_changed;
+                mode = PaletteMode.parse(query.textGet());
+                drawShapedQuery(query);
+                query.deinit();
+                statusLabel(@src(), mode.caption());
             }
-            if (palette_pending != null) dvui.refresh(null, @src(), null);
+            if (drawPaletteModes(mode, width)) |changed| {
+                setPaletteMode(changed);
+                mode = changed;
+                edited = true;
+                enter = false;
+            }
+            const search_text = std.mem.trim(u8, paletteText()[mode.prefix().len..], " \t");
+            const mode_changed = palette_previous_mode != mode;
+            const changed = mode_changed or edited;
+            if (changed) {
+                palette_previous_mode = mode;
+                palette_selection = 0;
+                palette_feedback = null;
+                if (mode_changed or mode == .files) Host.closeQuickOpen();
+                if (mode_changed and palette_symbol_scope != null) {
+                    Host.clearLanguageResults();
+                    palette_symbol_scope = null;
+                }
+                switch (mode) {
+                    .files => if (search_text.len != 0 and model.workspace != null) Host.quickOpen(search_text),
+                    .document_symbols => if (mode_changed) requestPaletteSymbols(.document, ""),
+                    .workspace_symbols => if (search_text.len != 0) requestPaletteSymbols(.workspace, search_text) else if (palette_symbol_scope != null) {
+                        Host.clearLanguageResults();
+                        palette_symbol_scope = null;
+                    },
+                    .commands, .line => {},
+                }
+            }
+            const a = dvui.currentWindow().arena();
+            const items = paletteItems(a, model, mode, search_text, changed) catch &.{};
+            var total_height: f32 = if (items.len == 0) 42 else 12;
+            for (items) |item| total_height += theme.palette_row_height + (if (item.section != null) @as(f32, 27) else 0);
+            if (palette_rows_height != total_height) {
+                palette_rows_height = total_height;
+                dvui.refresh(null, @src(), null);
+            }
+            var picked: ?PaletteAction = null;
+            {
+                var list = dvui.scrollArea(@src(), .{}, .{
+                    .expand = .both,
+                    .padding = .{ .x = 6, .w = 6, .y = 4 },
+                    .color_fill = fill(theme.raised),
+                    .label = .{ .text = "Quick Open results" },
+                });
+                defer list.deinit();
+                if (items.len == 0) {
+                    dvui.labelNoFmt(@src(), palette_feedback orelse emptyPalette(model, mode, search_text, changed), .{}, .{
+                        .font = theme.uiFont(.body, 13),
+                        .color_text = fill(theme.muted),
+                        .role = .status,
+                    });
+                } else {
+                    palette_selection = @min(if (step < 0) palette_selection -| 1 else palette_selection + @intFromBool(step > 0), items.len - 1);
+                    while (items[palette_selection].action == null) {
+                        if (step < 0 and palette_selection > 0) palette_selection -= 1 else if (step >= 0 and palette_selection + 1 < items.len) palette_selection += 1 else break;
+                    }
+                    if (enter) picked = items[palette_selection].action;
+                    for (items, 0..) |item, index| {
+                        if (item.section) |title| sectionLabelIndexed(@src(), title, index);
+                        if (paletteRow(@src(), item, index, index == palette_selection, step != 0)) picked = item.action;
+                    }
+                }
+            }
+            var footer = dvui.box(@src(), .{ .dir = .horizontal }, .{
+                .expand = .horizontal,
+                .min_size_content = .height(25),
+                .padding = .{ .x = 10 },
+                .border = .{ .y = 1 },
+            });
+            defer footer.deinit();
+            statusLabel(@src(), "Up / Down   Navigate     Return   Open     Esc   Close");
+            if (picked) |action| activatePaletteItem(action);
+        }
+
+        fn paletteText() []const u8 {
+            return palette_query[0 .. std.mem.indexOfScalar(u8, &palette_query, 0) orelse palette_query.len];
+        }
+
+        fn requestPaletteSymbols(scope: SymbolScope, text: []const u8) void {
+            palette_feedback = Host.quickSymbols(scope, text);
+            palette_symbol_scope = if (palette_feedback == null) scope else null;
+        }
+
+        fn paletteItems(a: std.mem.Allocator, model: Model, mode: PaletteMode, query: []const u8, changed: bool) ![]const PaletteItem {
+            var items: std.ArrayList(PaletteItem) = .empty;
+            switch (mode) {
+                .files => {
+                    const active_index = for (model.files, 0..) |doc, i| {
+                        if (doc.id == model.active) break i;
+                    } else 0;
+                    for (0..model.files.len) |i| {
+                        const doc = model.files[if (i == 0) active_index else if (i <= active_index) i - 1 else i];
+                        if (query.len != 0 and std.ascii.indexOfIgnoreCase(doc.path, query) == null) continue;
+                        try items.append(a, .{
+                            .title = doc.name,
+                            .detail = if (!std.fs.path.isAbsolute(doc.path)) std.fs.path.dirname(doc.path) orelse "" else "",
+                            .section = if (items.items.len == 0) "OPEN EDITORS" else null,
+                            .file = true,
+                            .action = .{ .document = doc.id },
+                        });
+                        if (items.items.len == 60) return items.items;
+                    }
+                    const opened = items.items.len;
+                    if (query.len == 0) {
+                        for (model.tree) |row| {
+                            if (row.kind != .file or openPath(model.files, row.path)) continue;
+                            try items.append(a, filePaletteItem(.{ .path = row.path, .line = 1, .column = 1, .preview = "", .filename = true }, items.items.len == opened));
+                            if (items.items.len == 60) break;
+                        }
+                    } else if (!changed) {
+                        for (model.quick_matches) |location| {
+                            if (openPath(model.files, location.path)) continue;
+                            try items.append(a, filePaletteItem(location, items.items.len == opened));
+                            if (items.items.len == 60) break;
+                        }
+                    }
+                },
+                .commands => for (Host.paletteEntries(a, query)) |entry| {
+                    try items.append(a, .{
+                        .title = entry.command.title,
+                        .detail = entry.disabled orelse "",
+                        .action = if (entry.disabled == null) .{ .command = entry.command.registration } else null,
+                    });
+                },
+                .document_symbols, .workspace_symbols => {
+                    const scope: SymbolScope = if (mode == .document_symbols) .document else .workspace;
+                    if (palette_symbol_scope == scope and model.language.symbol_scope == scope and
+                        !(scope == .workspace and changed))
+                    {
+                        for (model.language.rows) |row| {
+                            if (scope == .document and std.ascii.indexOfIgnoreCase(row.title, query) == null) continue;
+                            try items.append(a, .{ .title = row.title, .action = .{ .symbol = row.index } });
+                        }
+                    }
+                },
+                .line => if (std.fmt.parseUnsigned(usize, query, 10)) |line| {
+                    if (line != 0 and line <= model.line_count)
+                        try items.append(a, .{ .title = format("Go to line {d}", .{line}), .action = .{ .line = line } });
+                } else |_| {},
+            }
+            return items.items;
+        }
+
+        fn activatePaletteItem(action: PaletteAction) void {
+            const success = switch (action) {
+                .command => |command| {
+                    palette_pending = .{ .command = command };
+                    dvui.refresh(null, @src(), null);
+                    return;
+                },
+                .document => |id| activated: {
+                    Host.activate(id);
+                    break :activated true;
+                },
+                .file => |location| Host.goTo(location),
+                .symbol => |index| Host.chooseLanguageResult(index),
+                .line => |number| Host.goToLine(number),
+            };
+            if (success) {
+                editor.reveal = true;
+                focus.region = .editor;
+            }
+            closePalette();
+            dvui.refresh(null, @src(), null);
         }
 
         fn drawPrompt() void {
@@ -1349,9 +1651,232 @@ fn statusLabel(src: std.builtin.SourceLocation, text: []const u8) void {
     shapedLabel(src, text, .{
         .gravity_y = 0.5,
         .padding = .{ .x = 6, .w = 6 },
-        .font = dvui.Font.theme(.body).withSize(12),
+        .font = theme.uiFont(.body, 12),
         .color_text = fill(theme.muted),
     });
+}
+
+fn tryUpper(text: []const u8) []const u8 {
+    return std.ascii.allocUpperString(dvui.currentWindow().arena(), text) catch text;
+}
+
+fn sectionLabel(src: std.builtin.SourceLocation, text: []const u8) void {
+    sectionLabelIndexed(src, text, 0);
+}
+
+fn sectionLabelIndexed(src: std.builtin.SourceLocation, text: []const u8, id: usize) void {
+    shapedLabelWithDirection(src, text, .{
+        .id_extra = id,
+        .padding = .{ .x = 14, .y = 7, .h = 4 },
+        .font = theme.uiFont(.heading, 11),
+        .color_text = fill(theme.muted),
+    }, .file_name);
+}
+
+fn drawPaletteModes(active: PaletteMode, width: f32) ?PaletteMode {
+    var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{
+        .expand = .horizontal,
+        .min_size_content = .height(31),
+        .padding = .{ .x = 9, .w = 6 },
+        .label = .{ .text = "Quick Open modes" },
+        .role = .group,
+    });
+    defer bar.deinit();
+    for (std.enums.values(PaletteMode), 0..) |mode, index| {
+        const current = active == mode;
+        const caption = if (width < 540) switch (mode) {
+            .files => "Files",
+            .commands => "Commands",
+            .document_symbols => "File symbols",
+            .workspace_symbols => "Workspace symbols",
+            .line => "Line",
+        } else mode.caption();
+        var data: dvui.WidgetData = undefined;
+        const clicked = dvui.button(@src(), caption, .{}, .{
+            .data_out = &data,
+            .id_extra = index,
+            .tab_index = 2,
+            .gravity_y = 0.5,
+            .padding = .{ .x = 7, .w = 7, .y = 3, .h = 3 },
+            .margin = .{ .x = 2, .w = 2 },
+            .font = theme.uiFont(.body, 11),
+            .corners = .all(12),
+            .color_fill = fill(if (current) theme.accent_soft else theme.raised),
+            .color_text = fill(if (current) theme.accent_text else theme.muted),
+            .color_border = fill(if (current) theme.accent else theme.border),
+            .border = .all(1),
+        });
+        if (data.accesskit_node()) |node| dvui.AccessKit.nodeSetSelected(node, current);
+        if (clicked) return mode;
+    }
+    return null;
+}
+
+fn openPath(files: []const File, path: []const u8) bool {
+    for (files) |file| if (std.mem.eql(u8, file.path, path)) return true;
+    return false;
+}
+
+fn filePaletteItem(location: ui_mod.work_loop.Location, first: bool) PaletteItem {
+    return .{
+        .title = std.fs.path.basename(location.path),
+        .detail = std.fs.path.dirname(location.path) orelse "",
+        .section = if (first) "WORKSPACE FILES" else null,
+        .file = true,
+        .action = .{ .file = location },
+    };
+}
+
+fn emptyPalette(model: Model, mode: PaletteMode, query: []const u8, changed: bool) []const u8 {
+    return switch (mode) {
+        .files => if (model.workspace == null) "Open a workspace to search for files." else if (changed and query.len != 0)
+            "Searching filenames…"
+        else if (query.len == 0) "No files to show." else model.quick_status,
+        .commands => "No matching commands.",
+        .document_symbols => if (changed or model.language.pending) "Waiting for document symbols…" else "No matching document symbols.",
+        .workspace_symbols => if (query.len == 0) "Enter a workspace symbol name." else if (changed or model.language.pending)
+            "Searching workspace symbols…"
+        else
+            "No matching workspace symbols.",
+        .line => if (model.active == null) "Open a file to go to a line." else format("Enter a line from 1 to {d}.", .{model.line_count}),
+    };
+}
+
+fn drawShapedQuery(query: *dvui.TextEntryWidget) void {
+    const text = query.textGet();
+    if (!shaping.needsShaping(text)) return;
+    const field = query.data().contentRectScale();
+    const focused = dvui.focusedWidgetId() == query.data().id;
+    const selection = query.textLayout.selectionGet(text.len);
+    const shaped = shaping.Line.fileName(text, 15 * field.s) catch return;
+    defer shaped.deinit();
+    // Keep DVUI's text entry for editing and AX value. Use Core Text for the
+    // visible query so that mixed-direction search terms compose like paths.
+    const clip = dvui.clip(field.r);
+    defer dvui.clipSet(clip);
+    field.r.fill(.square, .{ .color = fill(theme.sunken) });
+    const caret = shaped.caret(selection.cursor);
+    const inset = 4 * field.s;
+    const scroll = @max(0, caret - field.r.w + 2 * inset);
+    var text_rect = field;
+    text_rect.r.x += inset - scroll;
+    if (!selection.empty()) {
+        const ranges = shaped.boxes(dvui.currentWindow().arena(), selection.start, selection.end) catch &.{};
+        for (ranges) |range| {
+            const rect: dvui.Rect.Physical = .{ .x = text_rect.r.x + range.left + 2, .y = field.r.y + inset, .w = range.right - range.left, .h = field.r.h - 2 * inset };
+            rect.fill(.square, .{ .color = fill(theme.selection) });
+        }
+    }
+    shaped.draw(text_rect, theme.text) catch return;
+    if (focused) {
+        const caret_rect: dvui.Rect.Physical = .{ .x = text_rect.r.x + caret + 2, .y = field.r.y + inset, .w = field.s, .h = field.r.h - 2 * inset };
+        caret_rect.fill(.square, .{ .color = fill(theme.accent) });
+        dvui.wantTextInput(caret_rect.toNatural());
+    }
+}
+
+fn paletteRow(src: std.builtin.SourceLocation, item: PaletteItem, index: usize, selected: bool, keyboard_move: bool) bool {
+    const disabled = item.action == null;
+    const title = if (item.detail.len == 0) item.title else format("{s}, {s}", .{ item.title, item.detail });
+    var button: dvui.ButtonWidget = undefined;
+    button.init(src, .{}, .{
+        .id_extra = index,
+        .expand = .horizontal,
+        .min_size_content = .height(theme.palette_row_height),
+        .padding = .{ .x = 8, .w = 6 },
+        .margin = .{},
+        .tab_index = if (disabled) 0 else 3,
+        .label = .{ .text = title },
+        .role = if (disabled) .group else .button,
+        .color_fill = fill(if (selected and !disabled) theme.accent_soft else theme.raised),
+        .color_fill_hover = fill(if (selected) theme.accent_soft else theme.hover),
+    });
+    defer button.deinit();
+    if (!disabled) button.processEvents();
+    button.drawBackground();
+    if (button.data().accesskit_node()) |node| {
+        dvui.AccessKit.nodeSetSelected(node, selected);
+        if (disabled) dvui.AccessKit.nodeSetDisabled(node);
+    }
+    if (selected and keyboard_move) dvui.scrollTo(.{ .screen_rect = button.data().rectScale().r });
+    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both });
+    defer row.deinit();
+    if (item.file) fileGlyph(@src(), item.title, false);
+    shapedLabelWithDirection(@src(), short(item.title, 73), .{
+        .role = .none,
+        .padding = .{ .x = if (item.file) 7 else 0, .w = 7 },
+        .font = theme.uiFont(.body, 13),
+        .color_text = fill(if (disabled) theme.muted else theme.text),
+        .gravity_y = 0.5,
+    }, if (item.file) .file_name else .natural);
+    if (item.detail.len != 0) shapedLabelWithDirection(@src(), short(item.detail, 70), .{
+        .role = .none,
+        .padding = .{},
+        .font = theme.uiFont(.body, 11),
+        .color_text = fill(theme.muted),
+        .gravity_y = 0.5,
+    }, if (item.file) .file_name else .natural);
+    button.drawFocus();
+    return button.clicked();
+}
+
+const FileRowOptions = struct {
+    detail: []const u8 = "",
+    dirty: bool = false,
+    depth: u8 = 0,
+    folder: bool = false,
+    expanded: bool = false,
+    selected: bool = false,
+};
+
+fn fileRow(src: std.builtin.SourceLocation, id: usize, name: []const u8, opts: FileRowOptions) bool {
+    const action = if (opts.folder) (if (opts.expanded) "Collapse" else "Expand") else "Open";
+    const accessibility = format("{s} {s}{s}{s}{s}", .{
+        action, name, if (opts.detail.len != 0) ", " else "", opts.detail, if (opts.dirty) ", unsaved" else "",
+    });
+    var button: dvui.ButtonWidget = undefined;
+    button.init(src, .{}, .{
+        .id_extra = id,
+        .expand = .horizontal,
+        .tab_index = 1,
+        .min_size_content = .height(theme.tree_row_height),
+        .margin = .{},
+        .padding = .{ .x = 4 + @as(f32, @floatFromInt(opts.depth)) * 12, .w = 4 },
+        .corners = .square,
+        .color_fill = fill(if (opts.selected) theme.accent_soft else theme.sidebar),
+        .color_fill_hover = fill(if (opts.selected) theme.accent_soft else theme.hover),
+        .label = .{ .text = accessibility },
+    });
+    defer button.deinit();
+    button.processEvents();
+    button.drawBackground();
+    if (opts.selected) {
+        const bounds = button.data().borderRectScale();
+        dvui.Rect.Physical.fill(.{ .x = bounds.r.x, .y = bounds.r.y, .w = 2 * bounds.s, .h = bounds.r.h }, .square, .{ .color = fill(theme.accent) });
+    }
+    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both });
+    defer row.deinit();
+    if (opts.folder) {
+        smallGlyph(@src(), if (opts.expanded) .down else .right, theme.faint, 13);
+    } else _ = dvui.spacer(@src(), .{ .min_size_content = .width(13) });
+    fileGlyph(@src(), name, opts.folder);
+    const caption = if (opts.dirty) format("{s} *", .{short(name, 38)}) else short(name, 38);
+    shapedLabelWithDirection(@src(), caption, .{
+        .role = .none,
+        .padding = .{ .x = 6, .w = 4 },
+        .font = theme.uiFont(.body, 13),
+        .color_text = fill(theme.text),
+        .gravity_y = 0.5,
+    }, .file_name);
+    if (opts.detail.len != 0) shapedLabelWithDirection(@src(), short(opts.detail, 19), .{
+        .role = .none,
+        .padding = .{},
+        .font = theme.uiFont(.body, 11),
+        .color_text = fill(theme.faint),
+        .gravity_y = 0.5,
+    }, .file_name);
+    button.drawFocus();
+    return button.clicked();
 }
 
 fn explorerLabel(src: std.builtin.SourceLocation, text: []const u8, depth: u8, id: usize) void {
@@ -1390,7 +1915,7 @@ fn panelDropdown(src: std.builtin.SourceLocation, title: []const u8, entries: []
     }
 }
 
-const Icon = enum { explorer, search, problems, output, close };
+const Icon = enum { explorer, search, problems, output, close, document, zig, down, right };
 
 fn iconButton(src: std.builtin.SourceLocation, title: []const u8, icon: Icon, index: u16) bool {
     const compact = icon == .close;
@@ -1409,7 +1934,23 @@ fn iconButton(src: std.builtin.SourceLocation, title: []const u8, icon: Icon, in
     defer button.deinit();
     button.processEvents();
     button.drawBackground();
-    const rect = button.data().contentRectScale();
+    drawGlyph(button.data().contentRectScale(), icon, button.style().color(.text));
+    button.drawFocus();
+    return button.clicked();
+}
+
+fn fileGlyph(src: std.builtin.SourceLocation, name: []const u8, folder: bool) void {
+    const zig = std.ascii.endsWithIgnoreCase(name, ".zig");
+    smallGlyph(src, if (folder) .explorer else if (zig) .zig else .document, if (zig) theme.accent_text else theme.muted, 15);
+}
+
+fn smallGlyph(src: std.builtin.SourceLocation, icon: Icon, tint: dvui.Color, size: f32) void {
+    var widget = dvui.overlay(src, .{ .min_size_content = .{ .w = size, .h = size }, .gravity_y = 0.5, .role = .none });
+    defer widget.deinit();
+    drawGlyph(widget.data().contentRectScale(), icon, fill(tint));
+}
+
+fn drawGlyph(rect: dvui.RectScale, icon: Icon, tint: dvui.ColorOrGradient) void {
     const side = @min(rect.r.w, rect.r.h);
     const offset_x = rect.r.x + (rect.r.w - side) / 2;
     const offset_y = rect.r.y + (rect.r.h - side) / 2;
@@ -1419,18 +1960,20 @@ fn iconButton(src: std.builtin.SourceLocation, title: []const u8, icon: Icon, in
         .problems => &.{ &.{ .{ 8, 2 }, .{ 15, 14 }, .{ 1, 14 }, .{ 8, 2 } }, &.{ .{ 8, 6 }, .{ 8, 9 } }, &.{ .{ 8, 11 }, .{ 8, 12 } } },
         .output => &.{ &.{ .{ 1, 3 }, .{ 15, 3 }, .{ 15, 13 }, .{ 1, 13 }, .{ 1, 3 } }, &.{ .{ 4, 5 }, .{ 7, 8 }, .{ 4, 11 } }, &.{ .{ 9, 11 }, .{ 12, 11 } } },
         .close => &.{ &.{ .{ 4, 4 }, .{ 12, 12 } }, &.{ .{ 4, 12 }, .{ 12, 4 } } },
+        .document => &.{&.{ .{ 3, 2 }, .{ 9, 2 }, .{ 13, 6 }, .{ 13, 14 }, .{ 3, 14 }, .{ 3, 2 } }},
+        .zig => &.{ &.{ .{ 3, 4 }, .{ 13, 4 }, .{ 3, 12 }, .{ 13, 12 } }, &.{ .{ 1, 6 }, .{ 3, 4 } } },
+        .down => &.{&.{ .{ 4, 6 }, .{ 8, 10 }, .{ 12, 6 } }},
+        .right => &.{&.{ .{ 6, 4 }, .{ 10, 8 }, .{ 6, 12 } }},
     };
     for (strokes) |points| {
         var path: dvui.Path.Builder = .init(dvui.currentWindow().lifo());
         defer path.deinit();
         for (points) |point| path.addPoint(.{ .x = offset_x + point[0] * side / 16, .y = offset_y + point[1] * side / 16 });
         path.build().stroke(.{
-            .color = button.style().color(.text),
+            .color = tint,
             .thickness = 1.4 * rect.s,
         });
     }
-    button.drawFocus();
-    return button.clicked();
 }
 
 fn shapedLabel(src: std.builtin.SourceLocation, text: []const u8, opts: dvui.Options) void {
@@ -1440,7 +1983,7 @@ fn shapedLabel(src: std.builtin.SourceLocation, text: []const u8, opts: dvui.Opt
 fn shapedLabelWithDirection(src: std.builtin.SourceLocation, text: []const u8, opts: dvui.Options, direction: LabelDirection) void {
     const scale = dvui.parentGet().screenRectScale(.{}).s;
     if (scale <= 0 or !shaping.needsShaping(text)) return dvui.labelNoFmt(src, text, .{}, opts);
-    const size = opts.fontGet().size * scale;
+    const size = opts.fontGet().size * scale / theme.cap_height_fraction;
     const line = (switch (direction) {
         .natural => shaping.Line.init(text, size),
         .file_name => shaping.Line.fileName(text, size),

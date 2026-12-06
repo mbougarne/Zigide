@@ -19,10 +19,16 @@ Open `zig-out/ui-spike/Zigide.app`. The bundle contains SDL3 and the bundled
 third-party notices. The packaging helper verifies the ad-hoc signature
 before producing `Zigide.zip`. Distribution signing is a later release task.
 
-The workbench uses the Ember palette. The toolbar opens the command palette
-and runs or cancels Zig Build. The activity rail brings Explorer, Search,
-Problems, and Output into focus. Open documents appear in the editor tab
-strip, which also offers Open File, Close, and Reload From Disk when needed.
+The workbench uses the Ember palette. Command-P opens Quick Open for files,
+and Command-Shift-P opens it in command mode. Use `>` for commands, `@` for
+symbols in the active file, `#` for workspace symbols, or `:` followed by a
+line number. The symbol modes use the running language server.
+
+Explorer shows open documents and marks the active file in the workspace
+tree. The editor shows a path breadcrumb, line numbers, and Zig syntax
+colors. The tab strip offers Open File, Close, and Reload From Disk when
+needed. The activity rail brings Explorer, Search, Problems, and Output
+into focus. The toolbar runs or cancels Zig Build.
 Output shows application messages and offers recovery records for inspection.
 The status bar shows the document position and toggles the workspace panel.
 F6 and Shift+F6 cycle Explorer, Editor, the visible panel, and Status. Hiding

@@ -3073,6 +3073,39 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "1ebbb1a4-715c-42f6-86b8-f3ee770a611b",
+      "timestamp": "2026-12-06T16:35:07Z",
+      "kind": "implementation",
+      "summary": "Match the native editor, Explorer, and Quick Open to the Arabic workbench reference",
+      "intentTags": [
+        "Zig",
+        "DVUI",
+        "UI-fidelity",
+        "Arabic",
+        "Quick-Open"
+      ],
+      "conversation": "conversations/2026-12-06-16-35-07-1ebbb1a4-715c-42f6-86b8-f3ee770a611b.md",
+      "research": "researches/2026-12-06-16-35-07-1ebbb1a4-715c-42f6-86b8-f3ee770a611b.md",
+      "commands": "commands/2026-12-06-16-35-07-1ebbb1a4-715c-42f6-86b8-f3ee770a611b.md",
+      "artifacts": [],
+      "decisions": [
+        "Use the live prototype Ember layout at the 1060×690 content size",
+        "Use existing workspace search and ZLS for functional palette modes",
+        "Keep normal source editor input and RTL selection semantics"
+      ],
+      "verification": [
+        "Compared matched Arabic source, open tabs, and filename query at the same native and browser content size",
+        "Signed Mac build verified closed-folder Arabic file open, line 9, Arabic edit and undo, and the command shortcut prefix",
+        "ZLS 0.16.0 returned document and workspace symbols on the native app and the Arabic document symbol opened at line 5",
+        "Final Arabic query value and result were verified, while the final device screenshot was limited to the macOS window thumbnail",
+        "Repository check, native shell smoke, and native shaping tests passed"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }
