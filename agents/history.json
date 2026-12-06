@@ -3139,6 +3139,37 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "7bcb5d6b-3525-4003-ad83-e03c2ff0d1c2",
+      "timestamp": "2026-12-06T21:27:48Z",
+      "kind": "implementation",
+      "summary": "Guard orphaned AccessKit runs and verify the Arabic Problems and Tasks flow",
+      "intentTags": [
+        "Zig",
+        "DVUI",
+        "macOS",
+        "accessibility",
+        "Arabic"
+      ],
+      "conversation": "conversations/2026-12-06-21-27-48-7bcb5d6b-3525-4003-ad83-e03c2ff0d1c2.md",
+      "research": "researches/2026-12-06-21-27-48-7bcb5d6b-3525-4003-ad83-e03c2ff0d1c2.md",
+      "commands": "commands/2026-12-06-21-27-48-7bcb5d6b-3525-4003-ad83-e03c2ff0d1c2.md",
+      "artifacts": [],
+      "decisions": [
+        "Clear old text-run positions when their nodes are gone"
+      ],
+      "verification": [
+        "Matching and unmatched Arabic filter queries worked through the macOS accessibility field",
+        "The compiler diagnostic opened at line 2, byte 25",
+        "Zig Test and Zig Run succeeded and Run streamed the Arabic greeting",
+        "The restored fixture matched the tracked bytes",
+        "Native build, shell smoke, and Arabic shaping checks passed"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }

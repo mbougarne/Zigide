@@ -325,6 +325,15 @@ pub fn App(comptime Host: type) type {
 
         fn frame() !dvui.App.Result {
             const win = dvui.currentWindow();
+            // AccessKit can reinitialize its tree between frames. Discard
+            // previous text positions if their nodes no longer exist.
+            if (win.accesskit.text_runs.getLastOrNull()) |text_run| {
+                if (!win.accesskit.nodes.contains(text_run.node_id)) {
+                    win.accesskit.text_runs.clearRetainingCapacity();
+                    win.accesskit.text_run_prev_parent_id = .zero;
+                    win.accesskit.text_run_prev_wordbreak = true;
+                }
+            }
             const window = win.backend.impl.window;
             var intent: ?Intent = null;
             for (dvui.events()) |*event| {
