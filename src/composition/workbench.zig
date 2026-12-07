@@ -20,6 +20,8 @@ pub const Workbench = struct {
     requested_task: adapters.LocalBuild.Task = .build,
     build_generation: ?u64 = null,
     build_started_at: i96 = 0,
+    task_started_at: i96 = 0,
+    task_runs: std.EnumArray(adapters.LocalBuild.Task, ?loop.TaskRun.Retained) = .initFill(null),
     build_timeout_seconds: u16 = 120,
     executable: ?[]u8 = null,
     trusted: ?u64 = null,
@@ -55,7 +57,7 @@ pub const Workbench = struct {
         self.quick_open.reset(generation);
         self.build.cancel();
         self.build_generation = null;
-        self.build_failure = null;
+        self.clearFinishedTasks();
         self.approval = false;
         self.trusted = null;
         self.problems.reset();
@@ -106,6 +108,7 @@ pub const Workbench = struct {
         self.build_generation = null;
         self.build_task = self.requested_task;
         self.build_started_at = std.Io.Clock.real.now(self.io).nanoseconds;
+        self.task_started_at = std.Io.Clock.awake.now(self.io).nanoseconds;
         const timeout_ns: ?i96 = if (self.build_timeout_seconds == 0) null else @as(i96, self.build_timeout_seconds) * std.time.ns_per_s;
         self.build.startTask(self.allocator, self.executable.?, root, self.environment, timeout_ns, self.build_task) catch |err| {
             self.build_failure = err;
@@ -127,7 +130,14 @@ pub const Workbench = struct {
         if (self.build_generation == self.generation and previous != .finished and self.build.state == .finished) {
             var arena = std.heap.ArenaAllocator.init(self.allocator);
             defer arena.deinit();
-            self.output.record(.task, self.buildStatus(arena.allocator()));
+            const scratch = arena.allocator();
+            var finished = self.currentTask(scratch);
+            finished.lines = self.build.outputLines(scratch);
+            finished.incomplete = self.build.outputIncomplete() or finished.lines.len != self.build.line_count;
+            const slot = self.task_runs.getPtr(self.build_task);
+            if (slot.*) |*old| old.deinit();
+            slot.* = loop.TaskRun.Retained.copy(self.allocator, finished) catch null;
+            self.output.record(.task, finished.status);
             if (self.build.outputIncomplete()) self.output.record(.task, "Some raw task output was omitted");
             self.collect(tree, root orelse return) catch {
                 self.problem_failure = true;
@@ -158,6 +168,59 @@ pub const Workbench = struct {
             }
         }
         _ = try self.problems.replace(.{ .owner = .build }, null, rows[0..count], limited);
+    }
+
+    pub fn hasFinishedTasks(self: *const Workbench) bool {
+        if (self.build_failure != null) return true;
+        for (self.task_runs.values) |run| if (run != null) return true;
+        return false;
+    }
+
+    pub fn clearFinishedTasks(self: *Workbench) void {
+        for (&self.task_runs.values) |*slot| {
+            if (slot.*) |*run| run.deinit();
+            slot.* = null;
+        }
+        self.build_failure = null;
+    }
+
+    pub fn taskRun(self: *const Workbench, a: std.mem.Allocator, task: adapters.LocalBuild.Task, include_output: bool) loop.TaskRun {
+        if (task == self.requested_task and self.build_failure != null)
+            return .{ .phase = .failed, .status = self.buildStatus(a) };
+        if (self.build_generation == self.generation and task == self.build_task and self.build.child != null) {
+            var run = self.currentTask(a);
+            if (include_output) {
+                run.lines = self.build.outputLines(a);
+                run.incomplete = self.build.outputIncomplete() or run.lines.len != self.build.line_count;
+            }
+            return run;
+        }
+        if (self.task_runs.get(task)) |run| {
+            var view = run.view;
+            view.link_diagnostics = self.build_generation == self.generation and self.build_task == task and self.build.state == .finished;
+            return view;
+        }
+        return .{};
+    }
+
+    fn currentTask(self: *const Workbench, a: std.mem.Allocator) loop.TaskRun {
+        const phase: loop.TaskRun.Phase = switch (self.build.state) {
+            .idle => .idle,
+            .running => .running,
+            .stopping => .stopping,
+            .finished => switch (self.build.completion orelse unreachable) {
+                .exited => |code| if (code == 0) .passed else .failed,
+                .cancelled => .cancelled,
+                .timed_out => .timed_out,
+                .signal, .failed => .failed,
+            },
+        };
+        const elapsed = std.Io.Clock.awake.now(self.io).nanoseconds - self.task_started_at;
+        return .{
+            .phase = phase,
+            .status = self.buildStatus(a),
+            .elapsed_ms = @intCast(@max(0, @divTrunc(elapsed, std.time.ns_per_ms))),
+        };
     }
 
     pub fn buildStatus(self: *const Workbench, a: std.mem.Allocator) []const u8 {

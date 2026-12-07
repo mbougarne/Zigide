@@ -5,6 +5,21 @@ fn rgb(value: u24) dvui.Color {
     return .{ .r = @truncate(value >> 16), .g = @truncate(value >> 8), .b = @truncate(value), .a = 255 };
 }
 
+pub const ConsoleColors = struct {
+    background: dvui.Color,
+    text: dvui.Color,
+    muted: dvui.Color,
+    err: dvui.Color,
+    link: dvui.Color,
+};
+
+pub const task_console: std.EnumArray(Palette, ConsoleColors) = .init(.{
+    .daylight = .{ .background = rgb(0xf5f6f8), .text = rgb(0x1e2430), .muted = rgb(0x6b7383), .err = rgb(0xc4312c), .link = rgb(0x275cad) },
+    .paper = .{ .background = rgb(0x221f1b), .text = rgb(0xece4d8), .muted = rgb(0xa39a8c), .err = rgb(0xff9a8b), .link = rgb(0xf3b081) },
+    .ember = .{ .background = rgb(0x12100e), .text = rgb(0xe6ddd0), .muted = rgb(0x8f8679), .err = rgb(0xff9a8b), .link = rgb(0xf3b081) },
+    .midnight = .{ .background = rgb(0x0f1217), .text = rgb(0xcfd6e1), .muted = rgb(0x7f899a), .err = rgb(0xff8a8a), .link = rgb(0x9dbcff) },
+});
+
 pub const Palette = enum {
     daylight,
     paper,
@@ -71,6 +86,7 @@ const Colors = struct {
     error_fill: dvui.Color,
     warning: dvui.Color,
     info: dvui.Color,
+    success: dvui.Color,
     code_keyword: dvui.Color,
     code_string: dvui.Color,
     code_number: dvui.Color,
@@ -103,6 +119,7 @@ pub const palettes: std.EnumArray(Palette, Colors) = .init(.{
         .error_fill = rgb(0xfcebea),
         .warning = rgb(0x946300),
         .info = rgb(0x2f6bd8),
+        .success = rgb(0x1e7a3f),
         .code_keyword = rgb(0xc0306f),
         .code_string = rgb(0x23783a),
         .code_number = rgb(0xa95400),
@@ -133,6 +150,7 @@ pub const palettes: std.EnumArray(Palette, Colors) = .init(.{
         .error_fill = rgb(0xfbe6e2),
         .warning = rgb(0xa86400),
         .info = rgb(0x2c6aa0),
+        .success = rgb(0x2d7a4b),
         .code_keyword = rgb(0xa8360e),
         .code_string = rgb(0x3b7631),
         .code_number = rgb(0xa95a00),
@@ -163,6 +181,7 @@ pub const palettes: std.EnumArray(Palette, Colors) = .init(.{
         .error_fill = rgb(0x3b221e),
         .warning = rgb(0xe8b259),
         .info = rgb(0x82b6e8),
+        .success = rgb(0x8bcb9f),
         .code_keyword = rgb(0xff9f7c),
         .code_string = rgb(0xa8d398),
         .code_number = rgb(0xf0bd7c),
@@ -193,6 +212,7 @@ pub const palettes: std.EnumArray(Palette, Colors) = .init(.{
         .error_fill = rgb(0x3a1f25),
         .warning = rgb(0xe6c069),
         .info = rgb(0x7ba6ff),
+        .success = rgb(0x7fd19b),
         .code_keyword = rgb(0xc79cf3),
         .code_string = rgb(0xa0d49b),
         .code_number = rgb(0xf0b27b),

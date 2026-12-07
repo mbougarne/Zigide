@@ -6,6 +6,55 @@ const foundation = @import("foundation");
 const workspace = @import("workspace");
 const diagnostics = @import("diagnostics.zig");
 
+pub const TaskRun = struct {
+    phase: Phase = .idle,
+    status: []const u8 = "No runs yet",
+    elapsed_ms: ?u64 = null,
+    lines: []const ports.TaskOutput.Line = &.{},
+    incomplete: bool = false,
+    link_diagnostics: bool = false,
+
+    pub const Phase = enum { idle, running, stopping, passed, failed, cancelled, timed_out };
+
+    pub const Retained = struct {
+        storage: std.heap.ArenaAllocator,
+        view: TaskRun,
+
+        pub fn copy(a: std.mem.Allocator, run: TaskRun) !Retained {
+            var storage = std.heap.ArenaAllocator.init(a);
+            errdefer storage.deinit();
+            const arena = storage.allocator();
+            const lines = try arena.dupe(ports.TaskOutput.Line, run.lines);
+            for (lines) |*line| line.bytes = try arena.dupe(u8, line.bytes);
+            var view = run;
+            view.status = try arena.dupe(u8, run.status);
+            view.lines = lines;
+            return .{ .storage = storage, .view = view };
+        }
+
+        pub fn deinit(self: *Retained) void {
+            self.storage.deinit();
+        }
+    };
+};
+
+test "a finished task retains its own status and streamed bytes" {
+    var bytes = "أهلًا من Zig".*;
+    var status = "Run succeeded".*;
+    var history = try TaskRun.Retained.copy(std.testing.allocator, .{
+        .phase = .passed,
+        .status = &status,
+        .elapsed_ms = 42,
+        .lines = &.{.{ .stream = .stdout, .bytes = &bytes }},
+    });
+    defer history.deinit();
+    @memset(&bytes, '!');
+    @memset(&status, '!');
+    try std.testing.expectEqualStrings("أهلًا من Zig", history.view.lines[0].bytes);
+    try std.testing.expectEqualStrings("Run succeeded", history.view.status);
+    try std.testing.expectEqual(@as(?u64, 42), history.view.elapsed_ms);
+}
+
 pub const max_query = 256;
 pub const max_results = 100;
 pub const SearchMode = enum { text, filenames };

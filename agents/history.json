@@ -3748,6 +3748,42 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "9ca7512b-154d-4e32-918c-f31d68744065",
+      "timestamp": "2026-12-07T20:23:00Z",
+      "kind": "native-tabs-outline-tasks-and-pages",
+      "summary": "Added per-tab close controls, local Zig Outline, retained task results, and closer Settings and Welcome layouts.",
+      "intentTags": [
+        "macOS",
+        "native-ui",
+        "Arabic",
+        "Tasks"
+      ],
+      "conversation": "conversations/2026-12-07-20-23-00-9ca7512b-154d-4e32-918c-f31d68744065.md",
+      "research": "researches/2026-12-07-20-23-00-9ca7512b-154d-4e32-918c-f31d68744065.md",
+      "commands": "commands/2026-12-07-20-23-00-9ca7512b-154d-4e32-918c-f31d68744065.md",
+      "artifacts": [
+        "src/application/document_outline.zig",
+        "src/application/work_loop.zig",
+        "src/composition/native_main.zig",
+        "src/composition/workbench.zig",
+        "src/ui/macos/shell.zig",
+        "tickets/native-ui-parity.md"
+      ],
+      "decisions": [
+        "Use buffer declarations for Outline and validate the document revision on activation",
+        "Retain one bounded result per Zig task and use the current diagnostics store for compiler links",
+        "Show planned settings as unavailable and use native actions for the Welcome walkthrough"
+      ],
+      "verification": [
+        "Repository checks, Arabic ZLS and extension preflight, native smoke and Arabic shaping passed",
+        "Mac Arabic tab close, local symbol navigation, nested symbols and filter, task output and compiler link, rebuild, scoped settings, and the Welcome shortcuts page were verified"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }

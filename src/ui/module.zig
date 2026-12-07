@@ -12,6 +12,7 @@ pub const explorer = @import("application").explorer;
 pub const palette = @import("application").palette;
 pub const status = @import("application").status;
 pub const work_loop = @import("application").work_loop;
+pub const document_outline = @import("application").document_outline;
 pub const diagnostics = @import("application").diagnostics;
 pub const extensions = @import("application").extension_contributions;
 pub const output = @import("application").output;

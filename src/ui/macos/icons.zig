@@ -10,6 +10,7 @@ pub const Icon = enum {
     plus,
     collapse,
     refresh,
+    trash,
     problems,
     error_circle,
     info,
@@ -37,6 +38,8 @@ pub const Icon = enum {
     maximize,
     restore,
     command,
+    keyboard,
+    shift,
     format,
     save,
     filter,
@@ -54,6 +57,19 @@ pub fn draw(rect: dvui.RectScale, icon: Icon, color: dvui.ColorOrGradient) void 
                 glyph.line(&.{ .{ 9, 13 }, .{ 15, 13 } });
                 glyph.line(&.{ .{ 9, 17 }, .{ 13, 17 } });
             }
+        },
+        .shift => glyph.line(&.{ .{ 3, 12 }, .{ 12, 3 }, .{ 21, 12 }, .{ 17, 12 }, .{ 17, 20 }, .{ 7, 20 }, .{ 7, 12 }, .{ 3, 12 } }),
+        .keyboard => {
+            glyph.roundedRect(3, 6, 18, 12, 2);
+            for ([_]f32{ 7, 11, 15, 18 }) |x| glyph.line(&.{ .{ x, 10 }, .{ x + 1, 10 } });
+            glyph.line(&.{ .{ 8, 14 }, .{ 16, 14 } });
+        },
+        .trash => {
+            glyph.line(&.{ .{ 4, 6 }, .{ 20, 6 } });
+            glyph.line(&.{ .{ 9, 6 }, .{ 9, 3 }, .{ 15, 3 }, .{ 15, 6 } });
+            glyph.line(&.{ .{ 6, 6 }, .{ 7, 21 }, .{ 17, 21 }, .{ 18, 6 } });
+            glyph.line(&.{ .{ 10, 10 }, .{ 10, 17 } });
+            glyph.line(&.{ .{ 14, 10 }, .{ 14, 17 } });
         },
         .search => {
             glyph.circle(11, 11, 6.5);

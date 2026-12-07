@@ -70,6 +70,18 @@ const Failure = enum {
     }
 };
 
+const OutlineCache = struct {
+    id: application.DocumentId,
+    revision: u64,
+    source: ?[:0]u8 = null,
+    result: application.document_outline.Result = .{},
+
+    fn deinit(self: OutlineCache, a: std.mem.Allocator) void {
+        a.free(self.result.symbols);
+        if (self.source) |source| a.free(source);
+    }
+};
+
 const State = struct {
     allocator: std.mem.Allocator,
     clock: adapters.SystemClock,
@@ -104,6 +116,7 @@ const State = struct {
     language_received: bool = false,
     language_feedback: ?[]const u8 = null,
     searching_symbols: bool = false,
+    outline_cache: ?OutlineCache = null,
     previous_lsp_phase: Lsp.Phase = .stopped,
     selected_zls: ?[]u8 = null,
     watch: adapters.macos_watch.Watch,
@@ -273,6 +286,7 @@ const State = struct {
                     const owner: *State = @ptrCast(@alignCast(raw));
                     owner.pending_workbench = switch (feature) {
                         .references => .references,
+                        .definition => .definition,
                         .hover => .hover,
                         .formatting => .format,
                         else => .language,
@@ -456,6 +470,7 @@ const State = struct {
         self.extensions.deinit();
         if (self.extension_catalog) |*catalogue| catalogue.deinit();
         self.workbench.deinit();
+        if (self.outline_cache) |cache| cache.deinit(self.allocator);
         if (self.selected_zls) |path| self.allocator.free(path);
         self.editor.dispose();
         self.explorer.deinit();
@@ -998,6 +1013,17 @@ const Host = struct {
         };
     }
 
+    pub fn hasKeybindingsFile() bool {
+        return state.configuration.file(.user_keybindings).stamp != null;
+    }
+
+    pub fn openKeybindings() bool {
+        const file = state.configuration.file(.user_keybindings);
+        if (file.stamp == null) return false;
+        _ = state.workspace.openFile(file.path orelse return false) catch return false;
+        return true;
+    }
+
     pub fn openSettingsFile(layer: Configuration.settings.Layer) bool {
         const path = state.configuration.file(settingsResource(layer)).path orelse return false;
         _ = state.workspace.openFile(path) catch return false;
@@ -1161,6 +1187,7 @@ const Host = struct {
             .find => "zigide.workspace.find",
             .build => "zigide.workspace.build",
             .references => language_commands.get(.references).id,
+            .definition => language_commands.get(.definition).id,
             .appearance => "zigide.theme.select",
             .toggle_appearance => "zigide.theme.toggle",
             .settings => "zigide.configuration.editUser",
@@ -1208,6 +1235,61 @@ const Host = struct {
         return null;
     }
 
+    pub fn outline() shell.OutlineView {
+        const session = &state.workspace.session;
+        const id = session.active orelse return .{};
+        const view = session.view(id) catch return .{};
+        if (!std.ascii.endsWithIgnoreCase(view.resource, ".zig")) return .{ .available = false };
+        const cached = if (state.outline_cache) |cache| cache.id == id and cache.revision == view.revision else false;
+        if (!cached) {
+            const a = state.allocator;
+            if (state.outline_cache) |cache| cache.deinit(a);
+            state.outline_cache = .{ .id = id, .revision = view.revision };
+            const cache = &state.outline_cache.?;
+            if (view.model.len() > application.document_outline.max_bytes) {
+                cache.result.limited = true;
+            } else {
+                cache.source = a.allocSentinel(u8, view.model.len(), 0) catch null;
+                if (cache.source) |source| {
+                    if (view.model.read(.{ .start = 0, .end = source.len }, source)) |_| {
+                        cache.result = application.document_outline.read(a, source) catch .{ .limited = true };
+                    } else |_| {
+                        cache.result.limited = true;
+                    }
+                } else cache.result.limited = true;
+            }
+        }
+        return .{
+            .available = true,
+            .symbols = state.outline_cache.?.result.symbols,
+            .limited = state.outline_cache.?.result.limited,
+            .revision = view.revision,
+            .caret = view.selection.active,
+        };
+    }
+
+    pub fn outlineLine(offset: usize) usize {
+        const session = &state.workspace.session;
+        const view = session.view(session.active orelse return 0) catch return 0;
+        const position = view.model.position(offset) catch return 0;
+        return position.line + 1;
+    }
+
+    pub fn goToOutline(symbol: application.document_outline.Symbol) bool {
+        const session = &state.workspace.session;
+        const id = session.active orelse return false;
+        const view = session.view(id) catch return false;
+        const cache = state.outline_cache orelse return false;
+        if (cache.id != id or cache.revision != view.revision) return false;
+        state.editor.cancel();
+        session.select(id, .{
+            .version = view.model.version,
+            .anchor = symbol.name_start,
+            .active = symbol.name_end,
+        }) catch return false;
+        return true;
+    }
+
     pub fn goToLine(number: usize) bool {
         if (number == 0) return false;
         const session = &state.workspace.session;
@@ -1252,6 +1334,18 @@ const Host = struct {
             if (save) try state.workspace.saveFile(id, null);
         }
         return dirty;
+    }
+
+    pub fn taskRun(a: std.mem.Allocator, task: ui.ZigTask, include_output: bool) application.work_loop.TaskRun {
+        return state.workbench.taskRun(a, task, include_output);
+    }
+
+    pub fn hasFinishedTasks() bool {
+        return state.workbench.hasFinishedTasks();
+    }
+
+    pub fn clearFinishedTasks() void {
+        state.workbench.clearFinishedTasks();
     }
 
     pub fn cancelBuild() void {
@@ -1671,6 +1765,8 @@ const Host = struct {
             .document_symbols = state.languageUnavailable(.document_symbols) == null,
             .workspace_symbols = state.searching_symbols and state.languageUnavailable(.workspace_symbols) == null,
             .completion = feature == .completion,
+            .can_go_to_definition = state.languageUnavailable(.definition) == null,
+            .can_find_references = state.languageUnavailable(.references) == null,
             .references = feature == .references,
             .symbol_scope = if (feature) |current| switch (current) {
                 .document_symbols => .document,
