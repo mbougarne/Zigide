@@ -3358,6 +3358,32 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "59c1195e-7ef2-4a7b-a5c9-11ca3d4d5a95",
+      "timestamp": "2026-12-07T12:57:34Z",
+      "kind": "documentation",
+      "summary": "Define the macOS arm64 preview release-candidate checklist",
+      "intentTags": [
+        "ZIT-189",
+        "public-preview",
+        "Arabic"
+      ],
+      "conversation": "conversations/2026-12-07-12-57-34-59c1195e-7ef2-4a7b-a5c9-11ca3d4d5a95.md",
+      "research": "researches/2026-12-07-12-57-34-59c1195e-7ef2-4a7b-a5c9-11ca3d4d5a95.md",
+      "commands": "commands/2026-12-07-12-57-34-59c1195e-7ef2-4a7b-a5c9-11ca3d4d5a95.md",
+      "artifacts": [],
+      "decisions": [
+        "Map each Milestone 4 outcome to the tickets that own the evidence",
+        "Require both automated and packaged-app checks for the Arabic sample"
+      ],
+      "verification": [
+        "Passed 67 native extension preflight tests with Zig and ZLS 0.16.0 on macOS arm64, including the Arabic sample"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }
