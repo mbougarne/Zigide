@@ -3473,6 +3473,119 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "481f3f07-9d00-4bca-831c-460bd98f477e",
+      "timestamp": "2026-12-07T14:42:32Z",
+      "kind": "implementation",
+      "summary": "Measure preview performance and exercise Arabic input and accessibility on macOS",
+      "intentTags": [
+        "ZIT-203",
+        "ZIT-209",
+        "preview",
+        "Arabic",
+        "performance",
+        "accessibility"
+      ],
+      "conversation": "conversations/2026-12-07-14-42-32-481f3f07-9d00-4bca-831c-460bd98f477e.md",
+      "research": "researches/2026-12-07-14-42-32-481f3f07-9d00-4bca-831c-460bd98f477e.md",
+      "commands": "commands/2026-12-07-14-42-32-481f3f07-9d00-4bca-831c-460bd98f477e.md",
+      "artifacts": [],
+      "decisions": [
+        "Keep the timing instrumentation opt-in and run the device checks in a disposable profile"
+      ],
+      "verification": [
+        "Passed 255 repository tests and Arabic extension preflight",
+        "Passed native shell smoke and Arabic shaping tests",
+        "Opened and repaired an intentional Arabic build error with keyboard input only"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
+    },
+    {
+      "id": "e1376360-eed6-4f43-93f4-f3e06c931930",
+      "timestamp": "2026-12-07T15:11:19Z",
+      "kind": "decision",
+      "summary": "Approve the existing storage thresholds and target-Mac preview performance gates",
+      "intentTags": [
+        "ZIT-203",
+        "preview",
+        "performance"
+      ],
+      "conversation": "conversations/2026-12-07-15-11-19-e1376360-eed6-4f43-93f4-f3e06c931930.md",
+      "research": "researches/2026-12-07-15-11-19-e1376360-eed6-4f43-93f4-f3e06c931930.md",
+      "commands": null,
+      "artifacts": [],
+      "decisions": [
+        "Adopt the approved storage and native timing thresholds for the defined preview fixtures"
+      ],
+      "verification": [
+        "Recorded the maintainer approval and numerical gates in the preview review"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
+    },
+    {
+      "id": "80ff205b-ac5f-4dee-8f7a-723253ac3d3e",
+      "timestamp": "2026-12-07T15:11:19Z",
+      "kind": "verification",
+      "summary": "Verify scoped VoiceOver navigation and Kana composition on the packaged Arabic sample",
+      "intentTags": [
+        "ZIT-208",
+        "ZIT-209",
+        "Arabic",
+        "VoiceOver",
+        "Kana"
+      ],
+      "conversation": "conversations/2026-12-07-15-11-19-80ff205b-ac5f-4dee-8f7a-723253ac3d3e.md",
+      "research": "researches/2026-12-07-15-11-19-80ff205b-ac5f-4dee-8f7a-723253ac3d3e.md",
+      "commands": "commands/2026-12-07-15-11-19-80ff205b-ac5f-4dee-8f7a-723253ac3d3e.md",
+      "artifacts": [],
+      "decisions": [
+        "Use the approved CoreGraphics probe exclusively for the disposable app during the device checks"
+      ],
+      "verification": [
+        "Observed VoiceOver activation navigate the Arabic diagnostic",
+        "Observed Kana mark, cancel, recommit and undo",
+        "Restored ABC and VoiceOver Off and confirmed the Arabic fixture byte-for-byte"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
+    },
+    {
+      "id": "58020e3a-607b-4b76-9af0-14979ffb0dc0",
+      "timestamp": "2026-12-07T15:18:43Z",
+      "kind": "correction",
+      "summary": "Correct the VoiceOver attribution after an off-state control on the final Mac build",
+      "intentTags": [
+        "ZIT-208",
+        "ZIT-209",
+        "VoiceOver",
+        "Kana",
+        "verification"
+      ],
+      "conversation": "conversations/2026-12-07-15-18-43-58020e3a-607b-4b76-9af0-14979ffb0dc0.md",
+      "research": "researches/2026-12-07-15-18-43-58020e3a-607b-4b76-9af0-14979ffb0dc0.md",
+      "commands": "commands/2026-12-07-15-18-43-58020e3a-607b-4b76-9af0-14979ffb0dc0.md",
+      "artifacts": [],
+      "decisions": [
+        "Require independent VoiceOver actions and announcements before marking ZIT-208 qualified"
+      ],
+      "verification": [
+        "Final package archive and ad-hoc seal verified",
+        "Final packaged Arabic rebuild and Kana mark, cancel, commit and Undo passed",
+        "VoiceOver activation result was inconclusive after a control with VoiceOver off"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }

@@ -6,6 +6,7 @@ const shell = @import("native_shell");
 const ui = @import("ui").shell;
 const Workbench = @import("workbench.zig").Workbench;
 const UserData = @import("user_data.zig");
+const preview_benchmark = @import("preview_benchmark.zig");
 const diagnostics = application.diagnostics;
 const contributions = application.extension_contributions;
 
@@ -93,6 +94,7 @@ const State = struct {
     pending: ?shell.Intent = null,
     just_closed: bool = false,
     smoke: bool = false,
+    preview: ?preview_benchmark.Trial = null,
     message: ?Failure = null,
     pending_picker: ?shell.Pick = null,
     pending_workbench: ?shell.WorkAction = null,
@@ -697,10 +699,13 @@ const State = struct {
 var state: State = undefined;
 
 pub fn main(init: std.process.Init) !u8 {
+    const launched_at = if (@import("project").release_native) 0 else std.Io.Clock.awake.now(init.io).nanoseconds;
     const args = init.minimal.args.toSlice(init.arena.allocator()) catch return shell.launchError("Close other apps to free memory, then open Zigide again.");
     const smoke_mode = !@import("project").release_native and args.len == 2 and std.mem.eql(u8, args[1], "--smoke");
+    const preview_mode = !@import("project").release_native and args.len == 2 and std.mem.eql(u8, args[1], "--preview-benchmark");
     const folder_mode = args.len == 3 and std.mem.eql(u8, args[1], "--workspace");
     if (args.len > 2 and !folder_mode) return shell.launchError("Open Zigide with one file or use --workspace with one folder.");
+    if (preview_mode) return runPreviewBenchmark(init, launched_at);
     state.init(init, smoke_mode) catch |err| {
         if (smoke_mode) return err;
         return shell.launchError("Zigide could not initialize its application services. Open Zigide again or check the app installation.");
@@ -709,6 +714,28 @@ pub fn main(init: std.process.Init) !u8 {
     if (smoke_mode) return runSmoke(init);
     if (folder_mode) Host.open(.folder, args[2]) else if (args.len == 2) Host.open(.file, args[1]);
     return shell.run(init, smoke_mode);
+}
+
+fn runPreviewBenchmark(init: std.process.Init, launched_at: i96) !u8 {
+    const io = init.io;
+    var random: [16]u8 = undefined;
+    io.random(&random);
+    const name = "zigide-preview-benchmark-" ++ std.fmt.bytesToHex(random, .lower);
+    const temporary = try std.Io.Dir.openDirAbsolute(io, init.environ_map.get("TMPDIR") orelse "/tmp", .{});
+    defer temporary.close(io);
+    try temporary.createDir(io, name, .fromMode(0o700));
+    defer temporary.deleteTree(io, name) catch {};
+    const root = try temporary.realPathFileAlloc(io, name, init.arena.allocator());
+    const quit = measured: {
+        try state.init(init, true);
+        defer state.deinit();
+        state.preview = .{ .root = root, .launched_at = launched_at };
+        const status = try shell.run(init, true);
+        if (status != 0) return status;
+        break :measured state.preview.?.quit_started orelse return error.IncompletePreviewBenchmark;
+    };
+    preview_benchmark.sample("shutdown", 0, preview_benchmark.now(io) - quit, 0);
+    return 0;
 }
 
 fn runSmoke(init: std.process.Init) !u8 {
@@ -747,6 +774,97 @@ fn runSmoke(init: std.process.Init) !u8 {
 const Host = struct {
     pub fn smoke() bool {
         return state.smoke;
+    }
+
+    pub fn previewActive() bool {
+        return !@import("project").release_native and state.preview != null;
+    }
+
+    pub fn previewFrame() !bool {
+        if (@import("project").release_native) return false;
+        const trial = if (state.preview) |*current| current else return false;
+        const io = state.clock.io;
+        const frame = trial.frame;
+        if (trial.search_started) |start| {
+            const search = &state.workbench.workspace_search;
+            if (search.search_failure) |err| return err;
+            if (search.shown_search != null) {
+                const results = search.searchResults(state.allocator);
+                if (results.len != 1 or !std.mem.eql(u8, results[0].match, preview_benchmark.marker) or
+                    !std.mem.eql(u8, results[0].path, preview_benchmark.search_name))
+                    return error.PreviewSearchResultMissing;
+                preview_benchmark.sample("workspace_search", 0, preview_benchmark.now(io) - start, 0);
+                trial.search_started = null;
+            } else if (preview_benchmark.now(io) - start > 5 * std.time.ns_per_s) return error.PreviewSearchDeadline;
+        }
+        if (frame > preview_benchmark.last_sample_frame) {
+            if (trial.search_started == null) {
+                trial.quit_started = preview_benchmark.now(io);
+                request(.quit);
+                if (!stopped()) return error.PreviewShutdownIncomplete;
+            }
+            return false;
+        }
+        if (frame == 1) {
+            if (trial.idle_until) |deadline| {
+                if (preview_benchmark.now(io) < deadline) return false;
+                preview_benchmark.sample("idle_rss", 0, 0, try preview_benchmark.rss());
+                trial.idle_until = null;
+            }
+            const directory = try std.Io.Dir.openDirAbsolute(io, trial.root, .{});
+            defer directory.close(io);
+            try preview_benchmark.fixture(io, directory, state.allocator);
+        }
+        trial.started_at = preview_benchmark.now(io);
+        switch (frame) {
+            0 => {},
+            1 => {
+                try state.openFolder(trial.root);
+                _ = try state.workspace.openFile(preview_benchmark.fixture_name);
+                return true;
+            },
+            2 => {
+                trial.search_started = trial.started_at;
+                find(preview_benchmark.marker, .text);
+            },
+            else => {
+                if (frame % 2 == 1) {
+                    const line = if (frame % 8 == 3) 1 else 2 + frame * 480;
+                    if (!goToLine(line)) return error.PreviewMissingLine;
+                    commitText("ن");
+                } else {
+                    command(.undo);
+                    if (!goToLine(2 + frame * 640)) return error.PreviewMissingLine;
+                }
+                return true;
+            },
+        }
+        return false;
+    }
+
+    pub fn previewDrawn() !void {
+        if (@import("project").release_native) return;
+        const trial = if (state.preview) |*current| current else return;
+        const now = preview_benchmark.now(state.clock.io);
+        switch (trial.frame) {
+            0 => {
+                preview_benchmark.sample("startup_workbench_draw", 0, now - trial.launched_at, try preview_benchmark.rss());
+                trial.idle_until = now + std.time.ns_per_s;
+            },
+            1 => {
+                if (trial.idle_until != null) return;
+                preview_benchmark.sample("workspace_open_draw", 0, now - trial.started_at, try preview_benchmark.rss());
+            },
+            3...preview_benchmark.last_sample_frame => {
+                const name = if (trial.frame % 2 == 1) "edit_draw" else "scroll_draw";
+                const index = (trial.frame - 3) / 2;
+                preview_benchmark.sample(name, index, now - trial.started_at, 0);
+                if (trial.frame == preview_benchmark.last_sample_frame)
+                    preview_benchmark.sample("workspace_final_rss", 0, 0, try preview_benchmark.rss());
+            },
+            else => {},
+        }
+        trial.frame += 1;
     }
 
     pub fn tick(focus_lost: bool) void {

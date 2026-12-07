@@ -526,7 +526,7 @@ pub fn App(comptime Host: type) type {
                     },
                 }
             }
-            if (Host.smoke()) {
+            if (Host.smoke() and !Host.previewActive()) {
                 frames += 1;
                 try smokeFrame(window);
             }
@@ -536,8 +536,10 @@ pub fn App(comptime Host: type) type {
                 _ = c.SDL_HideWindow(window);
                 if (!Host.smoke()) zigide_hide_application();
             }
+            if (try Host.previewFrame()) editor.reveal = true;
             if (Host.stopped()) return .close;
             if (!hidden) try draw(Host.model(win.arena()), window);
+            try Host.previewDrawn();
             // Wake periodically for watch and recovery results even without input.
             const poll_us: i32 = if (Host.extensionPollFast()) 8_000 else 120_000;
             dvui.animation(win.data().id, "shell-poll", .{ .start_time = poll_us, .end_time = poll_us + 1 });

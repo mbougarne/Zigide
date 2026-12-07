@@ -43,15 +43,19 @@ pub fn main(init: std.process.Init) !void {
     };
     var client = Client.init(a, io);
     defer client.deinit();
+    var measured = std.Io.Clock.awake.now(io).nanoseconds;
     try client.start(config);
     try waitPhase(&client, .ready);
+    previewTiming(io, "zls_start", measured);
     var arabic: Client.Document = .{ .id = 1, .path = filename, .version = 1, .saved = 1, .bytes = source };
     if (client.pipe == null or client.version == null or client.unavailable(.document_symbols, arabic) == null or client.counters.opened != 0)
         return error.InvalidStartupState;
 
+    measured = std.Io.Clock.awake.now(io).nanoseconds;
     try client.sync(arabic);
     try client.query(.{ .feature = .document_symbols, .document = arabic });
     const original = try waitSymbols(&client);
+    previewTiming(io, "zls_first_arabic_symbols", measured);
     if (original == 0) return error.MissingArabicFixtureSymbols;
     arabic.version = 2;
     arabic.bytes = changed;
@@ -65,10 +69,12 @@ pub fn main(init: std.process.Init) !void {
     arabic.saved_bytes = changed;
     try client.sync(arabic);
     try client.query(.{ .feature = .document_symbols, .document = arabic });
+    measured = std.Io.Clock.awake.now(io).nanoseconds;
     client.cancelProbe();
     client.tick();
     if (client.outcome != .cancelled or client.pending_probe != null or client.requests.count() != 0)
         return error.LanguageRequestNotCancelled;
+    previewTiming(io, "zls_cancel", measured);
     try client.query(.{ .feature = .document_symbols, .document = arabic });
     if (try waitSymbols(&client) != updated) return error.CancelledRequestDisplacedCurrentResult;
     try waitForProbeDeadline(&client, arabic);
@@ -84,16 +90,23 @@ pub fn main(init: std.process.Init) !void {
     try verifyFeatures(&client, file_arena.allocator(), fixture, root, arabic);
     try verifyDiagnostics(&client, file_arena.allocator(), arabic);
     const old_pid = client.pipe.?.child.id.?;
+    measured = std.Io.Clock.awake.now(io).nanoseconds;
     try std.posix.kill(old_pid, .KILL);
     try waitPhase(&client, .restart_wait);
     try waitPhase(&client, .ready);
     const new_pid = client.pipe.?.child.id.?;
+    previewTiming(io, "zls_crash_restart", measured);
     if (new_pid == old_pid) return error.ServerWasNotRestarted;
     try std.posix.kill(new_pid, .KILL);
     try waitPhase(&client, .failed);
     if (client.pipe != null or client.requests.count() != 0 or client.restart_allowed)
         return error.UnboundedCrashRestart;
     std.debug.print("ZLS lifecycle PASS: Arabic didOpen/didChange/didSave/didClose; symbols {d} to {d}; cancellation; timeout; clean shutdown; one restart\n", .{ original, updated });
+}
+
+fn previewTiming(io: std.Io, name: []const u8, started: i96) void {
+    if (options.preview_timings)
+        std.debug.print("preview,{s},0,{d},0\n", .{ name, std.Io.Clock.awake.now(io).nanoseconds - started });
 }
 
 fn verifyDiagnostics(client: *Client, a: std.mem.Allocator, arabic: Client.Document) !void {
