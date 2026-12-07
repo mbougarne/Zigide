@@ -1,6 +1,57 @@
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 
+static void (*zigide_menu_callback)(const char *);
+
+@interface ZigideMenuTarget : NSObject
+- (void)selectItem:(NSMenuItem *)item;
+@end
+
+@implementation ZigideMenuTarget
+- (void)selectItem:(NSMenuItem *)item {
+    if (zigide_menu_callback != NULL) zigide_menu_callback([item.representedObject UTF8String]);
+}
+@end
+
+static void zigide_add_menu(NSMenu *bar, NSString *title, NSArray<NSArray<NSString *> *> *actions,
+                            ZigideMenuTarget *target) {
+    NSMenu *submenu = [[NSMenu alloc] initWithTitle:title];
+    for (NSArray<NSString *> *action in actions) {
+        NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:action[0]
+            action:@selector(selectItem:) keyEquivalent:@""];
+        item.target = target;
+        item.representedObject = action[1];
+        [submenu addItem:item];
+    }
+    NSMenuItem *parent = [[NSMenuItem alloc] initWithTitle:title action:nil keyEquivalent:@""];
+    parent.submenu = submenu;
+    const NSInteger windowIndex = NSApp.windowsMenu == nil ? -1 : [bar indexOfItemWithSubmenu:NSApp.windowsMenu];
+    [bar insertItem:parent atIndex:windowIndex < 0 || [title isEqualToString:@"Help"] ? bar.numberOfItems : windowIndex];
+    if ([title isEqualToString:@"Help"]) NSApp.helpMenu = submenu;
+}
+
+void zigide_install_menu(void (*callback)(const char *)) {
+    static ZigideMenuTarget *target;
+    zigide_menu_callback = callback;
+    if (callback == NULL || target != nil || NSApp.mainMenu == nil) return;
+    target = [ZigideMenuTarget new];
+    NSMenu *bar = NSApp.mainMenu;
+    zigide_add_menu(bar, @"File", @[
+        @[@"New File…", @"new_file"], @[@"Open File…", @"open_file"],
+        @[@"Open Folder…", @"open_folder"], @[@"Save", @"save"], @[@"Close Editor", @"close_editor"]
+    ], target);
+    zigide_add_menu(bar, @"Edit", @[
+        @[@"Find in Document…", @"find_document"], @[@"Find in Workspace…", @"find_workspace"]
+    ], target);
+    zigide_add_menu(bar, @"View", @[
+        @[@"Explorer", @"explorer"], @[@"Extensions", @"extensions"], @[@"Problems", @"problems"],
+        @[@"Output", @"output"], @[@"Command Palette…", @"commands"], @[@"Settings", @"settings"]
+    ], target);
+    zigide_add_menu(bar, @"Help", @[
+        @[@"Welcome and Walkthrough", @"welcome"]
+    ], target);
+}
+
 void zigide_configure_titlebar(void *window) {
     NSWindow *target = (__bridge NSWindow *)window;
     target.styleMask |= NSWindowStyleMaskFullSizeContentView;

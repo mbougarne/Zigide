@@ -6,8 +6,8 @@ Use the maintainer's HTML prototype as the reference for the macOS workbench. Co
 
 1. **File icon themes.** Port the Minimal line icons and Colorful badges as a saved User setting. Match file and folder classification, including Arabic filenames, and check the icons in the Explorer, open editors, tabs, breadcrumb, Quick Open, Search, and Problems. Verify a theme switch and relaunch.
 2. **Activity bar and Explorer.** Match the Explorer, Search, and Extensions positions and the lower Welcome and Settings icons. Give Explorer real New File, Collapse Folders, and Refresh actions. Connect Welcome to native start and work-loop actions. Check Arabic filenames, create-only file behavior, and the effect of refresh on folder expansion.
-3. **Layout and density.** Match the title bar, editor strip, sidebars, panel, and status bar. Compare type size and weight, control heights, padding, dividers, icon scale, and truncation. Check the docked and narrow-window layouts in light and dark themes.
-4. **Settings.** Render Settings in an editor tab with searchable categories and User and Workspace scopes. Carry over supported settings and JSON file access. Wire the editor, ZLS, and appearance options to their owners, and label proposed options until they have working behavior.
+3. **Layout and density.** The native title bar uses the prototype’s Quick Open height and width limit, and the workspace badge opens a menu. Open Editors uses a disclosure, file count, close actions, and dirty indicators. Continue comparing type weight, dividers, the editor strip, and responsive behavior in light and dark themes.
+4. **Settings and Welcome.** Settings is an editor tab with search, categories, User and Workspace scopes, and JSON file access. Welcome has the prototype’s two-column layout, theme previews, and a walkthrough wired to native actions. Finish the additional settings, keyboard-shortcut page, and the remaining walkthrough steps.
 
 ## Navigation and tools
 

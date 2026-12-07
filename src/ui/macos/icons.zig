@@ -122,11 +122,7 @@ pub fn draw(rect: dvui.RectScale, icon: Icon, color: dvui.ColorOrGradient) void 
             glyph.line(&.{ .{ 6.5, 17.5 }, .{ 17.5, 6.5 } });
         },
         .folder, .folder_open => glyph.folderOutline(icon == .folder_open),
-        .zig => {
-            glyph.line(&.{ .{ 6, 6.5 }, .{ 18, 6.5 }, .{ 6, 17.5 }, .{ 18, 17.5 } });
-            glyph.line(&.{ .{ 3.5, 9.5 }, .{ 6, 6.5 } });
-            glyph.line(&.{ .{ 18, 17.5 }, .{ 20.5, 14.5 } });
-        },
+        .zig => glyph.zigMark(),
         .json => {
             glyph.line(&.{ .{ 9, 4.5 }, .{ 6.5, 5.5 }, .{ 6.5, 9.5 }, .{ 4.5, 12 }, .{ 6.5, 14.5 }, .{ 6.5, 18.5 }, .{ 9, 19.5 } });
             glyph.line(&.{ .{ 15, 4.5 }, .{ 17.5, 5.5 }, .{ 17.5, 9.5 }, .{ 19.5, 12 }, .{ 17.5, 14.5 }, .{ 17.5, 18.5 }, .{ 15, 19.5 } });
@@ -222,6 +218,12 @@ pub fn draw(rect: dvui.RectScale, icon: Icon, color: dvui.ColorOrGradient) void 
             glyph.line(&.{ .{ 6, 13 }, .{ 12, 19 }, .{ 18, 13 } });
         },
     }
+}
+
+pub fn drawBrand(rect: dvui.RectScale, color: dvui.ColorOrGradient) void {
+    var glyph = Glyph.init(rect, color) orelse return;
+    glyph.stroke_width = 2.4;
+    glyph.zigMark();
 }
 
 const FileKind = enum { zig, zon, json, markdown, readme, test_file, build, settings, text };
@@ -414,6 +416,12 @@ const Glyph = struct {
         defer path.deinit();
         path.addRect(.{ .x = top.x, .y = top.y, .w = w * self.scale, .h = h * self.scale }, .round(radius * self.scale));
         self.stroke(path.build(), true);
+    }
+
+    fn zigMark(self: Glyph) void {
+        self.line(&.{ .{ 6, 6.5 }, .{ 18, 6.5 }, .{ 6, 17.5 }, .{ 18, 17.5 } });
+        self.line(&.{ .{ 3.5, 9.5 }, .{ 6, 6.5 } });
+        self.line(&.{ .{ 18, 17.5 }, .{ 20.5, 14.5 } });
     }
 
     fn fileOutline(self: Glyph) void {
