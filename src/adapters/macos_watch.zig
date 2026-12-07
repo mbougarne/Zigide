@@ -150,14 +150,25 @@ test "the macOS stream delivers actual creation, rename and removal" {
     var watcher: Watch = .{ .allocator = std.testing.allocator };
     try watcher.start(root);
     defer watcher.stop();
+    var started = std.Io.Clock.awake.now(io).nanoseconds;
     try tmp.dir.writeFile(io, .{ .sub_path = "نص.zig", .data = "const number = 1;\n" });
     try waitForTree(&watcher, io);
+    previewTiming(io, "watch_create_delivery", started);
+    started = std.Io.Clock.awake.now(io).nanoseconds;
     try std.Io.Dir.rename(tmp.dir, "نص.zig", tmp.dir, "مرحبًا.zig", io);
     try waitForTree(&watcher, io);
+    previewTiming(io, "watch_rename_delivery", started);
+    started = std.Io.Clock.awake.now(io).nanoseconds;
     try tmp.dir.deleteFile(io, "مرحبًا.zig");
     try waitForTree(&watcher, io);
+    previewTiming(io, "watch_delete_delivery", started);
     watcher.stop();
     try std.testing.expect(watcher.take().empty());
+}
+
+fn previewTiming(io: std.Io, name: []const u8, started: i96) void {
+    if (@import("task_test_options").preview_timings)
+        std.debug.print("preview,{s},0,{d},0\n", .{ name, std.Io.Clock.awake.now(io).nanoseconds - started });
 }
 
 fn waitForTree(watcher: *Watch, io: std.Io) !void {

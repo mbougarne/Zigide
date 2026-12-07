@@ -55,6 +55,7 @@ pub fn build(b: *std.Build) void {
 
     const native_step = b.step("native-shell", "Build the macOS DVUI app (enable with -Dnative-shell)");
     const native_smoke = b.step("native-shell-smoke", "Run the offscreen native shell lifecycle smoke test");
+    const native_benchmark = b.step("preview-native-benchmark", "Record native preview startup, rendering, and memory samples");
     const shaping_test = b.step("native-shaping-test", "Test macOS Arabic layout and rasterization");
     const native_sdk = b.option([]const u8, "native-sdk", "macOS SDK path for a deployment-targeted native build");
     if (b.option(bool, "native-shell", "Enable the macOS DVUI build") orelse false) {
@@ -93,6 +94,9 @@ pub fn build(b: *std.Build) void {
             const run_smoke = b.addRunArtifact(exe);
             run_smoke.addArg("--smoke");
             native_smoke.dependOn(&run_smoke.step);
+            const run_benchmark = b.addRunArtifact(exe);
+            run_benchmark.addArg("--preview-benchmark");
+            native_benchmark.dependOn(&run_benchmark.step);
             const shaping = b.createModule(.{ .root_source_file = b.path("src/ui/macos/shaping.zig"), .target = target, .optimize = optimize });
             shaping.addImport("dvui", dvui.module("dvui_sdl3"));
             shaping.linkFramework("CoreText", .{});
@@ -105,6 +109,7 @@ pub fn build(b: *std.Build) void {
         const disabled = b.addFail("Pass -Dnative-shell to enable the native shell build");
         native_step.dependOn(&disabled.step);
         native_smoke.dependOn(&disabled.step);
+        native_benchmark.dependOn(&disabled.step);
         shaping_test.dependOn(&disabled.step);
     }
 
@@ -187,7 +192,9 @@ pub fn build(b: *std.Build) void {
         .root_module = b.createModule(.{ .root_source_file = b.path("tests/fixtures/task-process/child.zig"), .target = target, .optimize = optimize, .link_libc = true }),
     });
     const task_options = b.addOptions();
+    const preview_service_timings = b.option(bool, "preview-service-timings", "Report daemon and Mac adapter timing samples") orelse false;
     task_options.addOptionPath("task_child", task_child.getEmittedBin());
+    task_options.addOption(bool, "preview_timings", preview_service_timings);
     const adapter_test_module = b.createModule(.{ .root_source_file = b.path("src/adapters/module.zig"), .target = target, .optimize = optimize });
     adapter_test_module.addImport("foundation", modules.get("foundation").?);
     adapter_test_module.addImport("ports", modules.get("ports").?);
@@ -418,6 +425,7 @@ pub fn build(b: *std.Build) void {
     const spike_options = b.addOptions();
     spike_options.addOption([]const u8, "zls", b.option([]const u8, "zls", "Absolute path to ZLS 0.16.0 for the opt-in live fixture") orelse "zls");
     spike_options.addOption([]const u8, "zig", b.graph.zig_exe);
+    spike_options.addOption(bool, "preview_timings", preview_service_timings);
     const spike_module = b.createModule(.{ .root_source_file = b.path("tools/zls_spike.zig"), .target = target, .optimize = optimize });
     spike_module.addImport("adapters", modules.get("adapters").?);
     spike_module.addImport("foundation", modules.get("foundation").?);

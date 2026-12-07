@@ -367,17 +367,21 @@ test "simultaneous pipe floods remain bounded and yield before completion" {
     const fixture = @import("task_test_options").task_child;
     var build: Build = .{ .io = io };
     defer build.deinit();
+    const started = build.now();
     try build.spawn(&.{ fixture, "flood" }, .inherit, null, 8 * std.time.ns_per_s);
-    var live_output = false;
+    var first_output: ?i96 = null;
     const until = build.now() + 5 * std.time.ns_per_s;
     while (build.state != .finished and build.now() < until) {
         build.tick();
-        live_output = live_output or (build.state == .running and (build.stdout.len != 0 or build.stderr.len != 0));
+        if (first_output == null and build.state == .running and (build.stdout.len != 0 or build.stderr.len != 0))
+            first_output = build.now();
         try std.Io.sleep(io, .fromMilliseconds(2), .awake);
     }
     try std.testing.expectEqual(Build.State.finished, build.state);
     try std.testing.expectEqual(Build.Completion{ .exited = 0 }, build.completion.?);
-    try std.testing.expect(live_output);
+    const output_at = first_output orelse return error.BuildOutputNotStreamed;
+    previewTiming("task_first_output", output_at - started);
+    previewTiming("task_complete", build.now() - started);
     for ([_]*const Output{ &build.stdout, &build.stderr }) |output| {
         try std.testing.expectEqual(output.buffer.len, output.len);
         try std.testing.expectEqual(256 * 1024 + 1, output.len + output.dropped);
@@ -405,11 +409,13 @@ test "cancel and timeout stop an orphaned same-group descendant with closed pipe
         try std.testing.expectEqual(Build.State.running, build.state);
         try std.testing.expect(build.child.?.stdout == null and build.child.?.stderr == null);
         try std.testing.expect(std.mem.startsWith(u8, build.stdout.slice(), "descendant ready "));
+        const stop_started = build.now();
         if (reason == .cancel) build.cancel() else build.deadline = build.now() + 25 * std.time.ns_per_ms;
         try waitForTest(&build);
         const expected: Build.Completion = if (reason == .cancel) .{ .cancelled = true } else .{ .timed_out = true };
         try std.testing.expectEqual(expected, build.completion.?);
         try std.testing.expect(!try Build.groupAlive(group));
+        previewTiming(if (reason == .cancel) "task_cancel_cleanup" else "task_timeout_cleanup", build.now() - stop_started);
     }
 }
 
@@ -434,12 +440,21 @@ test "spawn failures distinguish executable, directory and permissions and leave
     try std.testing.expectError(error.BuildExecutableDenied, build.start(a, unexecutable, root, &env, null));
     try std.testing.expect(build.child == null);
     const fixture = @import("task_test_options").task_child;
+    const failure_started = build.now();
     try build.spawn(&.{ fixture, "exit" }, .inherit, null, null);
     try waitForTest(&build);
     try std.testing.expectEqual(Build.Completion{ .exited = 7 }, build.completion.?);
+    previewTiming("task_failure_observed", build.now() - failure_started);
+    const recovery_started = build.now();
     try build.spawn(&.{ fixture, "signal" }, .inherit, null, null);
     try waitForTest(&build);
     try std.testing.expectEqual(Build.Completion{ .signal = @intFromEnum(posix.SIG.TERM) }, build.completion.?);
+    previewTiming("task_reuse_after_failure", build.now() - recovery_started);
+}
+
+fn previewTiming(name: []const u8, elapsed: i96) void {
+    if (@import("task_test_options").preview_timings)
+        std.debug.print("preview,{s},0,{d},0\n", .{ name, elapsed });
 }
 
 fn waitForTest(build: *Build) !void {
