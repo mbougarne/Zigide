@@ -24,6 +24,56 @@ pub fn visibleLines(total: usize, scroll_y: f32, height: f32, line_height: f32) 
 }
 
 pub const Rect = struct { x: f32 = 0, y: f32 = 0, w: f32, h: f32 };
+
+pub const FindMatch = struct { start: usize, end: usize, number: usize };
+pub const FindResults = struct {
+    count: usize = 0,
+    current: ?FindMatch = null,
+    previous: ?FindMatch = null,
+    next: ?FindMatch = null,
+};
+
+/// Return non-overlapping literal matches in the same byte coordinates as the editor.
+pub fn findInDocument(bytes: []const u8, query: []const u8, anchor: usize, caret: usize) FindResults {
+    if (query.len == 0) return .{};
+    const start = @min(anchor, caret);
+    const end = @max(anchor, caret);
+    var results: FindResults = .{};
+    var first: ?FindMatch = null;
+    var last: ?FindMatch = null;
+    var offset: usize = 0;
+    while (std.mem.indexOfPos(u8, bytes, offset, query)) |position| {
+        results.count += 1;
+        const match: FindMatch = .{ .start = position, .end = position + query.len, .number = results.count };
+        if (first == null) first = match;
+        last = match;
+        if (match.start == start and match.end == end) results.current = match;
+        if (match.end <= start) results.previous = match;
+        if (results.next == null and match.start >= end) results.next = match;
+        offset = match.end;
+    }
+    if (results.previous == null) results.previous = last;
+    if (results.next == null) results.next = first;
+    return results;
+}
+
+test "document find returns Arabic byte ranges, recognizes reversed selections, and wraps" {
+    const contents = "مرحبا Zig\nمرحبا";
+    const query = "مرحبا";
+    const start = findInDocument(contents, query, 0, 0);
+    const first = start.next.?;
+    const last = start.previous.?;
+    try std.testing.expectEqual(@as(usize, 2), start.count);
+    try std.testing.expectEqualStrings(query, contents[first.start..first.end]);
+    try std.testing.expectEqualStrings(query, contents[last.start..last.end]);
+    const selected = findInDocument(contents, query, last.end, last.start);
+    try std.testing.expectEqual(last, selected.current.?);
+    try std.testing.expectEqual(first, selected.next.?);
+    try std.testing.expectEqual(first, selected.previous.?);
+    try std.testing.expectEqual(FindResults{}, findInDocument(contents, "", 0, 0));
+    try std.testing.expectEqual(FindResults{}, findInDocument(contents, "missing", 0, 0));
+}
+
 pub const Layout = struct {
     title: Rect,
     rail: Rect,

@@ -724,8 +724,12 @@ fn runSmoke(init: std.process.Init) !u8 {
     defer dir.close(init.io);
     try dir.writeFile(init.io, .{ .sub_path = "fixture.zig", .data = "before\n" });
     try dir.createDir(init.io, "examples", .default_dir);
-    try dir.writeFile(init.io, .{ .sub_path = "examples/نص.zig", .data = "// السَّلَام ١٢٣\n" });
+    try dir.writeFile(init.io, .{ .sub_path = "examples/نص.zig", .data = "// مرحبا في Zigide\n// مرحبا مرة أخرى\n" });
     try state.openFolder(path);
+    _ = try state.workbench.problems.replace(.{ .owner = .build }, null, &.{
+        .{ .path = "examples/نص.zig", .entry = .{ .severity = .err, .message = "مرحبا" } },
+        .{ .path = "fixture.zig", .entry = .{ .severity = .information, .message = "Related note" } },
+    }, false);
     const id = try state.workspace.openFile("fixture.zig");
     try state.workspace.session.edit(id, &.{.{ .start = 0, .end = 6, .inserted = "after" }});
     const status = try shell.run(init, true);
@@ -733,6 +737,9 @@ fn runSmoke(init: std.process.Init) !u8 {
     const bytes = try dir.readFileAlloc(init.io, "fixture.zig", init.gpa, .limited(128));
     defer init.gpa.free(bytes);
     if (!std.mem.eql(u8, bytes, "after\n")) return error.SmokeDirtySaveDidNotPersist;
+    const arabic = try dir.readFileAlloc(init.io, "examples/نص.zig", init.gpa, .limited(4096));
+    defer init.gpa.free(arabic);
+    if (!std.mem.startsWith(u8, arabic, "// toolbar save\n")) return error.SmokeToolbarSaveDidNotPersist;
     return 0;
 }
 
@@ -1248,7 +1255,7 @@ const Host = struct {
             view.limited = view.limited or batch.limited or work.problems.limited.contains(batch.key.owner);
             for (batch.rows) |row| {
                 if (path) |file| if (!std.mem.eql(u8, row.path, file)) continue;
-                if (filter.severity != null and filter.severity.? != row.entry.severity) continue;
+                if (!filter.accepts(batch.key.owner, row)) continue;
                 if (rows.items.len == diagnostics.max_visible) {
                     view.limited = true;
                     break;
@@ -1525,6 +1532,20 @@ const Host = struct {
 
     pub fn command(action: Editor.Action) void {
         state.editor.dispatch(action, .none) catch state.setFailure(if (action == .save) .save else .edit);
+    }
+
+    pub fn findDocument(current: shell.Cursor, query: []const u8, arena: std.mem.Allocator) ?ui.FindResults {
+        const session = &state.workspace.session;
+        const id = session.active orelse return null;
+        if (@intFromEnum(id) != current.id) return null;
+        const view = session.view(id) catch return null;
+        if (view.model.version != current.version) return null;
+        const bytes = view.model.copy(arena) catch return null;
+        return ui.findInDocument(bytes, query, current.anchor, current.caret);
+    }
+
+    pub fn canFormatDocument() bool {
+        return state.languageUnavailable(.formatting) == null;
     }
 
     pub fn shortcut(stroke: Configuration.keybindings.Stroke) bool {
