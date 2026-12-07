@@ -30,6 +30,11 @@ pub const Icon = enum {
     maximize,
     restore,
     command,
+    format,
+    save,
+    filter,
+    previous,
+    next,
 };
 
 // Use the prototype's 24-unit artboard and 1.6-unit stroke at every size.
@@ -157,6 +162,26 @@ pub fn draw(rect: dvui.RectScale, icon: Icon, color: dvui.ColorOrGradient) void 
             glyph.circle(17.5, 17.5, 2.5);
             glyph.circle(6.5, 17.5, 2.5);
             glyph.roundedRect(9, 9, 6, 6, 0);
+        },
+        .format => {
+            glyph.line(&.{ .{ 4, 6 }, .{ 20, 6 } });
+            glyph.line(&.{ .{ 4, 10 }, .{ 14, 10 } });
+            glyph.line(&.{ .{ 4, 14 }, .{ 20, 14 } });
+            glyph.line(&.{ .{ 4, 18 }, .{ 14, 18 } });
+        },
+        .save => {
+            glyph.polygon(&.{ .{ 4, 3.5 }, .{ 16.5, 3.5 }, .{ 20, 7 }, .{ 20, 20.5 }, .{ 4, 20.5 } }, false);
+            glyph.line(&.{ .{ 8, 3.5 }, .{ 8, 8.5 }, .{ 15.5, 8.5 }, .{ 15.5, 3.5 } });
+            glyph.line(&.{ .{ 7.5, 20.5 }, .{ 7.5, 14.5 }, .{ 16.5, 14.5 }, .{ 16.5, 20.5 } });
+        },
+        .filter => glyph.polygon(&.{ .{ 4, 5.5 }, .{ 20, 5.5 }, .{ 14, 13 }, .{ 14, 18 }, .{ 10, 19.5 }, .{ 10, 13 } }, false),
+        .previous => {
+            glyph.line(&.{ .{ 12, 19 }, .{ 12, 5 } });
+            glyph.line(&.{ .{ 6, 11 }, .{ 12, 5 }, .{ 18, 11 } });
+        },
+        .next => {
+            glyph.line(&.{ .{ 12, 5 }, .{ 12, 19 } });
+            glyph.line(&.{ .{ 6, 13 }, .{ 12, 19 }, .{ 18, 13 } });
         },
     }
 }

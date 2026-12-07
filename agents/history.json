@@ -3299,6 +3299,36 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "190e0f96-21fc-46e6-9246-2757439b1f7d",
+      "timestamp": "2026-12-07T12:24:25Z",
+      "kind": "implementation",
+      "summary": "Match the native editor toolbar and Problems filters to the HTML prototype",
+      "intentTags": [
+        "DVUI",
+        "Zig",
+        "Arabic",
+        "UI-fidelity"
+      ],
+      "conversation": "conversations/2026-12-07-12-24-25-190e0f96-21fc-46e6-9246-2757439b1f7d.md",
+      "research": "researches/2026-12-07-12-24-25-190e0f96-21fc-46e6-9246-2757439b1f7d.md",
+      "commands": "commands/2026-12-07-12-24-25-190e0f96-21fc-46e6-9246-2757439b1f7d.md",
+      "artifacts": [],
+      "decisions": [
+        "Keep native Format and Save command routing",
+        "Filter before applying the Problems row limit",
+        "Keep Problems controls reachable at compact widths"
+      ],
+      "verification": [
+        "Compared 1060 by 690 logical-pixel reference and native render captures",
+        "Passed Mac native Arabic Find, Problems input and toggle, and toolbar save smoke",
+        "Passed pinned ZLS Arabic formatting and diagnostics"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }

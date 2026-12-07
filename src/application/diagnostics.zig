@@ -22,7 +22,38 @@ pub const Diagnostic = struct {
     target: ?Target = null,
 };
 pub const Key = struct { owner: Owner, resource: ?u64 = null, extension: ?u64 = null };
-pub const Filter = struct { owner: ?Owner = null, severity: ?Severity = null };
+pub const Filter = struct {
+    owner: ?Owner = null,
+    severities: std.EnumSet(Severity) = .initFull(),
+    query: []const u8 = "",
+
+    pub fn accepts(self: Filter, owner: Owner, row: Diagnostic) bool {
+        if (!self.severities.contains(row.entry.severity)) return false;
+        const query = std.mem.trim(u8, self.query, " \t\r\n");
+        if (query.len == 0) return true;
+        for ([_][]const u8{ row.path, row.entry.message, ownerName(owner), row.entry.source, row.entry.code }) |field| {
+            if (std.ascii.indexOfIgnoreCase(field, query) != null) return true;
+        }
+        return false;
+    }
+};
+
+test "Problems accepts combined severities and matches source, Arabic text, and path" {
+    const note: Diagnostic = .{
+        .path = "src/تحية.zig",
+        .entry = .{ .severity = .information, .message = "مرحبا", .source = "Example", .code = "Note42" },
+    };
+    var filter: Filter = .{ .severities = .init(.{ .err = true, .information = true, .hint = true }) };
+    for ([_][]const u8{ "", " تحية ", "مرحبا", "example", "NOTE42", "extension" }) |query| {
+        filter.query = query;
+        try std.testing.expect(filter.accepts(.extension, note));
+    }
+    filter.query = "not present";
+    try std.testing.expect(!filter.accepts(.extension, note));
+    filter.query = "";
+    filter.severities.remove(.information);
+    try std.testing.expect(!filter.accepts(.extension, note));
+}
 
 pub fn diskOffset(bytes: []const u8, point: Point) !usize {
     if (point.line == 0 or point.column == 0 or !std.unicode.utf8ValidateSlice(bytes)) return error.InvalidDiagnosticLocation;

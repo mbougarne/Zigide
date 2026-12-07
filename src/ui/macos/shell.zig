@@ -29,6 +29,7 @@ pub const BuildChoice = enum { cancel, saved, save };
 pub const Pick = enum { folder, file, zls };
 pub const WorkAction = enum { find, build, language, hover, format, problems, output, references, appearance, toggle_appearance, settings };
 const Panel = enum { problems, output, tasks, references, search, language };
+const BreadcrumbTarget = struct { document: u64, length: usize };
 const PaletteMode = enum {
     files,
     commands,
@@ -259,8 +260,20 @@ pub fn App(comptime Host: type) type {
         var focus_search = false;
         var focus_problem = false;
         var problem_owner: usize = 0;
-        var problem_severity: usize = 0;
+        var problem_severities: std.EnumSet(ui_mod.diagnostics.Severity) = .initFull();
         var problem_query: [256]u8 = @splat(0);
+        var find_open = false;
+        var find_needs_focus = false;
+        var find_field: ?dvui.Id = null;
+        var find_previous = false;
+        var find_query: [256]u8 = @splat(0);
+        var find_cursor: ?Cursor = null;
+        var find_results: ?ui.FindResults = null;
+        var reveal_crumb: ?BreadcrumbTarget = null;
+        var smoke_problem_field: ?dvui.Id = null;
+        var smoke_problem_field_rect: dvui.Rect.Physical = .{};
+        var smoke_error_control_rect: dvui.Rect.Physical = .{};
+        var smoke_save_control_rect: dvui.Rect.Physical = .{};
         var output_choice: usize = 0;
         var show_task_stream = false;
         var viewed_workspace: ?u64 = null;
@@ -394,6 +407,15 @@ pub fn App(comptime Host: type) type {
                         } else if (extension_prompt_visible and e.code == .escape and !e.mod.command() and !e.mod.alt() and !e.mod.control()) {
                             Host.confirmExtension(false);
                             Host.dismissExtensionTasks();
+                            event.handled = true;
+                        } else if (find_open and focus.region == .editor and !previous_choice_prompt and !native_mark.load(.acquire) and Host.markedText().len == 0 and !e.mod.command() and !e.mod.alt() and !e.mod.control() and e.code == .escape) {
+                            closeEditorFind();
+                            event.handled = true;
+                        } else if (find_open and foundEditorQueryFocus() and !previous_choice_prompt and !e.mod.command() and !e.mod.alt() and !e.mod.control() and e.mod.shift() and e.code == .enter) {
+                            find_previous = true;
+                            event.handled = true;
+                        } else if (!previous_choice_prompt and !palette_open and !settings_open and !inspectorDrawerOpen() and e.mod.command() and !e.mod.shift() and !e.mod.alt() and !e.mod.control() and e.code == .f and Host.cursor() != null) {
+                            openEditorFind();
                             event.handled = true;
                         } else if (inspectorDrawerOpen() and e.code == .escape and
                             !e.mod.command() and !e.mod.alt() and !e.mod.control() and !previous_choice_prompt)
@@ -548,32 +570,84 @@ pub fn App(comptime Host: type) type {
                         const opened = Host.model(dvui.currentWindow().arena());
                         if (opened.active == null or opened.active == original or opened.status == null or !std.mem.eql(u8, opened.status.?.encoding, "UTF-8"))
                             return error.SmokeExplorerDidNotOpenDocument;
-                        Host.request(.{ .document = opened.active.? });
-                        if (Host.hasPrompt()) return error.SmokeCleanClosePrompted;
-                        const select_all = Host.paletteEntries(dvui.currentWindow().arena(), "Select All");
-                        if (select_all.len != 1 or Host.paletteRun(select_all[0].command.registration) != null)
-                            return error.SmokePaletteDispatchFailed;
-                        if (Host.model(dvui.currentWindow().arena()).status.?.selected_bytes == 0)
-                            return error.SmokeStatusDidNotObserveSelection;
-                        Host.request(.{ .document = original });
+                        openEditorFind();
                         return;
                     }
                     return error.SmokeExplorerMissingFile;
                 },
                 3 => {
+                    const win = dvui.currentWindow();
+                    const find_id = find_field orelse return error.SmokeFindUnavailable;
+                    if (dvui.focusedWidgetId() != find_id) return error.SmokeFindDidNotFocus;
+                    _ = try win.addEventText(.{ .text = "مرحبا", .target_id = find_id });
+                },
+                4 => {
+                    const cursor_now = Host.cursor() orelse return error.SmokeMissingDocument;
+                    if (cursor_now.line != 0 or cursor_now.caret -| cursor_now.anchor != "مرحبا".len)
+                        return error.SmokeFindDidNotSelectArabic;
+                    _ = try dvui.currentWindow().addEventKey(.{ .code = .enter, .action = .down, .mod = .none });
+                },
+                5 => {
+                    const cursor_now = Host.cursor() orelse return error.SmokeMissingDocument;
+                    if (cursor_now.line != 1 or cursor_now.caret -| cursor_now.anchor != "مرحبا".len)
+                        return error.SmokeFindDidNotAdvance;
+                    closeEditorFind();
+                    showPanel(.problems);
+                },
+                6 => {}, // Let DVUI measure the newly shown panel controls before pointer input.
+                7 => {
+                    try smokeClick(smoke_problem_field_rect);
+                },
+                8 => {
+                    if (smoke_problem_field == null or dvui.focusedWidgetId() != smoke_problem_field)
+                        return error.SmokeProblemsFilterDidNotFocus;
+                    _ = try dvui.currentWindow().addEventText(.{ .text = "نص" });
+                },
+                9 => {
+                    if (!std.mem.eql(u8, std.mem.sliceTo(&problem_query, 0), "نص")) return error.SmokeProblemsFilterDidNotAcceptArabic;
+                    const filtered = Host.problems(dvui.currentWindow().arena(), .{ .query = std.mem.sliceTo(&problem_query, 0) }, null);
+                    if (filtered.rows.len != 1 or !std.mem.eql(u8, filtered.rows[0].diagnostic.path, "examples/نص.zig"))
+                        return error.SmokeProblemsDidNotFilterArabic;
+                    try smokeClick(smoke_error_control_rect);
+                },
+                10 => {
+                    if (problem_severities.contains(.err) or !problem_severities.contains(.information))
+                        return error.SmokeProblemsSeverityDidNotToggle;
+                    if (!Host.goToLine(1)) return error.SmokeMissingDocument;
+                    Host.commitText("// toolbar save\n");
+                },
+                11 => {
+                    const model = Host.model(dvui.currentWindow().arena());
+                    if (model.status == null or !model.status.?.dirty) return error.SmokeEditorDidNotBecomeDirty;
+                    try smokeClick(smoke_save_control_rect);
+                },
+                12 => {
+                    const saved = Host.model(dvui.currentWindow().arena());
+                    if (saved.status == null or saved.status.?.dirty) return error.SmokeToolbarSaveFailed;
+                    const opened = Host.cursor() orelse return error.SmokeMissingDocument;
+                    Host.request(.{ .document = opened.id });
+                    if (Host.hasPrompt()) return error.SmokeCleanClosePrompted;
+                    const select_all = Host.paletteEntries(dvui.currentWindow().arena(), "Select All");
+                    if (select_all.len != 1 or Host.paletteRun(select_all[0].command.registration) != null)
+                        return error.SmokePaletteDispatchFailed;
+                    const model = Host.model(dvui.currentWindow().arena());
+                    if (model.status.?.selected_bytes == 0) return error.SmokeStatusDidNotObserveSelection;
+                    Host.request(.{ .document = model.active orelse return error.SmokeMissingDocument });
+                },
+                13 => {
                     if (!Host.hasPrompt() or hidden) return error.SmokeDirtyCloseDidNotPrompt;
                     Host.confirm(.cancel);
                 },
-                4 => {
+                14 => {
                     if (Host.hasPrompt() or hidden or Host.stopped()) return error.SmokeCancelDidNotKeepWindow;
                     Host.request(.close);
                     Host.confirm(.save);
                 },
-                5 => {
+                15 => {
                     if (!hidden) return error.SmokeCloseDidNotHide;
                     activation = true;
                 },
-                6 => {
+                16 => {
                     if (hidden) return error.SmokeActivationDidNotReopen;
                     Host.request(.quit);
                     if (!Host.stopped()) return error.SmokeQuitDidNotStop;
@@ -581,6 +655,14 @@ pub fn App(comptime Host: type) type {
                 },
                 else => unreachable,
             }
+        }
+
+        fn smokeClick(rect: dvui.Rect.Physical) !void {
+            if (rect.w <= 0 or rect.h <= 0) return error.SmokeControlNotVisible;
+            const win = dvui.currentWindow();
+            _ = try win.addEventMouseMotion(.{ .pt = rect.center() });
+            _ = try win.addEventMouseButton(.left, .press);
+            _ = try win.addEventMouseButton(.left, .release);
         }
 
         fn readDialog() void {
@@ -655,6 +737,9 @@ pub fn App(comptime Host: type) type {
             if (active_changed) {
                 @memset(&outline_query, 0);
                 outline_refresh = focus.inspector_visible;
+                find_cursor = null;
+                if (model.active == null) find_open = false;
+                reveal_crumb = null;
             }
             if (active_changed or (previous_choice_prompt and !prompted)) {
                 focus.region = if (inspectorDrawerOpen()) .inspector else .editor;
@@ -808,7 +893,7 @@ pub fn App(comptime Host: type) type {
                     .color_fill = fill(theme.colors.raised),
                 });
                 defer tasks.deinit();
-                compactDropdown(@src(), "Zig task", &.{ "build", "test", "run" }, &selected_task, 1, true);
+                compactDropdown(@src(), "Zig task", &.{ "build", "test", "run" }, &selected_task, 1, .task);
                 const color = if (model.build_running) theme.colors.error_text else theme.colors.on_accent;
                 var run_button: dvui.ButtonWidget = undefined;
                 run_button.init(@src(), .{}, .{
@@ -894,6 +979,7 @@ pub fn App(comptime Host: type) type {
         }
 
         fn drawExplorer(model: Model, window: *c.SDL_Window, rect: ui.Rect) void {
+            const reveal = advanceBreadcrumbReveal(model);
             var box = regionBox(@src(), "Explorer", rect, theme.colors.sidebar, .{}, .{ .w = 1 });
             defer box.deinit();
             {
@@ -938,20 +1024,30 @@ pub fn App(comptime Host: type) type {
                         const depth = @min(row.depth, 7);
                         if (row.kind == .blocked) {
                             explorerLabel(@src(), format("{s} (blocked)", .{short(row.name, 27)}), depth, row.identity);
-                        } else if (fileRow(@src(), row.identity, row.name, .{
-                            .depth = depth,
-                            .folder = row.kind == .folder,
-                            .expanded = row.expanded,
-                            .selected = std.mem.eql(u8, model.active_path, row.path),
-                        })) {
-                            if (row.kind == .folder) {
-                                Host.treeToggle(row.id);
-                            } else {
-                                Host.treeOpen(row.id);
-                                focus.region = .editor;
-                                move_focus = true;
+                        } else {
+                            var row_data: dvui.WidgetData = undefined;
+                            if (fileRow(@src(), row.identity, row.name, .{
+                                .depth = depth,
+                                .folder = row.kind == .folder,
+                                .expanded = row.expanded,
+                                .selected = std.mem.eql(u8, model.active_path, row.path),
+                                .data_out = &row_data,
+                            })) {
+                                if (row.kind == .folder) {
+                                    Host.treeToggle(row.id);
+                                } else {
+                                    Host.treeOpen(row.id);
+                                    focus.region = .editor;
+                                    move_focus = true;
+                                }
+                                dvui.refresh(null, @src(), null);
                             }
-                            dvui.refresh(null, @src(), null);
+                            if (reveal == row.id) {
+                                anchors.set(.explorer, row_data.id);
+                                focus.region = .explorer;
+                                move_focus = true;
+                                dvui.scrollTo(.{ .screen_rect = row_data.borderRectScale().r });
+                            }
                         }
                     }
                     if (row.expanded) {
@@ -973,13 +1069,20 @@ pub fn App(comptime Host: type) type {
             defer box.deinit();
             drawEditorTabs(model, window);
             if (Host.cursor()) |current| {
-                drawBreadcrumb(model.active_path);
+                const is_zig = std.ascii.endsWithIgnoreCase(model.active_path, ".zig") or std.ascii.endsWithIgnoreCase(model.active_path, ".zon");
+                drawEditorToolbar(model, current, rect.w, is_zig);
+                if (find_open) drawEditorFind(current);
                 var body = dvui.box(@src(), .{}, .{ .expand = .both, .padding = .{ .y = 3 } });
                 defer body.deinit();
                 var font = dvui.Font.theme(.mono);
                 font.size = model.font_size;
-                const is_zig = std.ascii.endsWithIgnoreCase(model.active_path, ".zig") or std.ascii.endsWithIgnoreCase(model.active_path, ".zon");
-                anchors.set(.editor, try editor_ui.draw(Host, &editor, current, model.line_count, font, model.tab_size, is_zig, allow_input, model.language.hover));
+                const editor_id = try editor_ui.draw(Host, &editor, current, model.line_count, font, model.tab_size, is_zig, allow_input, model.language.hover);
+                if (find_open and find_needs_focus and find_field != null and allow_input) {
+                    find_needs_focus = false;
+                    focus.region = .editor;
+                    anchors.set(.editor, find_field.?);
+                    move_focus = true;
+                } else anchors.set(.editor, editor_id);
             } else dvui.labelNoFmt(@src(), "Open a file to start editing", .{}, .{
                 .gravity_x = 0.5,
                 .gravity_y = 0.5,
@@ -988,31 +1091,180 @@ pub fn App(comptime Host: type) type {
             });
         }
 
-        fn drawBreadcrumb(path: []const u8) void {
-            if (path.len == 0) return;
+        fn drawEditorToolbar(model: Model, current: Cursor, width: f32, is_zig: bool) void {
+            const path = model.active_path;
             var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{
                 .expand = .horizontal,
                 .min_size_content = .{ .h = 30 },
-                .padding = .{ .x = 14, .w = 6 },
-                .label = .{ .text = "Editor breadcrumb" },
+                .padding = .{ .x = 12, .w = 8 },
+                .label = .{ .text = "Editor toolbar" },
                 .role = .group,
             });
             defer bar.deinit();
+            const actions_width: f32 = if (is_zig) 76 else 50;
+            var crumbs = dvui.scrollArea(@src(), .{ .horizontal = .auto, .horizontal_bar = .hide, .vertical = .none }, .{
+                .expand = .both,
+                .min_size_content = .width(@max(0, width - actions_width - 20)),
+                .background = false,
+                .label = .{ .text = "Breadcrumbs" },
+                .role = .group,
+            });
+            var path_items = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .vertical });
             const local = if (std.fs.path.isAbsolute(path)) std.fs.path.basename(path) else path;
             var parts = std.mem.splitScalar(u8, local, '/');
             var index: usize = 0;
+            var length: usize = 0;
             while (parts.next()) |part| : (index += 1) {
-                var crumb = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = index, .gravity_y = 0.5 });
-                defer crumb.deinit();
+                length += part.len + @intFromBool(index != 0);
+                var item = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = index, .gravity_y = 0.5 });
+                defer item.deinit();
                 if (index != 0) smallGlyph(@src(), .right, theme.colors.faint, 10);
                 const file = parts.peek() == null;
-                if (file) fileGlyph(@src(), part);
+                var crumb: dvui.ButtonWidget = undefined;
+                crumb.init(@src(), .{}, .{
+                    .tab_index = 2,
+                    .gravity_y = 0.5,
+                    .padding = .{ .x = 4, .w = 4 },
+                    .margin = .{},
+                    .corners = .all(4),
+                    .border = .{},
+                    .min_size_content = .height(22),
+                    .color_fill = fill(theme.colors.editor),
+                    .color_fill_hover = fill(theme.colors.hover),
+                    .label = .{ .text = if (file) format("Show symbols in {s}", .{part}) else format("Reveal {s} in Explorer", .{local[0..length]}) },
+                });
+                crumb.processEvents();
+                crumb.drawBackground();
+                var face = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both, .role = .none });
+                if (file) {
+                    fileGlyph(@src(), part);
+                    _ = dvui.spacer(@src(), .{ .min_size_content = .width(4) });
+                }
                 shapedLabelWithDirection(@src(), part, .{
                     .gravity_y = 0.5,
-                    .padding = .{ .x = 3, .w = 3 },
+                    .padding = .{},
                     .font = theme.uiFont(.body, 12),
                     .color_text = fill(if (file) theme.colors.text else theme.colors.muted),
+                    .role = .none,
                 }, .file_name);
+                face.deinit();
+                crumb.drawFocus();
+                const clicked = crumb.clicked();
+                crumb.deinit();
+                if (clicked) {
+                    if (file) {
+                        openPalette(.document_symbols);
+                    } else {
+                        reveal_crumb = .{ .document = current.id, .length = length };
+                        focus.explorer_visible = true;
+                        dvui.refresh(null, @src(), null);
+                    }
+                }
+            }
+            path_items.deinit();
+            crumbs.deinit();
+            if (is_zig and editorIcon(@src(), "Format Document", .format, Host.canFormatDocument(), null)) Host.workAction(.format);
+            if (editorIcon(@src(), "Find in Document (Command F)", .search, true, null)) openEditorFind();
+            const dirty = if (model.status) |status| status.dirty else false;
+            if (editorIcon(@src(), "Save Document (Command S)", .save, dirty, if (Host.smoke()) &smoke_save_control_rect else null)) Host.command(.save);
+        }
+
+        fn advanceBreadcrumbReveal(model: Model) ?usize {
+            const reveal = reveal_crumb orelse return null;
+            if (model.active != reveal.document or reveal.length > model.active_path.len) {
+                reveal_crumb = null;
+                return null;
+            }
+            const target = model.active_path[0..reveal.length];
+            var loading = false;
+            for (model.tree) |row| {
+                if (row.kind != .folder or !std.mem.startsWith(u8, target, row.path)) continue;
+                const complete = target.len == row.path.len;
+                if (!complete and !row.root and target[row.path.len] != '/') continue;
+                if (!row.expanded) Host.treeToggle(row.id);
+                if (complete) {
+                    reveal_crumb = null;
+                    return row.id;
+                }
+                if (!row.expanded or row.state == .loading) loading = true;
+            }
+            if (!loading) reveal_crumb = null;
+            return null;
+        }
+
+        fn foundEditorQueryFocus() bool {
+            return find_field != null and dvui.focusedWidgetId() == find_field;
+        }
+
+        fn openEditorFind() void {
+            find_open = true;
+            find_needs_focus = true;
+            dvui.refresh(null, @src(), null);
+        }
+
+        fn closeEditorFind() void {
+            find_open = false;
+            find_field = null;
+            find_previous = false;
+            focus.region = .editor;
+            move_focus = true;
+            dvui.refresh(null, @src(), null);
+        }
+
+        fn drawEditorFind(current: Cursor) void {
+            var row = dvui.box(@src(), .{ .dir = .horizontal }, .{
+                .gravity_x = 1,
+                .margin = .{ .w = 10, .h = 2 },
+                .padding = .{ .x = 6, .w = 4, .y = 3, .h = 3 },
+                .corners = .all(6),
+                .border = .all(1),
+                .background = true,
+                .color_fill = fill(theme.colors.panel),
+                .label = .{ .text = "Find in Document" },
+                .role = .group,
+            });
+            defer row.deinit();
+            const old_query = find_query;
+            var entry = compactQuery(@src(), &find_query, 155, "Find in document", "Find in document", 2);
+            const query = entry.textGet();
+            const changed = !std.mem.eql(u8, query, std.mem.sliceTo(&old_query, 0));
+            const forward = entry.enter_pressed;
+            find_field = entry.data().id;
+            entry.deinit();
+            if (changed or !std.meta.eql(find_cursor, @as(?Cursor, current))) {
+                find_cursor = current;
+                var origin = current;
+                if (changed) {
+                    origin.anchor = @min(current.anchor, current.caret);
+                    origin.caret = origin.anchor;
+                }
+                find_results = if (query.len == 0) .{} else Host.findDocument(origin, query, dvui.currentWindow().arena());
+            }
+            const results = find_results orelse ui.FindResults{};
+            const previous = find_previous;
+            find_previous = false;
+            var match_status: dvui.WidgetData = undefined;
+            dvui.labelNoFmt(@src(), if (query.len == 0) "" else if (find_results == null) "Find unavailable" else if (results.count == 0) "No matches" else if (results.current) |match| format("{d} of {d}", .{ match.number, results.count }) else format("{d} matches", .{results.count}), .{}, .{
+                .gravity_y = 0.5,
+                .data_out = &match_status,
+                .min_size_content = .width(68),
+                .padding = .{ .x = 6, .w = 6 },
+                .font = theme.uiFont(.body, 12),
+                .color_text = fill(theme.colors.muted),
+                .role = .status,
+            });
+            if (match_status.accesskit_node()) |node| dvui.AccessKit.nodeSetLive(node, dvui.AccessKit.Live.polite);
+            const previous_clicked = editorIcon(@src(), "Previous Match (Shift Return)", .previous, results.count != 0, null);
+            const next_clicked = editorIcon(@src(), "Next Match (Return)", .next, results.count != 0, null);
+            if (editorIcon(@src(), "Close Find (Escape)", .close, true, null)) {
+                closeEditorFind();
+                return;
+            }
+            const match = if (previous or previous_clicked) results.previous else if (forward or next_clicked or (changed and results.current == null)) results.next else null;
+            if (match) |found| {
+                Host.select(current, found.start, found.end);
+                editor.reveal = true;
+                dvui.refresh(null, @src(), null);
             }
         }
 
@@ -1088,7 +1340,7 @@ pub fn App(comptime Host: type) type {
                 viewed_workspace = model.workspace_generation;
                 show_task_stream = false;
                 problem_owner = 0;
-                problem_severity = 0;
+                problem_severities = .initFull();
                 @memset(&problem_query, 0);
             }
             var box = regionBox(@src(), "Workspace Tools", rect, theme.colors.panel, .{}, .{ .y = 1 });
@@ -1101,6 +1353,8 @@ pub fn App(comptime Host: type) type {
                 .search = "Search",
                 .language = "Language Server",
             });
+            const has_problem_tools = panel == .problems and model.workspace != null;
+            const inline_filters = has_problem_tools and rect.w >= 720;
             var header = dvui.box(@src(), .{ .dir = .horizontal }, .{
                 .expand = .horizontal,
                 .background = true,
@@ -1122,7 +1376,7 @@ pub fn App(comptime Host: type) type {
                     .corners = .{},
                     .gravity_y = 0.5,
                     .margin = .{},
-                    .padding = .{ .x = 7, .w = 7 },
+                    .padding = .{ .x = if (rect.w < 840) 5 else 7, .w = if (rect.w < 840) 5 else 7 },
                     .min_size_content = .height(33),
                     .border = .{ .h = 2 },
                     .color_fill = fill(theme.colors.panel),
@@ -1134,7 +1388,13 @@ pub fn App(comptime Host: type) type {
                 if (tab.clicked()) showPanel(target);
                 if (panel == target) anchors.set(.panel, tab.data().id);
                 var face = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_y = 0.5, .role = .none });
-                dvui.labelNoFmt(@src(), tryUpper(if (target == .problems) "Problems" else caption), .{}, tab.data().options.strip().override(.{
+                const compact_caption = switch (target) {
+                    .problems => "Problems",
+                    .references => if (rect.w < 530) "Refs" else caption,
+                    .language => if (rect.w < 840) "ZLS" else caption,
+                    else => caption,
+                };
+                dvui.labelNoFmt(@src(), tryUpper(compact_caption), .{}, tab.data().options.strip().override(.{
                     .role = .none,
                     .gravity_y = 0.5,
                     .padding = .{},
@@ -1146,15 +1406,16 @@ pub fn App(comptime Host: type) type {
                     .padding = .{ .x = 4, .w = 4, .y = 1, .h = 1 },
                     .corners = .all(9),
                     .background = true,
-                    .color_fill = fill(if (active) theme.colors.accent_soft else theme.colors.sunken),
-                    .color_text = fill(if (active) theme.colors.accent_text else theme.colors.muted),
+                    .color_fill = fill(if (model.problem_severities.get(.err) > 0) theme.colors.error_fill else if (active) theme.colors.accent_soft else theme.colors.sunken),
+                    .color_text = fill(if (model.problem_severities.get(.err) > 0) theme.colors.error_text else if (active) theme.colors.accent_text else theme.colors.muted),
                     .font = theme.uiFont(.heading, 10),
                     .role = .none,
                 });
                 face.deinit();
             }
             tabs.deinit();
-            if (panel == .output) compactDropdown(@src(), "Output channel", &.{ "Task", "ZLS", "Extensions", "Application" }, &output_choice, 3, false);
+            if (inline_filters) drawProblemTools(model, std.math.clamp(rect.w - 600, 110, 220));
+            if (panel == .output) compactDropdown(@src(), "Output channel", &.{ "Task", "ZLS", "Extensions", "Application" }, &output_choice, 3, .standard);
             if (workbenchIcon(@src(), if (panel_maximized) "Restore Panel Size" else "Maximize Panel", if (panel_maximized) .restore else .maximize, 3, theme.colors.panel, null)) {
                 panel_maximized = !panel_maximized;
                 dvui.refresh(null, @src(), null);
@@ -1169,7 +1430,8 @@ pub fn App(comptime Host: type) type {
                 .label = .{ .text = captions.get(panel) },
             });
             defer body.deinit();
-            if ((panel == .problems or (panel == .output and output_choice == 0)) and model.workspace != null) {
+            if (has_problem_tools and !inline_filters) drawProblemTools(model, std.math.clamp(rect.w - 190, 90, 220));
+            if (((panel == .problems and model.build_running) or (panel == .output and output_choice == 0)) and model.workspace != null) {
                 var build = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
                 var status_data: dvui.WidgetData = undefined;
                 dvui.labelNoFmt(@src(), model.build_status, .{}, .{ .color_text = fill(theme.colors.text), .data_out = &status_data, .role = .status });
@@ -1195,25 +1457,69 @@ pub fn App(comptime Host: type) type {
             }
         }
 
-        fn drawProblemFilter(width: f32) []const u8 {
-            var query = dvui.textEntry(@src(), .{
-                .text = .{ .buffer = &problem_query },
-                .placeholder = "Filter Problems",
-            }, .{
+        fn drawProblemTools(model: Model, query_width: f32) void {
+            var controls = dvui.box(@src(), .{ .dir = .horizontal }, .{
                 .gravity_y = 0.5,
-                .min_size_content = .{ .w = width, .h = 16 },
-                .font = theme.uiFont(.body, 12),
-                .tab_index = 3,
-                .corners = .all(4),
-                .padding = .{ .x = 5, .w = 5, .y = 3, .h = 3 },
-                .margin = .{},
-                .color_fill = fill(theme.colors.editor),
-                .label = .{ .text = "Filter problems by text or path" },
+                .padding = .{ .w = 4 },
+                .label = .{ .text = "Problems filters" },
+                .role = .group,
             });
-            drawShapedQuery(query);
-            const text = query.textGet();
+            defer controls.deinit();
+            var query = compactQuery(@src(), &problem_query, query_width, "Filter problems by text or path", if (query_width < 160) "Filter problems" else "Filter (e.g. text, main.zig)", 3);
+            if (Host.smoke()) {
+                smoke_problem_field = query.data().id;
+                smoke_problem_field_rect = query.data().borderRectScale().r;
+            }
             query.deinit();
-            return text;
+            const severities = model.problem_severities;
+            severityButton(@src(), .err, "Errors", .error_circle, theme.colors.error_text, severities.get(.err));
+            severityButton(@src(), .warning, "Warnings", .problems, theme.colors.warning, severities.get(.warning));
+            severityButton(@src(), .information, "Notes", .info, theme.colors.info, severities.get(.information) + severities.get(.hint));
+            const sources: []const []const u8 = &.{ "All sources", "Zig Build", "ZLS", "Extensions" };
+            compactDropdown(@src(), format("Diagnostic source filter: {s}", .{sources[problem_owner]}), sources, &problem_owner, 3, .source);
+        }
+
+        fn severityButton(src: std.builtin.SourceLocation, severity: ui_mod.diagnostics.Severity, name: []const u8, icon: Icon, color: dvui.Color, count: usize) void {
+            const active = problem_severities.contains(severity);
+            var button: dvui.ButtonWidget = undefined;
+            button.init(src, .{}, .{
+                .label = .{ .text = format("Show {s}, {d}", .{ name, count }) },
+                .role = .check_box,
+                .tab_index = 3,
+                .gravity_y = 0.5,
+                .min_size_content = .height(22),
+                .margin = .{ .x = 2 },
+                .padding = .{ .x = 4, .w = 4 },
+                .corners = .all(4),
+                .border = .all(1),
+                .color_fill = fill(if (active) theme.colors.raised else theme.colors.panel),
+                .color_fill_hover = fill(theme.colors.hover),
+                .color_border = fill(if (active) theme.colors.border else theme.colors.panel),
+            });
+            button.processEvents();
+            button.drawBackground();
+            if (button.data().accesskit_node()) |node| {
+                dvui.AccessKit.nodeSetToggled(node, if (active) dvui.AccessKit.Toggled.ak_true else dvui.AccessKit.Toggled.ak_false);
+            }
+            var contents = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both, .role = .none });
+            smallGlyph(@src(), icon, if (active) color else theme.colors.faint, 14);
+            dvui.labelNoFmt(@src(), format("{d}", .{count}), .{}, .{
+                .gravity_y = 0.5,
+                .padding = .{ .x = 3 },
+                .font = theme.uiFont(.body, 12),
+                .color_text = fill(if (active) theme.colors.text else theme.colors.muted),
+                .role = .none,
+            });
+            contents.deinit();
+            button.drawFocus();
+            if (button.clicked()) {
+                problem_severities.setPresent(severity, !active);
+                if (severity == .information) problem_severities.setPresent(.hint, !active);
+            }
+            const hit = button.data().borderRectScale().r;
+            if (Host.smoke() and severity == .err) smoke_error_control_rect = hit;
+            button.deinit();
+            dvui.tooltip(src, .{ .active_rect = hit, .position = .vertical }, "Show {s}", .{name}, .{ .id_extra = 1 });
         }
 
         fn drawTasks(model: Model) void {
@@ -1456,16 +1762,12 @@ pub fn App(comptime Host: type) type {
 
         fn drawProblems(model: Model) void {
             if (model.workspace == null) return label("Open a workspace to see diagnostics.");
-            var controls = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
-            compactDropdown(@src(), "Diagnostic source filter", &.{ "All sources", "Zig Build", "ZLS", "Extensions" }, &problem_owner, 3, false);
-            compactDropdown(@src(), "Diagnostic severity filter", &.{ "All severities", "Error", "Warning", "Information", "Hint" }, &problem_severity, 3, false);
-            const query = drawProblemFilter(std.math.clamp(controls.data().contentRect().w - 240, 100, 220));
-            controls.deinit();
             const result = Host.problems(dvui.currentWindow().arena(), .{
                 .owner = if (problem_owner == 0) null else @enumFromInt(problem_owner - 1),
-                .severity = if (problem_severity == 0) null else @enumFromInt(problem_severity - 1),
+                .severities = problem_severities,
+                .query = std.mem.sliceTo(&problem_query, 0),
             }, null);
-            const status = if (result.failed) "Some diagnostics could not be collected" else if (result.loading) "Waiting for build diagnostics…" else if (result.limited) "Showing a limited diagnostic list" else if (result.rows.len == 0) (if (problem_owner != 0 or problem_severity != 0) "No matching diagnostics" else "No problems") else "";
+            const status = if (result.failed) "Some diagnostics could not be collected" else if (result.loading) "Waiting for build diagnostics…" else if (result.limited) "Showing a limited diagnostic list" else if (result.rows.len == 0) (if (model.problem_count > 0) "No problems match the filters" else "No problems") else "";
             if (status.len != 0) {
                 var data: dvui.WidgetData = undefined;
                 dvui.labelNoFmt(@src(), status, .{}, .{ .color_text = fill(theme.colors.text), .role = .status, .data_out = &data });
@@ -1479,10 +1781,6 @@ pub fn App(comptime Host: type) type {
             for (result.rows) |row| {
                 const item = row.diagnostic;
                 const source = if (row.owner == .extension and item.entry.source.len != 0) item.entry.source else ui_mod.diagnostics.ownerName(row.owner);
-                if (query.len != 0 and std.ascii.indexOfIgnoreCase(item.path, query) == null and
-                    std.ascii.indexOfIgnoreCase(item.entry.message, query) == null and
-                    std.ascii.indexOfIgnoreCase(source, query) == null and
-                    std.ascii.indexOfIgnoreCase(item.entry.code, query) == null) continue;
                 const id: usize = @truncate(row.id);
                 if (previous_path == null or !std.mem.eql(u8, previous_path.?, item.path)) {
                     previous_path = item.path;
@@ -1597,7 +1895,6 @@ pub fn App(comptime Host: type) type {
                 }
                 entry.deinit();
             }
-            if (previous_path == null) label("No matching diagnostics");
         }
 
         fn drawOutput(model: Model) void {
@@ -3007,6 +3304,7 @@ const FileRowOptions = struct {
     folder: bool = false,
     expanded: bool = false,
     selected: bool = false,
+    data_out: ?*dvui.WidgetData = null,
 };
 
 fn fileRow(src: std.builtin.SourceLocation, id: usize, name: []const u8, opts: FileRowOptions) bool {
@@ -3017,6 +3315,7 @@ fn fileRow(src: std.builtin.SourceLocation, id: usize, name: []const u8, opts: F
     var button: dvui.ButtonWidget = undefined;
     button.init(src, .{}, .{
         .id_extra = id,
+        .data_out = opts.data_out,
         .expand = .horizontal,
         .tab_index = 1,
         .min_size_content = .height(theme.tree_row_height),
@@ -3084,7 +3383,9 @@ fn namedButtonWithDirection(src: std.builtin.SourceLocation, text: []const u8, o
     return button.clicked();
 }
 
-fn compactDropdown(src: std.builtin.SourceLocation, title: []const u8, entries: []const []const u8, choice: *usize, index: u16, task: bool) void {
+fn compactDropdown(src: std.builtin.SourceLocation, title: []const u8, entries: []const []const u8, choice: *usize, index: u16, kind: enum { standard, task, source }) void {
+    const task = kind == .task;
+    const source = kind == .source;
     var dropdown: dvui.DropdownWidget = undefined;
     dropdown.init(src, .{ .selected_index = choice.* }, .{
         .tab_index = index,
@@ -3092,12 +3393,12 @@ fn compactDropdown(src: std.builtin.SourceLocation, title: []const u8, entries: 
         .gravity_y = 0.5,
         .min_size_content = .height(if (task) 28 else 22),
         .font = theme.uiFont(if (task) .mono else .body, 12),
-        .padding = .{ .x = 7, .w = 7 },
-        .margin = .{ .w = if (task) 0 else 4 },
+        .padding = .{ .x = if (source) 4 else 7, .w = if (source) 4 else 7 },
+        .margin = .{ .x = if (source) 4 else 0, .w = if (task or source) 0 else 4 },
         .corners = if (task) .{ .tl = .round(5), .bl = .round(5) } else .all(4),
         .border = if (task) .{} else .all(1),
         .color_border = fill(theme.colors.border),
-        .color_fill = fill(if (task) theme.colors.raised else theme.colors.panel),
+        .color_fill = fill(if (source and choice.* != 0) theme.colors.accent_soft else if (task) theme.colors.raised else theme.colors.panel),
     });
     defer dropdown.deinit();
     // The native build disables TinyVG. Supply the caption here so DVUI's
@@ -3107,20 +3408,75 @@ fn compactDropdown(src: std.builtin.SourceLocation, title: []const u8, entries: 
         smallGlyph(@src(), .hammer, theme.colors.muted, 14);
         _ = dvui.spacer(@src(), .{ .min_size_content = .width(5) });
     }
-    dvui.labelNoFmt(@src(), entries[choice.*], .{}, .{
-        .font = theme.uiFont(if (task) .mono else .body, 12),
-        .role = .none,
-        .gravity_y = 0.5,
-        .padding = .{},
-        .margin = .{ .w = 6 },
-    });
-    smallGlyph(@src(), .down, theme.colors.muted, 10);
+    if (source) {
+        smallGlyph(@src(), .filter, if (choice.* == 0) theme.colors.muted else theme.colors.accent_text, 14);
+    } else {
+        dvui.labelNoFmt(@src(), entries[choice.*], .{}, .{
+            .font = theme.uiFont(if (task) .mono else .body, 12),
+            .role = .none,
+            .gravity_y = 0.5,
+            .padding = .{},
+            .margin = .{ .w = 6 },
+        });
+        smallGlyph(@src(), .down, theme.colors.muted, 10);
+    }
     caption.deinit();
     if (dropdown.dropped()) {
         for (entries, 0..) |entry, item| {
             if (dropdown.addChoiceLabel(entry)) choice.* = item;
         }
     }
+}
+
+fn compactQuery(src: std.builtin.SourceLocation, buffer: []u8, width: f32, name: []const u8, placeholder: []const u8, tab_index: u16) *dvui.TextEntryWidget {
+    const query = dvui.textEntry(src, .{
+        .text = .{ .buffer = buffer },
+        .placeholder = placeholder,
+    }, .{
+        .gravity_y = 0.5,
+        .min_size_content = .{ .w = width, .h = 16 },
+        .font = theme.uiFont(.body, 12),
+        .tab_index = tab_index,
+        .corners = .all(4),
+        .padding = .{ .x = 6, .w = 6, .y = 3, .h = 3 },
+        .margin = .{},
+        .color_fill = fill(theme.colors.editor),
+        .label = .{ .text = name },
+    });
+    drawShapedQuery(query);
+    return query;
+}
+
+fn editorIcon(src: std.builtin.SourceLocation, title: []const u8, icon: Icon, enabled: bool, rect_out: ?*dvui.Rect.Physical) bool {
+    var button: dvui.ButtonWidget = undefined;
+    button.init(src, .{ .grayed = !enabled }, .{
+        .label = .{ .text = title },
+        .tab_index = if (enabled) 2 else null,
+        .gravity_y = 0.5,
+        .min_size_content = .{ .w = 14, .h = 14 },
+        .padding = .all(5),
+        .corners = .all(4),
+        .border = .{},
+        .margin = .{ .x = 1 },
+        .background = enabled,
+        .color_fill = fill(theme.colors.editor),
+        .color_fill_hover = fill(theme.colors.hover),
+        .color_text = fill(theme.colors.muted),
+    });
+    if (enabled) {
+        button.processEvents();
+    } else if (button.data().accesskit_node()) |node| {
+        dvui.AccessKit.nodeSetDisabled(node);
+    }
+    button.drawBackground();
+    icons.draw(button.data().contentRectScale(), icon, button.style().color(.text));
+    if (enabled) button.drawFocus();
+    const hit = button.data().borderRectScale().r;
+    if (rect_out) |out| out.* = hit;
+    const clicked = enabled and button.clicked();
+    button.deinit();
+    dvui.tooltip(src, .{ .active_rect = hit, .position = .vertical }, "{s}", .{title}, .{ .id_extra = 1 });
+    return clicked;
 }
 
 fn chromeIcon(src: std.builtin.SourceLocation, title: []const u8, icon: Icon, index: u16) bool {
