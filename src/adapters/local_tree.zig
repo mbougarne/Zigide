@@ -72,6 +72,14 @@ pub const LocalTree = struct {
         return self.files.readAt(a, parent.dir, parent.leaf);
     }
 
+    pub fn createEmpty(self: *LocalTree, root: []const u8, relative: []const u8) !void {
+        if (!std.unicode.utf8ValidateSlice(relative)) return error.InvalidPath;
+        const parent = try self.fileParent(root, relative);
+        defer parent.dir.close(self.io);
+        const file = try parent.dir.createFile(self.io, parent.leaf, .{ .exclusive = true });
+        file.close(self.io);
+    }
+
     pub fn stamp(self: *LocalTree, root: []const u8, relative: []const u8) !ports.FileStamp {
         const parent = try self.fileParent(root, relative);
         defer parent.dir.close(self.io);
@@ -127,4 +135,12 @@ test "workspace tree reads Arabic paths and rejects traversal and symlink swaps"
     var file = try p.read(p.context, a, root, "مرحبا.zig");
     defer file.deinit();
     try std.testing.expectEqualStrings("// السَّلَام ١٢٣\n", file.bytes);
+    try tree.createEmpty(root, "جديد.zig");
+    try std.testing.expectError(error.PathAlreadyExists, tree.createEmpty(root, "جديد.zig"));
+    try std.testing.expectError(error.InvalidPath, tree.createEmpty(root, "../outside/new.zig"));
+    try std.testing.expectError(error.PathAlreadyExists, tree.createEmpty(root, "escaped.zig"));
+    if (tree.createEmpty(root, "escape/new.zig")) |_| return error.UnapprovedFileCreated else |_| {}
+    var created = try p.read(p.context, a, root, "جديد.zig");
+    defer created.deinit();
+    try std.testing.expectEqual(@as(usize, 0), created.bytes.len);
 }

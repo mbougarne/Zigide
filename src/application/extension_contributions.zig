@@ -271,6 +271,13 @@ pub const Manager = struct {
     task_owner: ?u64 = null,
     tasks: []const TaskOffer = &.{},
 
+    pub fn packageState(self: *const Manager, entry: *const discovery.Entry) ?sup.State {
+        for (self.owners) |owner| {
+            if (owner.entry == entry) return if (owner.worker) |worker| worker.state else null;
+        }
+        return null;
+    }
+
     pub fn install(self: *Manager, catalog: *const discovery.Catalog, roots: discovery.Roots) !void {
         if (self.storage != null) return error.ExtensionsAlreadyInstalled;
         self.generation = self.session.generation;

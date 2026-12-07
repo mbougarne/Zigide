@@ -28,7 +28,8 @@ pub const Choice = enum { cancel, save, discard };
 pub const BuildChoice = enum { cancel, saved, save };
 pub const Pick = enum { folder, file, zls };
 pub const WorkAction = enum { find, build, language, hover, format, problems, output, references, appearance, toggle_appearance, settings };
-const Panel = enum { problems, output, tasks, references, search, language };
+const Panel = enum { problems, output, tasks, references, language };
+const Sidebar = enum { explorer, search, extensions };
 const BreadcrumbTarget = struct { document: u64, length: usize };
 const PaletteMode = enum {
     files,
@@ -133,6 +134,13 @@ const BuildApproval = struct {
     timeout_seconds: u16,
     extension_task: ?[]const u8 = null,
 };
+pub const ExtensionRow = struct {
+    name: []const u8,
+    id: []const u8,
+    version: []const u8,
+    status: []const u8,
+};
+
 pub const Model = struct {
     workspace: ?[]const u8 = null,
     workspace_path: ?[]const u8 = null,
@@ -238,6 +246,15 @@ pub fn App(comptime Host: type) type {
         var palette_pending: ?struct { command: ui_mod.palette.Command, presented: bool = false } = null;
         var palette_message: ?[]const u8 = null;
         var panel: Panel = .output;
+        var sidebar: Sidebar = .explorer;
+        var welcome_open = false;
+        var welcome_active = false;
+        var new_file_open = false;
+        var new_file_focus = false;
+        var new_file_name: [256]u8 = @splat(0);
+        var new_file_error: ?[]const u8 = null;
+        var new_file_workspace: u64 = 0;
+        var refresh_explorer = false;
         var panel_maximized = false;
         var selected_task: usize = 0;
         var outline_query: [256]u8 = @splat(0);
@@ -393,7 +410,12 @@ pub fn App(comptime Host: type) type {
                         event.handled = true;
                     },
                     .key => |e| if (!event.handled and e.action == .down) {
-                        if (settings_open and e.code == .escape and !e.mod.command() and !e.mod.alt() and !e.mod.control() and !previous_choice_prompt) {
+                        if (new_file_open and !previous_choice_prompt) {
+                            if (e.code == .escape and !e.mod.command() and !e.mod.alt() and !e.mod.control()) {
+                                closeNewFile();
+                                event.handled = true;
+                            }
+                        } else if (settings_open and e.code == .escape and !e.mod.command() and !e.mod.alt() and !e.mod.control() and !previous_choice_prompt) {
                             closeSettings();
                             event.handled = true;
                         } else if (!e.mod.command() and !e.mod.alt() and !e.mod.control() and appearanceKey(e.code)) {
@@ -415,7 +437,7 @@ pub fn App(comptime Host: type) type {
                         } else if (find_open and foundEditorQueryFocus() and !previous_choice_prompt and !e.mod.command() and !e.mod.alt() and !e.mod.control() and e.mod.shift() and e.code == .enter) {
                             find_previous = true;
                             event.handled = true;
-                        } else if (!previous_choice_prompt and !palette_open and !settings_open and !inspectorDrawerOpen() and e.mod.command() and !e.mod.shift() and !e.mod.alt() and !e.mod.control() and e.code == .f and Host.cursor() != null) {
+                        } else if (!previous_choice_prompt and !palette_open and !settings_open and !welcome_active and !inspectorDrawerOpen() and e.mod.command() and !e.mod.shift() and !e.mod.alt() and !e.mod.control() and e.code == .f and Host.cursor() != null) {
                             openEditorFind();
                             event.handled = true;
                         } else if (inspectorDrawerOpen() and e.code == .escape and
@@ -426,6 +448,11 @@ pub fn App(comptime Host: type) type {
                         } else if (!previous_choice_prompt and Host.markedText().len == 0 and e.code == .escape and !e.mod.command() and !e.mod.alt() and !e.mod.control() and
                             (focus.region == .panel and (panel == .language or panel == .references) or focus.region == .editor) and Host.dismissLanguageFromKeyboard(focus.region == .editor))
                         {
+                            event.handled = true;
+                        } else if (!previous_choice_prompt and !palette_open and !settings_open and e.mod.command() and !e.mod.alt() and !e.mod.control() and e.mod.shift() and
+                            (e.code == .e or e.code == .x))
+                        {
+                            showSidebar(if (e.code == .e) .explorer else .extensions, false);
                             event.handled = true;
                         } else if (!previous_choice_prompt and !palette_open and e.mod.command() and !e.mod.alt() and !e.mod.control() and e.mod.shift() and e.code == .m) {
                             showPanel(.problems);
@@ -489,8 +516,7 @@ pub fn App(comptime Host: type) type {
             if (Host.takeWorkAction()) |action| {
                 switch (action) {
                     .find => {
-                        showPanel(.search);
-                        focus_search = true;
+                        showSidebar(.search, false);
                     },
                     .build => {
                         output_choice = 0;
@@ -739,6 +765,7 @@ pub fn App(comptime Host: type) type {
             const active_changed = model.active != observed_active;
             observed_active = model.active;
             if (active_changed) {
+                if (model.active != null) welcome_active = false;
                 @memset(&outline_query, 0);
                 outline_refresh = focus.inspector_visible;
                 find_cursor = null;
@@ -759,9 +786,13 @@ pub fn App(comptime Host: type) type {
             }
             drawTitle(model, window, layout.title);
             drawActivityRail(layout.rail);
-            if (layout.explorer.w > 0) drawExplorer(model, window, layout.explorer);
+            if (layout.explorer.w > 0) switch (sidebar) {
+                .explorer => drawExplorer(model, window, layout.explorer),
+                .search => drawSearchSidebar(model, layout.explorer),
+                .extensions => drawExtensions(layout.explorer),
+            };
             const drawer = layout.inspector != null and viewport.w < ui.inspector_breakpoint;
-            try drawEditor(model, window, layout.editor, !prompted and !palette_open and !settings_open and appearance_preview == null and !drawer);
+            try drawEditor(model, window, layout.editor, !prompted and !palette_open and !settings_open and !new_file_open and appearance_preview == null and !drawer);
             if (layout.panel) |rect| drawPanel(model, window, rect);
             drawStatus(model, layout.status);
             if (layout.inspector) |rect| drawInspector(model, rect, drawer);
@@ -777,6 +808,8 @@ pub fn App(comptime Host: type) type {
                 drawExtensionConsent(approval);
             } else if (model.extension_tasks.len != 0) {
                 drawExtensionTasks(model.extension_tasks, model.extension_task_source);
+            } else if (new_file_open) {
+                drawNewFile(model);
             } else if (palette_open) {
                 drawPalette(model);
             } else if (settings_open) {
@@ -796,6 +829,11 @@ pub fn App(comptime Host: type) type {
             build_prompt_visible = model.build_approval != null;
             extension_prompt_visible = extension_prompt;
             focus_problem = false;
+            if (refresh_explorer) {
+                refresh_explorer = false;
+                Host.treeRefresh();
+                dvui.refresh(null, @src(), null);
+            }
         }
 
         fn drawTitle(model: Model, window: *c.SDL_Window, rect: ui.Rect) void {
@@ -932,7 +970,7 @@ pub fn App(comptime Host: type) type {
                     if (model.build_running) Host.cancelBuild() else runTask(@enumFromInt(selected_task));
                 }
             }
-            if (chromeIcon(@src(), if (focus.explorer_visible) "Hide Explorer" else "Show Explorer", .sidebar, 1)) {
+            if (chromeIcon(@src(), if (focus.explorer_visible) "Hide Primary Sidebar" else "Show Primary Sidebar", .sidebar, 1)) {
                 focus.toggleExplorer();
                 move_focus = true;
                 dvui.refresh(null, @src(), null);
@@ -967,19 +1005,50 @@ pub fn App(comptime Host: type) type {
             return focus.inspector_visible and dvui.windowRect().w < ui.inspector_breakpoint;
         }
 
+        fn showSidebar(target: Sidebar, toggle: bool) void {
+            if (toggle and focus.explorer_visible and sidebar == target) {
+                focus.toggleExplorer();
+            } else {
+                sidebar = target;
+                focus.explorer_visible = true;
+                focus.region = .explorer;
+                focus_search = target == .search;
+            }
+            move_focus = true;
+            dvui.refresh(null, @src(), null);
+        }
+
         fn drawActivityRail(rect: ui.Rect) void {
             var rail = regionBox(@src(), "Workbench views", rect, theme.colors.chrome, .{ .y = 6, .h = 6 }, .{ .w = 1 });
             defer rail.deinit();
-            if (railButton(@src(), "Focus Explorer", .explorer, focus.explorer_visible)) {
-                focus.explorer_visible = true;
-                focus.region = .explorer;
-                move_focus = true;
-            }
-            if (railButton(@src(), "Search Workspace", .search, focus.panel_visible and panel == .search)) Host.workAction(.find);
-            if (railButton(@src(), "Show Problems", .problems, focus.panel_visible and panel == .problems)) Host.workAction(.problems);
-            if (railButton(@src(), "Show Output", .output, focus.panel_visible and panel == .output)) Host.workAction(.output);
+            if (railButton(@src(), "Explorer", .explorer, focus.explorer_visible and sidebar == .explorer)) showSidebar(.explorer, true);
+            if (railButton(@src(), "Search Workspace", .search, focus.explorer_visible and sidebar == .search)) showSidebar(.search, true);
+            if (railButton(@src(), "Extensions", .extensions, focus.explorer_visible and sidebar == .extensions)) showSidebar(.extensions, true);
             _ = dvui.spacer(@src(), .{ .expand = .vertical });
+            if (railButton(@src(), "Welcome and walkthrough", .book, welcome_active)) {
+                welcome_open = true;
+                welcome_active = true;
+                focus.region = .editor;
+                move_focus = true;
+                dvui.refresh(null, @src(), null);
+            }
             if (railButton(@src(), "Open Settings", .settings, settings_open)) openSettings();
+        }
+
+        fn sidebarTitle(comptime src: std.builtin.SourceLocation, title: []const u8) *dvui.BoxWidget {
+            const bar = dvui.box(src, .{ .dir = .horizontal }, .{
+                .expand = .horizontal,
+                .padding = .{ .x = 16, .w = 8 },
+                .min_size_content = .height(36),
+            });
+            dvui.labelNoFmt(@src(), title, .{}, .{
+                .gravity_y = 0.5,
+                .padding = .{},
+                .font = theme.uiFont(.heading, 11),
+                .color_text = fill(theme.colors.muted),
+            });
+            _ = dvui.spacer(@src(), .{ .expand = .horizontal });
+            return bar;
         }
 
         fn drawExplorer(model: Model, window: *c.SDL_Window, rect: ui.Rect) void {
@@ -987,22 +1056,21 @@ pub fn App(comptime Host: type) type {
             var box = regionBox(@src(), "Explorer", rect, theme.colors.sidebar, .{}, .{ .w = 1 });
             defer box.deinit();
             {
-                var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{
-                    .expand = .horizontal,
-                    .padding = .{ .x = 16, .w = 8 },
-                    .min_size_content = .height(36),
-                });
+                var bar = sidebarTitle(@src(), "EXPLORER");
                 defer bar.deinit();
-                dvui.labelNoFmt(@src(), "EXPLORER", .{}, .{
-                    .gravity_y = 0.5,
-                    .padding = .{},
-                    .font = theme.uiFont(.heading, 11),
-                    .color_text = fill(theme.colors.muted),
-                });
-                _ = dvui.spacer(@src(), .{ .expand = .horizontal });
-                var folder: dvui.WidgetData = undefined;
-                if (workbenchIcon(@src(), "Open Folder…", .folder_open, 1, theme.colors.sidebar, &folder)) pick(.folder, window);
-                anchors.set(.explorer, folder.id);
+                var first: dvui.WidgetData = undefined;
+                if (model.workspace == null) {
+                    if (workbenchIcon(@src(), "Open Folder…", .folder_open, 1, theme.colors.sidebar, &first)) pick(.folder, window);
+                } else {
+                    if (sidebarIcon(@src(), "New file", .plus, &first)) openNewFile(model);
+                    if (sidebarIcon(@src(), "Collapse folders", .collapse, null)) {
+                        Host.treeCollapse();
+                        reveal_crumb = null;
+                        dvui.refresh(null, @src(), null);
+                    }
+                    if (sidebarIcon(@src(), "Refresh Explorer", .refresh, null)) refresh_explorer = true;
+                }
+                anchors.set(.explorer, first.id);
             }
             var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .color_fill = fill(theme.colors.sidebar) });
             defer scroll.deinit();
@@ -1016,6 +1084,7 @@ pub fn App(comptime Host: type) type {
                         .selected = model.active == doc.id,
                     })) {
                         Host.activate(doc.id);
+                        welcome_active = false;
                         focus.region = .editor;
                         move_focus = true;
                     }
@@ -1041,6 +1110,7 @@ pub fn App(comptime Host: type) type {
                                     Host.treeToggle(row.id);
                                 } else {
                                     Host.treeOpen(row.id);
+                                    welcome_active = false;
                                     focus.region = .editor;
                                     move_focus = true;
                                 }
@@ -1068,10 +1138,134 @@ pub fn App(comptime Host: type) type {
             }
         }
 
+        fn openNewFile(model: Model) void {
+            if (model.workspace == null) return;
+            new_file_open = true;
+            new_file_focus = true;
+            new_file_workspace = model.workspace_generation;
+            new_file_error = null;
+            @memset(&new_file_name, 0);
+            dvui.refresh(null, @src(), null);
+        }
+
+        fn closeNewFile() void {
+            new_file_open = false;
+            dvui.focusSubwindow(dvui.currentWindow().data().id, null);
+            move_focus = true;
+            dvui.refresh(null, @src(), null);
+        }
+
+        fn drawNewFile(model: Model) void {
+            if (model.workspace == null or new_file_workspace != model.workspace_generation) return closeNewFile();
+            const parent = if (std.fs.path.isAbsolute(model.active_path)) "" else std.fs.path.dirname(model.active_path) orelse "";
+            var modal = dvui.floatingWindow(@src(), .{ .modal = true, .stay_above_parent_window = true }, .{
+                .min_size_content = .{ .w = 330, .h = 112 },
+                .label = .{ .text = "New file" },
+            });
+            defer modal.deinit();
+            heading("New file");
+            shapedLabel(@src(), if (parent.len == 0) model.workspace.? else parent, .{ .color_text = fill(theme.colors.muted) });
+            var name = dvui.textEntry(@src(), .{ .text = .{ .buffer = &new_file_name }, .placeholder = "File name" }, .{
+                .expand = .horizontal,
+                .tab_index = 1,
+                .label = .{ .text = "File name" },
+            });
+            drawShapedQuery(name);
+            if (new_file_focus) {
+                dvui.focusSubwindow(modal.data().id, null);
+                dvui.focusWidget(name.data().id, modal.data().id, null);
+                new_file_focus = false;
+            }
+            const entered = name.enter_pressed;
+            const filename = name.textGet();
+            name.deinit();
+            if (new_file_error) |message| statusLabel(@src(), message);
+            var actions = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
+            defer actions.deinit();
+            _ = dvui.spacer(@src(), .{ .expand = .horizontal });
+            if (dvui.button(@src(), "Cancel", .{}, .{ .tab_index = 2 })) {
+                closeNewFile();
+            } else if (dvui.button(@src(), "Create File", .{}, .{ .tab_index = 2 }) or entered) {
+                new_file_error = Host.treeCreate(parent, filename);
+                if (new_file_error == null) {
+                    welcome_active = false;
+                    refresh_explorer = true;
+                    focus.region = .editor;
+                    closeNewFile();
+                } else {
+                    new_file_focus = true;
+                    dvui.refresh(null, @src(), null);
+                }
+            }
+        }
+
+        fn drawWelcome(model: Model, window: *c.SDL_Window, width: f32) void {
+            var scroll = dvui.scrollArea(@src(), .{}, .{
+                .expand = .both,
+                .background = true,
+                .color_fill = fill(theme.colors.editor),
+                .corners = .square,
+            });
+            defer scroll.deinit();
+            var content = dvui.box(@src(), .{}, .{
+                .expand = .horizontal,
+                .padding = .all(if (width >= 580) 26 else 14),
+                .label = .{ .text = "Welcome" },
+                .role = .group,
+            });
+            defer content.deinit();
+            var hero = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = .{ .h = 16 } });
+            var mark = dvui.overlay(@src(), .{
+                .min_size_content = .{ .w = 30, .h = 30 },
+                .gravity_y = 0.5,
+                .padding = .all(7),
+                .corners = .all(8),
+                .background = true,
+                .color_fill = fill(theme.colors.accent),
+                .role = .none,
+            });
+            mark.drawBackground();
+            icons.draw(mark.data().contentRectScale(), .zig, fill(theme.colors.on_accent));
+            mark.deinit();
+            var title = dvui.box(@src(), .{}, .{ .padding = .{ .x = 12 } });
+            dvui.labelNoFmt(@src(), "Zigide", .{}, .{ .font = theme.uiFont(.heading, 26) });
+            dvui.labelNoFmt(@src(), "A local-first IDE for Zig, written in Zig.", .{}, .{ .font = theme.uiFont(.body, 13), .color_text = fill(theme.colors.muted) });
+            title.deinit();
+            hero.deinit();
+            var columns = dvui.box(@src(), .{ .dir = if (width >= 580) .horizontal else .vertical }, .{ .expand = .horizontal });
+            defer columns.deinit();
+            {
+                var start = dvui.box(@src(), .{}, .{ .expand = .horizontal, .padding = .{ .w = 12 } });
+                defer start.deinit();
+                heading("Start");
+                var first: dvui.WidgetData = undefined;
+                if (welcomeLink(@src(), "Open Folder…", .folder_open, &first)) pick(.folder, window);
+                anchors.set(.editor, first.id);
+                if (model.workspace != null and welcomeLink(@src(), "New File…", .plus, null)) openNewFile(model);
+                if (welcomeLink(@src(), "Go to File…", .explorer, null)) openPalette(.files);
+                if (welcomeLink(@src(), "Show All Commands", .command, null)) openPalette(.commands);
+                if (welcomeLink(@src(), "Open Settings", .settings, null)) openSettings();
+                if (welcomeLink(@src(), "Color Theme…", .appearance, null)) openAppearance();
+            }
+            {
+                var walkthrough = dvui.box(@src(), .{}, .{ .expand = .horizontal, .padding = .{ .y = if (width >= 580) 0 else 12 } });
+                defer walkthrough.deinit();
+                heading("Try the Zig work loop");
+                if (model.workspace == null) {
+                    statusLabel(@src(), "Open a workspace to build and navigate.");
+                } else {
+                    if (welcomeLink(@src(), "Run a build", .play, null)) runTask(.build);
+                    if (welcomeLink(@src(), "Review Problems", .problems, null)) showPanel(.problems);
+                    if (welcomeLink(@src(), "Search the workspace", .search, null)) showSidebar(.search, false);
+                }
+            }
+        }
+
         fn drawEditor(model: Model, window: *c.SDL_Window, rect: ui.Rect, allow_input: bool) !void {
             var box = regionBox(@src(), "Editor", rect, theme.colors.editor, .{}, .{});
             defer box.deinit();
             drawEditorTabs(model, window);
+            if (welcome_active) return drawWelcome(model, window, rect.w);
             if (Host.cursor()) |current| {
                 const is_zig = std.ascii.endsWithIgnoreCase(model.active_path, ".zig") or std.ascii.endsWithIgnoreCase(model.active_path, ".zon");
                 drawEditorToolbar(model, current, rect.w, is_zig);
@@ -1282,7 +1476,7 @@ pub fn App(comptime Host: type) type {
             });
             defer bar.deinit();
             var active: ?File = null;
-            if (model.files.len != 0) {
+            if (model.files.len != 0 or welcome_open) {
                 var tabs = dvui.tabs(@src(), .{}, .{
                     .expand = .both,
                     .tab_index = 2,
@@ -1291,7 +1485,7 @@ pub fn App(comptime Host: type) type {
                 });
                 defer tabs.deinit();
                 for (model.files) |doc| {
-                    const active_tab = model.active == doc.id;
+                    const active_tab = !welcome_active and model.active == doc.id;
                     if (active_tab) active = doc;
                     const state = if (doc.external) ", changed on disk" else if (doc.dirty) ", unsaved" else "";
                     var tab = tabs.addTab(active_tab, .{}, .{
@@ -1324,6 +1518,37 @@ pub fn App(comptime Host: type) type {
                     }
                     if (tab.clicked()) {
                         Host.activate(doc.id);
+                        welcome_active = false;
+                        focus.region = .editor;
+                        move_focus = true;
+                    }
+                }
+                if (welcome_open) {
+                    var tab = tabs.addTab(welcome_active, .{}, .{
+                        .id_extra = std.math.maxInt(usize),
+                        .label = .{ .text = "Welcome" },
+                        .padding = .{ .x = 12, .y = if (welcome_active) 0 else 2, .w = 10 },
+                        .margin = .{},
+                        .corners = .square,
+                        .border = if (welcome_active) .{ .y = 2 } else .{ .w = 1 },
+                        .min_size_content = .height(34),
+                        .color_fill = fill(if (welcome_active) theme.colors.editor else theme.colors.chrome),
+                        .color_border = fill(if (welcome_active) theme.colors.accent else theme.colors.border),
+                    });
+                    defer tab.deinit();
+                    var face = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_y = 0.5, .role = .none });
+                    const tint = if (welcome_active) theme.colors.text else theme.colors.muted;
+                    smallGlyph(@src(), .book, tint, 14);
+                    dvui.labelNoFmt(@src(), "Welcome", .{}, .{
+                        .padding = .{ .x = 6, .w = 4 },
+                        .font = theme.uiFont(.body, 13),
+                        .color_text = fill(tint),
+                        .gravity_y = 0.5,
+                        .role = .none,
+                    });
+                    face.deinit();
+                    if (tab.clicked()) {
+                        welcome_active = true;
                         focus.region = .editor;
                         move_focus = true;
                     }
@@ -1333,6 +1558,12 @@ pub fn App(comptime Host: type) type {
                 if (doc.external and dvui.button(@src(), "Reload…", .{}, .{ .tab_index = 2, .gravity_y = 0.5, .label = .{ .text = "Reload From Disk" } }))
                     Host.request(.{ .reload = doc.id });
                 if (chromeIcon(@src(), format("Close {s}", .{doc.name}), .close, 2)) Host.request(.{ .document = doc.id });
+            }
+            if (welcome_active and chromeIcon(@src(), "Close Welcome", .close, 2)) {
+                welcome_open = false;
+                welcome_active = false;
+                move_focus = true;
+                dvui.refresh(null, @src(), null);
             }
             var open_file: dvui.WidgetData = undefined;
             if (workbenchIcon(@src(), "Open File…", .document, 2, theme.colors.chrome, &open_file)) pick(.file, window);
@@ -1354,7 +1585,6 @@ pub fn App(comptime Host: type) type {
                 .output = "Output",
                 .tasks = "Tasks",
                 .references = "References",
-                .search = "Search",
                 .language = "Language Server",
             });
             const has_problem_tools = panel == .problems and model.workspace != null;
@@ -1452,7 +1682,6 @@ pub fn App(comptime Host: type) type {
                 build.deinit();
             }
             switch (panel) {
-                .search => drawSearch(model),
                 .problems => drawProblems(model),
                 .output => drawOutput(model),
                 .tasks => drawTasks(model),
@@ -1708,18 +1937,41 @@ pub fn App(comptime Host: type) type {
             dvui.refresh(null, @src(), null);
         }
 
-        fn drawSearch(model: Model) void {
+        fn drawSearchSidebar(model: Model, rect: ui.Rect) void {
+            var box = regionBox(@src(), "Search", rect, theme.colors.sidebar, .{}, .{ .w = 1 });
+            defer box.deinit();
+            var title = sidebarTitle(@src(), "SEARCH");
+            title.deinit();
+            var body = dvui.box(@src(), .{}, .{ .expand = .both, .padding = .{ .x = 8, .w = 8 } });
+            defer body.deinit();
+
+            var modes = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = .{ .h = 4 } });
+            for (std.enums.values(ui_mod.work_loop.SearchMode)) |mode| {
+                const chosen = mode == search_mode;
+                var data: dvui.WidgetData = undefined;
+                const names = mode == .filenames;
+                if (dvui.button(@src(), if (names) "Names" else "Text", .{}, .{
+                    .id_extra = @intFromEnum(mode),
+                    .tab_index = 1,
+                    .data_out = &data,
+                    .label = .{ .text = if (names) "Search filenames and paths" else "Search file contents" },
+                    .color_fill = fill(if (chosen) theme.colors.accent_soft else theme.colors.sidebar),
+                    .color_text = fill(if (chosen) theme.colors.accent_text else theme.colors.muted),
+                })) switchSearchMode(mode);
+                if (data.accesskit_node()) |node| dvui.AccessKit.nodeSetSelected(node, chosen);
+            }
+            modes.deinit();
+
             var controls = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
-            if (dvui.button(@src(), "Text", .{}, .{ .tab_index = 3, .color_fill = if (search_mode == .text) fill(theme.colors.accent_text) else null })) switchSearchMode(.text);
-            if (dvui.button(@src(), "Names", .{}, .{ .tab_index = 3, .color_fill = if (search_mode == .filenames) fill(theme.colors.accent_text) else null, .label = .{ .text = "Search filenames and paths" } })) switchSearchMode(.filenames);
-            const placeholder = if (search_mode == .filenames) "Search workspace filenames" else "Search saved workspace files";
+            const placeholder = if (search_mode == .filenames) "Search filenames" else "Search saved files";
             var query = dvui.textEntry(@src(), .{ .text = .{ .buffer = &search_query }, .placeholder = placeholder }, .{
                 .label = .{ .text = "Find in workspace" },
                 .expand = .horizontal,
-                .tab_index = 3,
+                .tab_index = 1,
             });
+            anchors.set(.explorer, query.data().id);
             if (focus_search) {
-                anchors.set(.panel, query.data().id);
+                focus.region = .explorer;
                 move_focus = true;
                 focus_search = false;
             }
@@ -1728,15 +1980,51 @@ pub fn App(comptime Host: type) type {
             const submit = query.enter_pressed;
             query.deinit();
             if (model.search_running) {
-                if (dvui.button(@src(), "Cancel Search", .{}, .{ .tab_index = 3 })) Host.cancelSearch();
-            }
-            if (model.workspace != null) {
-                if (dvui.button(@src(), "Find", .{}, .{ .tab_index = 3 }) or submit) Host.find(text, search_mode);
+                if (sidebarIcon(@src(), "Cancel Search", .stop, null)) Host.cancelSearch();
+            } else if (model.workspace != null) {
+                if (dvui.button(@src(), "Find", .{}, .{ .tab_index = 1 }) or submit) Host.find(text, search_mode);
             }
             controls.deinit();
             const another_mode = model.search_result_mode != null and model.search_result_mode != search_mode;
-            label(if (another_mode and !model.search_running) placeholder else model.search_status);
+            statusLabel(@src(), if (another_mode and !model.search_running) placeholder else model.search_status);
             if (!another_mode) drawLocations(model.matches);
+        }
+
+        fn drawExtensions(rect: ui.Rect) void {
+            var box = regionBox(@src(), "Extensions", rect, theme.colors.sidebar, .{}, .{ .w = 1 });
+            defer box.deinit();
+            var title = sidebarTitle(@src(), "EXTENSIONS");
+            var logs: dvui.WidgetData = undefined;
+            if (sidebarIcon(@src(), "Show Extension Output", .output, &logs)) {
+                output_choice = 2;
+                showPanel(.output);
+            }
+            anchors.set(.explorer, logs.id);
+            title.deinit();
+
+            var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .padding = .{ .x = 8, .w = 8 } });
+            defer scroll.deinit();
+            const extensions = Host.extensionRows(dvui.currentWindow().arena());
+            if (extensions.len == 0) statusLabel(@src(), "No local extensions found.");
+            for (extensions, 0..) |extension, index| {
+                var card = dvui.box(@src(), .{}, .{
+                    .id_extra = index,
+                    .expand = .horizontal,
+                    .padding = .all(8),
+                    .margin = .{ .h = 6 },
+                    .corners = .all(5),
+                    .border = .all(1),
+                    .label = .{ .text = extension.name },
+                    .role = .group,
+                });
+                defer card.deinit();
+                shapedLabel(@src(), short(extension.name, 25), .{ .font = theme.uiFont(.heading, 13) });
+                if (extension.id.len != 0) shapedLabel(@src(), short(extension.id, 29), .{
+                    .font = theme.uiFont(.mono, 11),
+                    .color_text = fill(theme.colors.muted),
+                });
+                statusLabel(@src(), if (extension.version.len == 0) extension.status else format("{s}  ·  {s}", .{ extension.version, extension.status }));
+            }
         }
 
         fn switchSearchMode(mode: ui_mod.work_loop.SearchMode) void {
@@ -1752,10 +2040,13 @@ pub fn App(comptime Host: type) type {
             var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both });
             defer scroll.deinit();
             for (locations, 0..) |location, i| {
-                const caption = if (location.filename) short(location.path, 120) else format("{s}:{d}:{d}  {s}", .{ short(location.path, 42), location.line, location.column, short(location.preview, 95) });
+                const basename = short(std.fs.path.basename(location.path), 23);
+                const caption = if (location.filename) basename else format("{s}:{d}", .{ basename, location.line });
+                const detail = short(if (location.filename) std.fs.path.dirname(location.path) orelse "" else location.preview, 29);
                 const name = if (location.filename) format("Open {s}", .{location.path}) else format("Open {s}, line {d}, byte {d}, {s}", .{ location.path, location.line, location.column, location.preview });
-                if (namedButtonWithFile(@src(), caption, .{ .id_extra = i, .expand = .horizontal, .tab_index = 3, .label = .{ .text = name } }, location.path)) {
+                if (namedButtonWithFile(@src(), caption, .{ .id_extra = i, .expand = .horizontal, .tab_index = 1, .label = .{ .text = name } }, location.path, detail)) {
                     if (Host.goTo(location)) {
+                        welcome_active = false;
                         editor.reveal = true;
                         focus.region = .editor;
                         move_focus = true;
@@ -2883,6 +3174,7 @@ pub fn App(comptime Host: type) type {
                 .line => |number| Host.goToLine(number),
             };
             if (success) {
+                welcome_active = false;
                 editor.reveal = true;
                 focus.region = .editor;
             }
@@ -3391,12 +3683,12 @@ fn explorerLabel(src: std.builtin.SourceLocation, text: []const u8, depth: u8, i
 }
 
 fn namedButton(src: std.builtin.SourceLocation, text: []const u8, opts: dvui.Options) bool {
-    return namedButtonWithFile(src, text, opts, null);
+    return namedButtonWithFile(src, text, opts, null, "");
 }
 
 const LabelDirection = enum { natural, file_name };
 
-fn namedButtonWithFile(src: std.builtin.SourceLocation, text: []const u8, opts: dvui.Options, file_path: ?[]const u8) bool {
+fn namedButtonWithFile(src: std.builtin.SourceLocation, text: []const u8, opts: dvui.Options, file_path: ?[]const u8, detail: []const u8) bool {
     if (file_path == null and opts.expand != .horizontal and !shaping.needsShaping(text)) return dvui.button(src, text, .{}, opts);
     var button: dvui.ButtonWidget = undefined;
     button.init(src, .{}, opts);
@@ -3408,7 +3700,15 @@ fn namedButtonWithFile(src: std.builtin.SourceLocation, text: []const u8, opts: 
         fileGlyph(@src(), path, file_icon_size);
         _ = dvui.spacer(@src(), .{ .min_size_content = .width(5) });
     }
-    shapedLabel(@src(), text, .{ .gravity_y = 0.5, .role = .none, .padding = .{}, .color_text = button.style().color(.text) });
+    var labels = dvui.box(@src(), .{}, .{ .gravity_y = 0.5, .role = .none });
+    shapedLabelWithDirection(@src(), text, .{ .role = .none, .padding = .{}, .color_text = button.style().color(.text) }, if (file_path == null) .natural else .file_name);
+    if (detail.len != 0) shapedLabel(@src(), detail, .{
+        .role = .none,
+        .padding = .{},
+        .font = theme.uiFont(.body, 11),
+        .color_text = fill(theme.colors.muted),
+    });
+    labels.deinit();
     row.deinit();
     button.drawFocus();
     return button.clicked();
@@ -3531,6 +3831,48 @@ fn workbenchIcon(src: std.builtin.SourceLocation, title: []const u8, icon: Icon,
     });
 }
 
+fn welcomeLink(src: std.builtin.SourceLocation, text: []const u8, icon: Icon, data: ?*dvui.WidgetData) bool {
+    var button: dvui.ButtonWidget = undefined;
+    button.init(src, .{}, .{
+        .data_out = data,
+        .expand = .horizontal,
+        .label = .{ .text = text },
+        .tab_index = 2,
+        .color_fill = fill(theme.colors.editor),
+        .color_fill_hover = fill(theme.colors.hover),
+        .color_text = fill(theme.colors.accent_text),
+        .padding = .{ .x = 5, .y = 4, .w = 5, .h = 4 },
+        .margin = .{},
+        .border = .{},
+    });
+    defer button.deinit();
+    button.processEvents();
+    button.drawBackground();
+    var face = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both, .role = .none });
+    smallGlyph(@src(), icon, theme.colors.accent_text, 16);
+    dvui.labelNoFmt(@src(), text, .{}, .{ .gravity_y = 0.5, .role = .none, .padding = .{ .x = 7 }, .color_text = fill(theme.colors.accent_text) });
+    face.deinit();
+    button.drawFocus();
+    return button.clicked();
+}
+
+fn sidebarIcon(src: std.builtin.SourceLocation, title: []const u8, icon: Icon, data: ?*dvui.WidgetData) bool {
+    return glyphButton(src, icon, .{
+        .label = .{ .text = title },
+        .data_out = data,
+        .tab_index = 1,
+        .gravity_y = 0.5,
+        .min_size_content = .{ .w = 14, .h = 14 },
+        .padding = .all(5),
+        .corners = .all(4),
+        .border = .{},
+        .margin = .{ .x = 1 },
+        .color_fill = fill(theme.colors.sidebar),
+        .color_fill_hover = fill(theme.colors.hover),
+        .color_text = fill(theme.colors.muted),
+    });
+}
+
 fn railButton(src: std.builtin.SourceLocation, title: []const u8, icon: Icon, active: bool) bool {
     var button: dvui.ButtonWidget = undefined;
     button.init(src, .{}, .{
@@ -3549,6 +3891,7 @@ fn railButton(src: std.builtin.SourceLocation, title: []const u8, icon: Icon, ac
     defer button.deinit();
     button.processEvents();
     button.drawBackground();
+    if (button.data().accesskit_node()) |node| dvui.AccessKit.nodeSetSelected(node, active);
     if (active) {
         const bounds = button.data().borderRectScale();
         const s = bounds.s;

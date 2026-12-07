@@ -95,6 +95,12 @@ pub const Explorer = struct {
         if (node.expanded and (node.state == .idle or (node.state == .failed and node.children.items.len == 0))) node.state = .loading;
     }
 
+    pub fn collapseFolders(self: *Explorer) void {
+        if (self.nodes.items.len == 0) return;
+        for (self.nodes.items[1..]) |*node| node.expanded = false;
+        self.restore_expanded.clearRetainingCapacity();
+    }
+
     pub fn relativeFile(self: *Explorer, id: usize) ?[]const u8 {
         const node = self.nodes.items[self.localIndex(id) orelse return null];
         return if (node.kind == .file) node.relative else null;
@@ -286,4 +292,13 @@ test "a rescan preserves expansion and widget identity while invalidating old fi
     const deleted = try tree.rows(arena.allocator());
     try std.testing.expectEqual(@as(usize, 2), deleted.len);
     try std.testing.expect(deleted[1].expanded and deleted[1].empty);
+
+    // Collapse during a refresh also clears expansion waiting to be restored.
+    try tree.refresh();
+    tree.collapseFolders();
+    tree.tick();
+    const collapsed = try tree.rows(arena.allocator());
+    try std.testing.expect(collapsed[0].expanded);
+    try std.testing.expect(!collapsed[1].expanded);
+    try std.testing.expect(!tree.loading());
 }

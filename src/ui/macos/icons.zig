@@ -5,6 +5,11 @@ const theme = @import("theme.zig");
 pub const Icon = enum {
     explorer,
     search,
+    extensions,
+    book,
+    plus,
+    collapse,
+    refresh,
     problems,
     error_circle,
     info,
@@ -53,6 +58,43 @@ pub fn draw(rect: dvui.RectScale, icon: Icon, color: dvui.ColorOrGradient) void 
         .search => {
             glyph.circle(11, 11, 6.5);
             glyph.line(&.{ .{ 16, 16 }, .{ 20.5, 20.5 } });
+        },
+        .extensions => {
+            glyph.roundedRect(3.5, 3.5, 7, 7, 1.5);
+            glyph.roundedRect(13.5, 13.5, 7, 7, 1.5);
+            glyph.roundedRect(3.5, 13.5, 7, 7, 1.5);
+            glyph.line(&.{ .{ 17, 3.5 }, .{ 17, 10.5 } });
+            glyph.line(&.{ .{ 13.5, 7 }, .{ 20.5, 7 } });
+        },
+        .book => {
+            var path: dvui.Path.Builder = .init(dvui.currentWindow().lifo());
+            defer path.deinit();
+            path.addQuadBezier(glyph.at(.{ 4.5, 5.5 }), glyph.at(.{ 4.5, 3.5 }), glyph.at(.{ 6.5, 3.5 }));
+            path.addPoint(glyph.at(.{ 19.5, 3.5 }));
+            path.addPoint(glyph.at(.{ 19.5, 17.5 }));
+            path.addQuadBezier(glyph.at(.{ 6.5, 17.5 }), glyph.at(.{ 4.5, 17.5 }), glyph.at(.{ 4.5, 19.5 }));
+            glyph.stroke(path.build(), true);
+            path.deinit();
+            path = .init(dvui.currentWindow().lifo());
+            path.addQuadBezier(glyph.at(.{ 4.5, 19.5 }), glyph.at(.{ 4.5, 21.5 }), glyph.at(.{ 6.5, 21.5 }));
+            path.addPoint(glyph.at(.{ 19.5, 21.5 }));
+            path.addPoint(glyph.at(.{ 19.5, 17.5 }));
+            glyph.stroke(path.build(), false);
+        },
+        .plus => {
+            glyph.line(&.{ .{ 12, 5 }, .{ 12, 19 } });
+            glyph.line(&.{ .{ 5, 12 }, .{ 19, 12 } });
+        },
+        .collapse => {
+            glyph.line(&.{ .{ 7, 9 }, .{ 12, 5 }, .{ 17, 9 } });
+            glyph.line(&.{ .{ 7, 15 }, .{ 12, 19 }, .{ 17, 15 } });
+        },
+        .refresh => {
+            var path: dvui.Path.Builder = .init(dvui.currentWindow().lifo());
+            defer path.deinit();
+            path.addArc(glyph.at(.{ 12, 12 }), 7.5 * glyph.scale, 5.5, 0, false);
+            glyph.stroke(path.build(), false);
+            glyph.line(&.{ .{ 19.5, 4.5 }, .{ 19.5, 8.5 }, .{ 15.5, 8.5 } });
         },
         .problems => {
             glyph.polygon(&.{ .{ 12, 3.5 }, .{ 21, 19.5 }, .{ 3, 19.5 } }, false);
@@ -370,7 +412,7 @@ const Glyph = struct {
         const top = self.at(.{ x, y });
         var path: dvui.Path.Builder = .init(dvui.currentWindow().lifo());
         defer path.deinit();
-        path.addRect(.{ .x = top.x, .y = top.y, .w = w * self.scale, .h = h * self.scale }, .all(radius * self.scale));
+        path.addRect(.{ .x = top.x, .y = top.y, .w = w * self.scale, .h = h * self.scale }, .round(radius * self.scale));
         self.stroke(path.build(), true);
     }
 

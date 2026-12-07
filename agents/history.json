@@ -3678,6 +3678,41 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "dc81fbbc-c1af-49f7-a1c9-8d798f6185be",
+      "timestamp": "2026-12-07T18:47:00Z",
+      "kind": "native-left-panel-parity",
+      "summary": "Ported the activity bar, Welcome tab, and the Explorer actions, with native Search and Extensions sidebars.",
+      "intentTags": [
+        "macOS",
+        "native-ui",
+        "Explorer",
+        "Arabic"
+      ],
+      "conversation": "conversations/2026-12-07-18-47-00-dc81fbbc-c1af-49f7-a1c9-8d798f6185be.md",
+      "research": "researches/2026-12-07-18-47-00-dc81fbbc-c1af-49f7-a1c9-8d798f6185be.md",
+      "commands": "commands/2026-12-07-18-47-00-dc81fbbc-c1af-49f7-a1c9-8d798f6185be.md",
+      "artifacts": [
+        "src/adapters/local_tree.zig",
+        "src/application/explorer.zig",
+        "src/ui/macos/shell.zig",
+        "tickets/native-ui-parity.md"
+      ],
+      "decisions": [
+        "Keep all three primary views in the activity bar and keep Problems and Output in the bottom panel",
+        "Use real local extension catalog state and the existing Output channel",
+        "Create workspace files exclusively using the rooted tree adapter"
+      ],
+      "verification": [
+        "Repository checks and Arabic ZLS and extension preflight passed",
+        "Native shell smoke and Arabic layout and rasterization tests passed",
+        "Verified Explorer actions, Welcome, keyboard view switching, Arabic filename and text search, result navigation, and real extension catalog entries on the Mac"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }
