@@ -18,7 +18,7 @@ const Script = struct {
     }
 
     fn frame(self: *Script, after: usize, payload: anytype) !void {
-        const body = try std.json.Stringify.valueAlloc(self.a, payload, .{});
+        const body = try std.json.Stringify.valueAlloc(self.a, payload, .{ .emit_null_optional_fields = false });
         defer self.a.free(body);
         try self.raw(after, body);
     }
@@ -30,6 +30,7 @@ const Script = struct {
     }
 
     fn initialize(self: *Script, options: sdk.Options, offered: []const []const u8, version: sdk.Protocol) !void {
+        const Metadata = struct { @"x-origin": []const u8 };
         try self.request(0, 1, "initialize", .{
             .ide = .{ .name = "Zigide", .version = "0.0.0" },
             .protocol = version,
@@ -39,6 +40,7 @@ const Script = struct {
             .offered = offered,
             .roots = .{.{ .id = doc.root, .name = "مشروع" }},
             .limits = sdk.limits,
+            .metadata = if (version.minor > wire.supported.minor) @as(?Metadata, .{ .@"x-origin" = "توافق" }) else null,
         });
     }
 

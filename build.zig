@@ -257,13 +257,28 @@ pub fn build(b: *std.Build) void {
     integration_module.addImport("ports", modules.get("ports").?);
     integration_module.addImport("workspace", modules.get("workspace").?);
     integration_module.addAnonymousImport("arabic_sample", .{ .root_source_file = b.path("tests/fixtures/zig-work-loop/src/نص.zig") });
-    integration_module.addAnonymousImport("extension_fixtures", .{ .root_source_file = b.path("extensions/v1/fixtures.json") });
-    integration_module.addAnonymousImport("example_command_manifest", .{ .root_source_file = b.path("extensions/examples/command/zigide-extension.json") });
-    integration_module.addAnonymousImport("example_arabic_manifest", .{ .root_source_file = b.path("extensions/examples/arabic-diagnostics/zigide-extension.json") });
     const integration_tests = b.addTest(.{ .root_module = integration_module });
     const run_integration_tests = b.addRunArtifact(integration_tests);
     run_integration_tests.setCwd(b.path("."));
     run_integration_tests.step.dependOn(&zigide.step);
+
+    const extension_compatibility = b.createModule(.{
+        .root_source_file = b.path("tests/extension_compatibility.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    for ([_][]const u8{ "adapters", "application", "commands", "foundation", "ports" }) |name| {
+        extension_compatibility.addImport(name, modules.get(name).?);
+    }
+    extension_compatibility.addOptions("build_options", integration_options);
+    extension_compatibility.addAnonymousImport("arabic_sample", .{ .root_source_file = b.path("tests/fixtures/zig-work-loop/src/نص.zig") });
+    extension_compatibility.addAnonymousImport("extension_fixtures", .{ .root_source_file = b.path("extensions/v1/fixtures.json") });
+    extension_compatibility.addAnonymousImport("example_command_manifest", .{ .root_source_file = b.path("extensions/examples/command/zigide-extension.json") });
+    extension_compatibility.addAnonymousImport("example_arabic_manifest", .{ .root_source_file = b.path("extensions/examples/arabic-diagnostics/zigide-extension.json") });
+    const run_extension_live = b.addRunArtifact(b.addTest(.{ .name = "extension-v1.0-compatibility", .root_module = extension_compatibility }));
+    run_extension_live.setCwd(b.path("."));
+    const extension_compatibility_step = b.step("extension-compatibility-test", "Run v1.0 manifest, worker, resource-limit and cleanup fixtures");
+    extension_compatibility_step.dependOn(&run_extension_live.step);
 
     const file_io_module = b.createModule(.{ .root_source_file = b.path("tests/safe_file_io.zig"), .target = target, .optimize = optimize });
     for ([_][]const u8{ "application", "adapters", "ports", "workspace" }) |name| file_io_module.addImport(name, modules.get(name).?);
@@ -314,6 +329,7 @@ pub fn build(b: *std.Build) void {
 
     const integration_test_step = b.step("integration-test", "Run product integration tests");
     integration_test_step.dependOn(&run_integration_tests.step);
+    integration_test_step.dependOn(&run_extension_live.step);
     integration_test_step.dependOn(&run_file_io_tests.step);
     integration_test_step.dependOn(&run_configuration_tests.step);
     integration_test_step.dependOn(&run_recovery_tests.step);
@@ -324,6 +340,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_unit_tests.step);
     test_step.dependOn(&run_shell_tests.step);
     test_step.dependOn(&run_integration_tests.step);
+    test_step.dependOn(&run_extension_live.step);
     test_step.dependOn(&forbidden_import.step);
     test_step.dependOn(&mixed_ids.step);
     test_step.dependOn(&run_foundation_tests.step);
@@ -386,7 +403,7 @@ pub fn build(b: *std.Build) void {
     sdk_tests.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = extension_sdk.module("framing") })).step);
     test_step.dependOn(sdk_tests);
     const extension_preflight = b.step("extension-preflight", "Check the extension SDK, live examples, and the Arabic Zig/ZLS regression baseline");
-    extension_preflight.dependOn(sdk_tests);
+    extension_preflight.dependOn(extension_compatibility_step);
     extension_preflight.dependOn(&run_integration_tests.step);
     extension_preflight.dependOn(&run_spike.step);
     extension_preflight.dependOn(&run_arabic.step);
@@ -404,8 +421,24 @@ pub fn build(b: *std.Build) void {
     extension_spec.addAnonymousImport("extension_arabic_source", .{ .root_source_file = b.path("tests/fixtures/zig-work-loop/src/نص.zig") });
     const run_extension_spec = b.addRunArtifact(b.addTest(.{ .root_module = extension_spec }));
     b.step("extension-spec-test", "Check the published RPC, negotiation and Arabic protocol fixtures").dependOn(&run_extension_spec.step);
-    extension_preflight.dependOn(&run_extension_spec.step);
+    extension_compatibility_step.dependOn(sdk_tests);
+    extension_compatibility_step.dependOn(&run_extension_spec.step);
     test_step.dependOn(&run_extension_spec.step);
+
+    const run_extension_fuzz = b.addRunArtifact(b.addTest(.{
+        .name = "extension-v1.0-fuzz",
+        .root_module = modules.get("application").?,
+        .filters = &.{"ZIT-187"},
+    }));
+    const run_framing_fuzz = b.addRunArtifact(b.addTest(.{
+        .name = "extension-shared-framing-fuzz",
+        .root_module = integration_module,
+        .filters = &.{ "coverage-guided framing and dispatch fuzz entry", "retained framing regressions under every chunk size" },
+    }));
+    const extension_fuzz_step = b.step("extension-fuzz-test", "Replay and fuzz the extension manifest, shared framing, and supervisor dispatch corpora");
+    extension_fuzz_step.dependOn(&run_extension_fuzz.step);
+    extension_fuzz_step.dependOn(&run_framing_fuzz.step);
+    extension_compatibility_step.dependOn(extension_fuzz_step);
 
     const benchmark_module = b.createModule(.{ .root_source_file = b.path("tools/text_benchmark.zig"), .target = target, .optimize = optimize });
     benchmark_module.addImport("text", modules.get("text").?);
