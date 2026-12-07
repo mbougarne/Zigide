@@ -60,6 +60,7 @@ fn print(raw: *anyopaque, action: config_commands.Action, configuration: *const 
                 switch (effective.value) {
                     .integer => |value| try writer.print("{d}", .{value}),
                     .boolean => |value| try writer.print("{s}", .{if (value) "true" else "false"}),
+                    .file_icon_theme => |choice| try writer.print("{s}", .{@tagName(choice)}),
                 }
                 try writer.print(" ({s})\n", .{@tagName(effective.source)});
             }

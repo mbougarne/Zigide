@@ -402,3 +402,7 @@ This is the canonical flat index of every Zigide ticket. Each entry links to its
 | [ZIT-214](preview-readiness-and-audit.md#zit-214-audit-public-ai-records-for-privacy-and-ip) | Audit Public AI Records for Privacy and IP | Review public prompts, outputs, screenshots, paths, and claims for secrets, personal data, proprietary instructions, copyrighted material, and fabricated internals. |
 | [ZIT-215](preview-readiness-and-audit.md#zit-215-scan-source-and-artifacts-for-secrets-and-local-leakage) | Scan Source and Artifacts for Secrets and Local Leakage | Scan source, Git history, logs, screenshots, bundle, archive, and generated metadata for secrets, credentials, personal paths, and debug leakage. |
 | [ZIT-216](preview-readiness-and-audit.md#zit-216-publish-release-notes-and-final-audit-sign-off) | Publish Release Notes and Final Audit Sign-Off | Publish exact platform/tool assumptions, integrity/signing state, compatibility, security boundaries, known limitations, evidence, and all accepted exceptions. |
+
+### [Native UI Parity](native-ui-parity.md)
+
+The maintainer prioritized this phase before resuming preview qualification. Use the HTML prototype as the reference for native layout, states, and controls, with the Arabic workspace as a Mac verification fixture.
