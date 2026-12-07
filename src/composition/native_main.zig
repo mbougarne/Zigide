@@ -698,7 +698,7 @@ var state: State = undefined;
 
 pub fn main(init: std.process.Init) !u8 {
     const args = init.minimal.args.toSlice(init.arena.allocator()) catch return shell.launchError("Close other apps to free memory, then open Zigide again.");
-    const smoke_mode = args.len == 2 and std.mem.eql(u8, args[1], "--smoke");
+    const smoke_mode = !@import("project").release_native and args.len == 2 and std.mem.eql(u8, args[1], "--smoke");
     const folder_mode = args.len == 3 and std.mem.eql(u8, args[1], "--workspace");
     if (args.len > 2 and !folder_mode) return shell.launchError("Open Zigide with one file or use --workspace with one folder.");
     state.init(init, smoke_mode) catch |err| {

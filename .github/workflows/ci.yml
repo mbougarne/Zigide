@@ -102,3 +102,40 @@ jobs:
           retention-days: 7
           name: zigide-ui-candidates-${{ github.sha }}
           path: zig-out/ui-spike/*.zip
+
+  macos-release:
+    name: macOS release build and archive integrity
+    runs-on: macos-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+      - name: Install release build tools
+        run: brew install cmake pkgconf librsvg
+      - name: Build and verify the preview archive
+        run: zig build macos-release -j2
+      - name: Reject an altered archive
+        run: |
+          set -eu
+          candidate=$(mktemp -d)
+          cp zig-out/macos-release/*.zip zig-out/macos-release/SHA256SUMS "$candidate/"
+          set -- "$candidate/"*.zip
+          printf 'corruption fixture' >> "$1"
+          if zig build macos-release -- verify "$candidate" > "$candidate/result.log" 2>&1; then
+            echo "The changed archive was accepted"
+            exit 1
+          fi
+          if ! /usr/bin/grep -Fq 'ArchiveChecksumMismatch' "$candidate/result.log"; then
+            cat "$candidate/result.log"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          retention-days: 7
+          if-no-files-found: error
+          name: zigide-macos-preview-${{ github.sha }}
+          path: |
+            zig-out/macos-release/*.zip
+            zig-out/macos-release/SHA256SUMS
+            zig-out/macos-release/BUNDLE-SHA256SUMS
+            zig-out/macos-release/BUILD-INFO.txt

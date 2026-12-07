@@ -1,0 +1,436 @@
+const std = @import("std");
+const options = @import("release_options");
+const Io = std.Io;
+const cwd = Io.Dir.cwd();
+const allocPrint = std.fmt.allocPrint;
+const join = std.fs.path.join;
+const eql = std.mem.eql;
+
+const app = "Zigide.app";
+const contents = app ++ "/Contents/";
+const exe = contents ++ "MacOS/zigide-native";
+const sdl = contents ++ "Frameworks/libSDL3.0.dylib";
+const plist = contents ++ "Info.plist";
+const resources = contents ++ "Resources/";
+const archive_name = "Zigide-" ++ options.version ++ "-macos-arm64.zip";
+const bundle_sums = "BUNDLE-SHA256SUMS";
+const archive_sums = "SHA256SUMS";
+const minimum_macos = "14.0";
+const default_output = "zig-out/macos-release";
+
+const sdl_name = "SDL3-3.4.14.tar.gz";
+const sdl_url = "https://github.com/libsdl-org/SDL/releases/download/release-3.4.14/" ++ sdl_name;
+const sdl_sha = "30d4aa2b3037718142b32dffd4e72f917ebb6cc5227150e7bb9c45efb2153aeb";
+const accesskit_url = "https://github.com/AccessKit/accesskit-c/releases/download/0.23.0/accesskit-c-0.23.0.zip";
+const accesskit_hash = "N-V-__8AAEFGZhErLHq9UH3Pw21WPLBLfjYaqLIboPjbQHTB";
+const dvui_notices = [_][]const u8{
+    "LICENSE",
+    "src/fonts/Aleo/OFL.txt",
+    "src/fonts/OpenDyslexic/OFL.txt",
+    "src/fonts/OpenDyslexic/OFL-FAQ.txt",
+    "src/fonts/PS_Interceptor/OFL.txt",
+    "src/fonts/Pixelify_Sans/OFL.txt",
+    "src/fonts/bitstream-vera/COPYRIGHT.TXT",
+    "src/fonts/hack/LICENSE",
+};
+const accesskit_notices = [_][]const u8{ "LICENSE-APACHE", "LICENSE-MIT", "LICENSE.chromium" };
+const icon_sizes = [_]u16{ 16, 32, 128, 256, 512 };
+extern "c" fn renamex_np(old: [*:0]const u8, new: [*:0]const u8, flags: c_uint) c_int;
+
+const Context = struct {
+    io: Io,
+    a: std.mem.Allocator,
+    zig: []const u8,
+    env: std.process.Environ.Map,
+
+    fn run(ctx: Context, args: []const []const u8, directory: std.process.Child.Cwd) ![]const u8 {
+        const result = try std.process.run(ctx.a, ctx.io, .{
+            .argv = args,
+            .cwd = directory,
+            .environ_map = &ctx.env,
+            .stdout_limit = .limited(2 * 1024 * 1024),
+            .stderr_limit = .limited(2 * 1024 * 1024),
+        });
+        if (result.term != .exited or result.term.exited != 0) {
+            std.log.err("{s} failed ({any})\n{s}{s}", .{ args[0], result.term, result.stdout, result.stderr });
+            return error.ReleaseCommandFailed;
+        }
+        return std.mem.trim(u8, result.stdout, " \r\n\t");
+    }
+
+    fn command(ctx: Context, args: []const []const u8) !void {
+        _ = try ctx.run(args, .inherit);
+    }
+
+    fn copy(ctx: Context, from: []const u8, to: []const u8, mode: std.posix.mode_t) !void {
+        try cwd.copyFile(from, cwd, to, ctx.io, .{ .permissions = .fromMode(mode), .make_path = true, .replace = false });
+    }
+};
+
+pub fn main(init: std.process.Init) !void {
+    const a = init.arena.allocator();
+    const args = try init.minimal.args.toSlice(a);
+    var ctx: Context = .{ .a = a, .io = init.io, .zig = args[1], .env = try init.environ_map.clone(a) };
+    try ctx.env.put("TZ", "UTC");
+    try ctx.env.put("LC_ALL", "C");
+    const root = try std.process.currentPathAlloc(init.io, a);
+    if (args.len >= 3 and eql(u8, args[2], "verify")) {
+        if (args.len != 4) return error.ExpectedReleaseDirectory;
+        try verify(ctx, try std.fs.path.resolve(a, &.{ root, args[3] }));
+    } else if (args.len == 2 or args.len == 3) {
+        const out = try std.fs.path.resolve(a, &.{ root, if (args.len == 3) args[2] else default_output });
+        try buildRelease(ctx, root, out);
+    } else {
+        std.log.err("usage: zig build macos-release -- [output-directory | verify output-directory]", .{});
+        return error.InvalidReleaseArguments;
+    }
+}
+
+fn buildRelease(ctx: Context, root: []const u8, output: []const u8) !void {
+    if (!eql(u8, try ctx.run(&.{ ctx.zig, "version" }, .inherit), options.zig_version)) return error.UnpinnedZigVersion;
+    if (cwd.access(ctx.io, output, .{})) |_| {
+        return error.OutputAlreadyExists;
+    } else |err| switch (err) {
+        error.FileNotFound => {},
+        else => return err,
+    }
+    const output_parent = std.fs.path.dirname(output) orelse return error.InvalidOutputDirectory;
+    const work_parent = try join(ctx.a, &.{ root, ".zig-cache" });
+    const work = try createTemporary(ctx, work_parent);
+    defer cwd.deleteTree(ctx.io, work) catch {};
+    const staging = try createTemporary(ctx, output_parent);
+    defer cwd.deleteTree(ctx.io, staging) catch {};
+    const downloads = try join(ctx.a, &.{ work, "downloads" });
+    const packages = try join(ctx.a, &.{ work, "packages" });
+    try cwd.createDirPath(ctx.io, downloads);
+    try cwd.createDirPath(ctx.io, packages);
+
+    std.debug.print("Preparing pinned DVUI, AccessKit and SDL3 inputs\n", .{});
+    try fetchPackage(ctx, packages, try join(ctx.a, &.{ downloads, "dvui.tar.gz" }), options.dvui_url, options.dvui_hash);
+    try fetchPackage(ctx, packages, try join(ctx.a, &.{ downloads, "accesskit.zip" }), accesskit_url, accesskit_hash);
+    const sdk = try ctx.run(&.{ "/usr/bin/xcrun", "--sdk", "macosx", "--show-sdk-path" }, .inherit);
+    const sdl_source = try prepareSdl(ctx, work, downloads, sdk);
+    const prefix = try join(ctx.a, &.{ work, "zig-prefix" });
+    var build_ctx = ctx;
+    build_ctx.env = try ctx.env.clone(ctx.a);
+    try build_ctx.env.put("PKG_CONFIG_LIBDIR", try join(ctx.a, &.{ work, "sdl-install/lib/pkgconfig" }));
+    _ = build_ctx.env.swapRemove("PKG_CONFIG_PATH");
+    _ = build_ctx.env.swapRemove("PKG_CONFIG_SYSROOT_DIR");
+    const zig_cache = try join(ctx.a, &.{ work, "zig-cache" });
+    std.debug.print("Building the macOS arm64 native application\n", .{});
+    try build_ctx.command(&.{
+        ctx.zig,                                    "build",                                           "native-shell",
+        "-Dnative-shell",                           "-Drelease-native",                                "-Doptimize=ReleaseSafe",
+        "-Dtarget=aarch64-macos." ++ minimum_macos, try allocPrint(ctx.a, "-Dnative-sdk={s}", .{sdk}), "--system",
+        packages,                                   "-fsys=sdl3",                                      "-fno-sys=accesskit",
+        "--prefix",                                 prefix,                                            "--global-cache-dir",
+        zig_cache,                                  "-j2",                                             "--summary",
+        "all",
+    });
+
+    std.debug.print("Assembling, auditing and sealing the preview bundle\n", .{});
+    try assemble(ctx, staging, work, packages, prefix, sdl_source);
+    const paths = try bundlePaths(ctx, staging);
+    try normalizeArchiveFiles(ctx, staging, paths);
+    const zip_path = try join(ctx.a, &.{ staging, archive_name });
+    var zip_args: std.ArrayList([]const u8) = .empty;
+    try zip_args.appendSlice(ctx.a, &.{ "/usr/bin/zip", "-q", "-X", zip_path });
+    try zip_args.appendSlice(ctx.a, paths);
+    _ = try ctx.run(zip_args.items, .{ .path = staging });
+    try write(ctx, staging, bundle_sums, try inventory(ctx, staging, paths));
+    try write(ctx, staging, archive_sums, try checksumLine(ctx, staging, archive_name));
+    try buildInfo(ctx, staging);
+    try verify(ctx, staging);
+    try publishDirectory(ctx.a, staging, output);
+    std.debug.print("Release output: {s}\n", .{output});
+}
+
+fn publishDirectory(allocator: std.mem.Allocator, staging: []const u8, output: []const u8) !void {
+    // Zig's non-replacing rename falls back to hard links on macOS. Use the
+    // native non-replacing directory rename to publish the verified output.
+    const source = try allocator.dupeZ(u8, staging);
+    const destination = try allocator.dupeZ(u8, output);
+    const rename_excl = 0x00000004;
+    switch (std.posix.errno(renamex_np(source, destination, rename_excl))) {
+        .SUCCESS => {},
+        .EXIST => return error.OutputAlreadyExists,
+        else => |err| return std.posix.unexpectedErrno(err),
+    }
+}
+
+fn createTemporary(ctx: Context, parent: []const u8) ![]const u8 {
+    try cwd.createDirPath(ctx.io, parent);
+    var nonce: [12]u8 = undefined;
+    ctx.io.random(&nonce);
+    const name = try allocPrint(ctx.a, ".zigide-release-{s}", .{std.fmt.bytesToHex(nonce, .lower)});
+    const path = try join(ctx.a, &.{ parent, name });
+    try Io.Dir.createDirAbsolute(ctx.io, path, .fromMode(0o700));
+    return path;
+}
+
+fn fetch(ctx: Context, url: []const u8, path: []const u8) !void {
+    try ctx.command(&.{ "/usr/bin/curl", "--fail", "--silent", "--show-error", "--location", "--retry", "2", "--max-time", "120", "--output", path, url });
+}
+
+fn fetchPackage(ctx: Context, packages: []const u8, path: []const u8, url: []const u8, hash: []const u8) !void {
+    try fetch(ctx, url, path);
+    // Zig hashes the canonical file tree. The system package directory then
+    // consumes the same canonical archive that Zig verified.
+    const cache = try join(ctx.a, &.{ std.fs.path.dirname(path).?, "fetch-cache" });
+    try cwd.createDirPath(ctx.io, try join(ctx.a, &.{ cache, "tmp" }));
+    const actual = try ctx.run(&.{ ctx.zig, "fetch", "--global-cache-dir", cache, path }, .inherit);
+    if (!eql(u8, actual, hash)) return error.NativePackageHashMismatch;
+    const tar_name = try allocPrint(ctx.a, "{s}.tar.gz", .{hash});
+    const tar = try join(ctx.a, &.{ cache, "p", tar_name });
+    const dest = try join(ctx.a, &.{ packages, hash });
+    try cwd.createDirPath(ctx.io, dest);
+    try unpackTar(ctx, tar, dest);
+}
+
+fn unpackTar(ctx: Context, archive: []const u8, directory: []const u8) !void {
+    // Only called on archives whose expected content hashes were verified.
+    try ctx.command(&.{ "/usr/bin/tar", "-xf", archive, "--strip-components", "1", "-C", directory });
+}
+
+fn prepareSdl(ctx: Context, work: []const u8, downloads: []const u8, sdk: []const u8) ![]const u8 {
+    const input = try join(ctx.a, &.{ downloads, sdl_name });
+    try fetch(ctx, sdl_url, input);
+    const digest = std.fmt.bytesToHex(try digestFile(ctx, input), .lower);
+    if (!eql(u8, &digest, sdl_sha)) return error.SdlSourceHashMismatch;
+    const source = try join(ctx.a, &.{ work, "sdl-source" });
+    try cwd.createDirPath(ctx.io, source);
+    try unpackTar(ctx, input, source);
+    const build = try join(ctx.a, &.{ work, "sdl-build" });
+    const install = try join(ctx.a, &.{ work, "sdl-install" });
+    const clang = try ctx.run(&.{ "/usr/bin/xcrun", "--find", "clang" }, .inherit);
+    try ctx.command(&.{
+        "cmake",                                                   "-S",                                                            source,                                                   "-B",                                                                          build,
+        try allocPrint(ctx.a, "-DCMAKE_C_COMPILER={s}", .{clang}), try allocPrint(ctx.a, "-DCMAKE_OBJC_COMPILER={s}", .{clang}),    try allocPrint(ctx.a, "-DCMAKE_OSX_SYSROOT={s}", .{sdk}), "-DCMAKE_BUILD_TYPE=Release",                                                  "-DCMAKE_OSX_ARCHITECTURES=arm64",
+        "-DCMAKE_OSX_DEPLOYMENT_TARGET=" ++ minimum_macos,         try allocPrint(ctx.a, "-DCMAKE_INSTALL_PREFIX={s}", .{install}), "-DSDL_SHARED=ON",                                        "-DSDL_STATIC=OFF",                                                            "-DSDL_TESTS=OFF",
+        "-DSDL_EXAMPLES=OFF",                                      "-DSDL_TEST_LIBRARY=OFF",                                        "-DSDL_RPATH=OFF",                                        try allocPrint(ctx.a, "-DCMAKE_C_FLAGS=-ffile-prefix-map={s}=SDL", .{source}), try allocPrint(ctx.a, "-DCMAKE_OBJC_FLAGS=-ffile-prefix-map={s}=SDL", .{source}),
+    });
+    try ctx.command(&.{ "cmake", "--build", build, "--parallel", "4" });
+    try ctx.command(&.{ "cmake", "--install", build, "--prefix", install });
+    return source;
+}
+
+fn assemble(ctx: Context, stage: []const u8, work: []const u8, packages: []const u8, prefix: []const u8, sdl_source: []const u8) !void {
+    const exe_path = try join(ctx.a, &.{ stage, exe });
+    const sdl_path = try join(ctx.a, &.{ stage, sdl });
+    const plist_path = try join(ctx.a, &.{ stage, plist });
+    try ctx.copy(try join(ctx.a, &.{ prefix, "bin/zigide-native" }), exe_path, 0o755);
+    try ctx.copy(try join(ctx.a, &.{ work, "sdl-install/lib/libSDL3.0.dylib" }), sdl_path, 0o755);
+    try ctx.copy("src/ui/macos/Info.plist", plist_path, 0o644);
+    try ctx.copy("LICENSE", try join(ctx.a, &.{ stage, resources ++ "LICENSE" }), 0o644);
+    try ctx.command(&.{ "/usr/bin/plutil", "-replace", "CFBundleShortVersionString", "-string", options.version, plist_path });
+    try ctx.command(&.{ "/usr/bin/plutil", "-insert", "CFBundleIconFile", "-string", "Zigide.icns", plist_path });
+    try ctx.command(&.{ "/usr/bin/plutil", "-lint", plist_path });
+    try createIcon(ctx, stage, work);
+    try copyNotices(ctx, stage, try join(ctx.a, &.{ packages, options.dvui_hash }), "DVUI", &dvui_notices);
+    try copyNotices(ctx, stage, try join(ctx.a, &.{ packages, accesskit_hash }), "AccessKit", &accesskit_notices);
+    try copyNotices(ctx, stage, sdl_source, "SDL3", &.{"LICENSE.txt"});
+    try relocate(ctx, exe_path, sdl_path);
+    try ctx.command(&.{ "/usr/bin/strip", "-S", "-x", sdl_path });
+    try normalizeAccessKitLocations(ctx, exe_path);
+    try auditBinary(ctx, exe_path, try std.process.currentPathAlloc(ctx.io, ctx.a));
+    try auditBinary(ctx, sdl_path, work);
+    try ctx.command(&.{ "/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", sdl_path });
+    try ctx.command(&.{ "/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", try join(ctx.a, &.{ stage, app }) });
+}
+
+fn createIcon(ctx: Context, stage: []const u8, work: []const u8) !void {
+    const iconset = try join(ctx.a, &.{ work, "Zigide.iconset" });
+    try cwd.createDirPath(ctx.io, iconset);
+    for (icon_sizes) |size| {
+        for ([_]u16{ 1, 2 }) |scale| {
+            const pixels = try allocPrint(ctx.a, "{d}", .{size * scale});
+            const name = try allocPrint(ctx.a, "icon_{d}x{d}{s}.png", .{ size, size, if (scale == 2) "@2x" else "" });
+            try ctx.command(&.{ "rsvg-convert", "-w", pixels, "-h", pixels, "-o", try join(ctx.a, &.{ iconset, name }), "src/ui/macos/Zigide.svg" });
+        }
+    }
+    try ctx.command(&.{ "/usr/bin/iconutil", "-c", "icns", iconset, "-o", try join(ctx.a, &.{ stage, resources ++ "Zigide.icns" }) });
+}
+
+fn copyNotices(ctx: Context, stage: []const u8, source: []const u8, name: []const u8, files: []const []const u8) !void {
+    for (files) |file| {
+        const dest = try join(ctx.a, &.{ stage, resources ++ "ThirdPartyNotices", name, file });
+        try ctx.copy(try join(ctx.a, &.{ source, file }), dest, 0o644);
+    }
+}
+
+fn relocate(ctx: Context, exe_path: []const u8, sdl_path: []const u8) !void {
+    const dependencies = try ctx.run(&.{ "/usr/bin/otool", "-L", exe_path }, .inherit);
+    var lines = std.mem.splitScalar(u8, dependencies, '\n');
+    _ = lines.next();
+    const original = while (lines.next()) |line| {
+        const name = loadName(line);
+        if (std.mem.endsWith(u8, name, "libSDL3.0.dylib")) break name;
+    } else return error.SdlLinkMissing;
+    try ctx.command(&.{ "/usr/bin/install_name_tool", "-change", original, "@executable_path/../Frameworks/libSDL3.0.dylib", exe_path });
+    try ctx.command(&.{ "/usr/bin/install_name_tool", "-id", "@rpath/libSDL3.0.dylib", sdl_path });
+    for ([_][]const u8{ exe_path, sdl_path }) |path| {
+        const commands = try ctx.run(&.{ "/usr/bin/otool", "-l", path }, .inherit);
+        var load_commands = std.mem.splitSequence(u8, commands, "cmd LC_RPATH\n");
+        _ = load_commands.next();
+        while (load_commands.next()) |command| {
+            const begin = (std.mem.indexOf(u8, command, "path ") orelse return error.InvalidRpath) + 5;
+            const end = std.mem.indexOfPos(u8, command, begin, " (offset ") orelse return error.InvalidRpath;
+            try ctx.command(&.{ "/usr/bin/install_name_tool", "-delete_rpath", command[begin..end], path });
+        }
+    }
+}
+
+fn loadName(line: []const u8) []const u8 {
+    const end = std.mem.indexOf(u8, line, " (compatibility version ") orelse line.len;
+    return std.mem.trim(u8, line[0..end], " \t");
+}
+
+fn normalizeAccessKitLocations(ctx: Context, path: []const u8) !void {
+    // This pinned static library retains Cargo source locations in Rust's
+    // panic metadata. Keep the relative diagnostic location and its byte
+    // length, then let codesign seal the resulting Mach-O.
+    const from = "/Users/runner/";
+    const to = "accesskit-src/";
+    comptime std.debug.assert(from.len == to.len);
+    const bytes = try cwd.readFileAlloc(ctx.io, path, ctx.a, .limited(64 * 1024 * 1024));
+    var changed = false;
+    for ([_][]const u8{ from ++ ".cargo/registry/src/", from ++ "work/accesskit-c/", from ++ "work/rust/" }) |prefix| {
+        var offset: usize = 0;
+        while (std.mem.indexOfPos(u8, bytes, offset, prefix)) |start| {
+            @memcpy(bytes[start .. start + from.len], to);
+            offset = start + prefix.len;
+            changed = true;
+        }
+    }
+    if (changed) try cwd.writeFile(ctx.io, .{ .sub_path = path, .data = bytes });
+}
+
+fn auditBinary(ctx: Context, path: []const u8, local_prefix: []const u8) !void {
+    if (!eql(u8, try ctx.run(&.{ "/usr/bin/lipo", "-archs", path }, .inherit), "arm64")) return error.WrongBinaryArchitecture;
+    const commands = try ctx.run(&.{ "/usr/bin/otool", "-l", path }, .inherit);
+    if (std.mem.indexOf(u8, commands, "LC_RPATH") != null or std.mem.indexOf(u8, commands, "__DWARF") != null) return error.UnexpectedMachOLoadCommand;
+    const dependencies = try ctx.run(&.{ "/usr/bin/otool", "-L", path }, .inherit);
+    var lines = std.mem.splitScalar(u8, dependencies, '\n');
+    _ = lines.next();
+    while (lines.next()) |line| {
+        const name = loadName(line);
+        if (eql(u8, name, "@executable_path/../Frameworks/libSDL3.0.dylib") or eql(u8, name, "@rpath/libSDL3.0.dylib")) continue;
+        if (!std.mem.startsWith(u8, name, "/System/Library/") and !std.mem.startsWith(u8, name, "/usr/lib/")) {
+            std.log.err("unexpected load path {s}", .{name});
+            return error.ExternalLibraryDependency;
+        }
+    }
+    const bytes = try cwd.readFileAlloc(ctx.io, path, ctx.a, .limited(64 * 1024 * 1024));
+    for ([_][]const u8{ local_prefix, "/Users/", "/private/tmp/", "/tmp/zigide-", "/opt/homebrew/Cellar/", "/opt/homebrew/opt/", "/Applications/Xcode" }) |prefix| {
+        if (std.mem.indexOf(u8, bytes, prefix) != null) {
+            std.log.err("{s} contains a local path with prefix {s}", .{ std.fs.path.basename(path), prefix });
+            return error.BinaryContainsLocalPath;
+        }
+    }
+}
+
+fn bundlePaths(ctx: Context, root: []const u8) ![][]const u8 {
+    const dir = try cwd.openDir(ctx.io, root, .{});
+    defer dir.close(ctx.io);
+    var bundle = try dir.openDir(ctx.io, app, .{ .iterate = true, .follow_symlinks = false });
+    defer bundle.close(ctx.io);
+    var walk = try bundle.walk(ctx.a);
+    defer walk.deinit();
+    var paths: std.ArrayList([]const u8) = .empty;
+    while (try walk.next(ctx.io)) |item| {
+        if (item.kind == .directory) continue;
+        if (item.kind != .file) return error.UnexpectedBundleEntry;
+        try paths.append(ctx.a, try join(ctx.a, &.{ app, item.path }));
+    }
+    var expected: std.ArrayList([]const u8) = .empty;
+    try expected.appendSlice(ctx.a, &.{ exe, sdl, plist, resources ++ "LICENSE", resources ++ "Zigide.icns", contents ++ "_CodeSignature/CodeResources" });
+    for ([_][]const u8{ "DVUI", "AccessKit", "SDL3" }, [_][]const []const u8{ &dvui_notices, &accesskit_notices, &.{"LICENSE.txt"} }) |name, files| {
+        for (files) |file| try expected.append(ctx.a, try join(ctx.a, &.{ resources ++ "ThirdPartyNotices", name, file }));
+    }
+    std.mem.sort([]const u8, paths.items, {}, lessThan);
+    std.mem.sort([]const u8, expected.items, {}, lessThan);
+    if (paths.items.len != expected.items.len) return error.UnexpectedBundleInventory;
+    for (paths.items, expected.items) |actual, wanted| if (!eql(u8, actual, wanted)) return error.UnexpectedBundleInventory;
+    return paths.items;
+}
+
+fn lessThan(_: void, a: []const u8, b: []const u8) bool {
+    return std.mem.lessThan(u8, a, b);
+}
+
+fn normalizeArchiveFiles(ctx: Context, stage: []const u8, paths: []const []const u8) !void {
+    const epoch = Io.Timestamp.fromNanoseconds(946684800 * std.time.ns_per_s);
+    for (paths) |path| {
+        const file = try cwd.openFile(ctx.io, try join(ctx.a, &.{ stage, path }), .{});
+        defer file.close(ctx.io);
+        const mode: std.posix.mode_t = if (eql(u8, path, exe) or eql(u8, path, sdl)) 0o755 else 0o644;
+        try file.setPermissions(ctx.io, .fromMode(mode));
+        try file.setTimestamps(ctx.io, .{ .modify_timestamp = .{ .new = epoch } });
+    }
+}
+
+fn digestFile(ctx: Context, path: []const u8) ![32]u8 {
+    const file = try cwd.openFile(ctx.io, path, .{});
+    defer file.close(ctx.io);
+    var read_buffer: [4096]u8 = undefined;
+    var digest_buffer: [16384]u8 = undefined;
+    var reader = file.reader(ctx.io, &read_buffer);
+    var hash = std.crypto.hash.sha2.Sha256.init(.{});
+    while (true) {
+        const n = try reader.interface.readSliceShort(&digest_buffer);
+        hash.update(digest_buffer[0..n]);
+        if (n < digest_buffer.len) return hash.finalResult();
+    }
+}
+
+fn checksumLine(ctx: Context, root: []const u8, path: []const u8) ![]const u8 {
+    const hex = std.fmt.bytesToHex(try digestFile(ctx, try join(ctx.a, &.{ root, path })), .lower);
+    return allocPrint(ctx.a, "{s}  {s}\n", .{ hex, path });
+}
+
+fn inventory(ctx: Context, root: []const u8, paths: []const []const u8) ![]const u8 {
+    var result: std.ArrayList(u8) = .empty;
+    for (paths) |path| try result.appendSlice(ctx.a, try checksumLine(ctx, root, path));
+    return result.items;
+}
+
+fn write(ctx: Context, root: []const u8, path: []const u8, bytes: []const u8) !void {
+    try cwd.writeFile(ctx.io, .{ .sub_path = try join(ctx.a, &.{ root, path }), .data = bytes });
+}
+
+fn verify(ctx: Context, root: []const u8) !void {
+    const expected_zip = try cwd.readFileAlloc(ctx.io, try join(ctx.a, &.{ root, archive_sums }), ctx.a, .limited(4096));
+    if (!eql(u8, expected_zip, try checksumLine(ctx, root, archive_name))) return error.ArchiveChecksumMismatch;
+    const bundle = try join(ctx.a, &.{ root, app });
+    const paths = try bundlePaths(ctx, root);
+    const expected_files = try cwd.readFileAlloc(ctx.io, try join(ctx.a, &.{ root, bundle_sums }), ctx.a, .limited(32768));
+    if (!eql(u8, expected_files, try inventory(ctx, root, paths))) return error.BundleChecksumMismatch;
+    const info = try join(ctx.a, &.{ root, plist });
+    for ([_][]const u8{ "CFBundleIdentifier", "CFBundleExecutable", "CFBundleShortVersionString", "CFBundleDisplayName", "CFBundleIconFile", "LSMinimumSystemVersion" }, [_][]const u8{ "org.zigide.editor", "zigide-native", options.version, "Zigide", "Zigide.icns", minimum_macos }) |key, value| {
+        if (!eql(u8, try ctx.run(&.{ "/usr/bin/plutil", "-extract", key, "raw", info }, .inherit), value)) return error.BundleMetadataMismatch;
+    }
+    const archive = try join(ctx.a, &.{ root, archive_name });
+    const listing = try ctx.run(&.{ "/usr/bin/unzip", "-Z", "-1", archive }, .inherit);
+    var entries = std.mem.splitScalar(u8, listing, '\n');
+    for (paths) |path| {
+        if (!eql(u8, entries.next() orelse return error.ArchiveInventoryMismatch, path)) return error.ArchiveInventoryMismatch;
+    }
+    if (entries.next() != null) return error.ArchiveInventoryMismatch;
+    try ctx.command(&.{ "/usr/bin/codesign", "--verify", "--deep", "--strict", bundle });
+    std.debug.print("Verified preview archive digest, bundle inventory and ad-hoc seal\n", .{});
+}
+
+fn buildInfo(ctx: Context, stage: []const u8) !void {
+    const revision = try ctx.run(&.{ "/usr/bin/git", "rev-parse", "HEAD" }, .inherit);
+    const status = try ctx.run(&.{ "/usr/bin/git", "status", "--porcelain" }, .inherit);
+    const os = try ctx.run(&.{ "/usr/bin/sw_vers", "-buildVersion" }, .inherit);
+    const sdk = try ctx.run(&.{ "/usr/bin/xcrun", "--sdk", "macosx", "--show-sdk-version" }, .inherit);
+    const xcode = try ctx.run(&.{ "/usr/bin/xcodebuild", "-version" }, .inherit);
+    const cmake = try ctx.run(&.{ "cmake", "--version" }, .inherit);
+    const renderer = try ctx.run(&.{ "rsvg-convert", "--version" }, .inherit);
+    try write(ctx, stage, "BUILD-INFO.txt", try allocPrint(
+        ctx.a,
+        "version={s}\nsource={s}\ncheckout={s}\ntarget=arm64-macos-{s}\nmacos_build={s}\nsdk={s}\nzig={s}\n{s}\n{s}\n{s}\nsdl3_source_sha256={s}\ndvui={s}\naccesskit={s}\nsigning=ad-hoc\nnotarization=unverified\n",
+        .{ options.version, revision, if (status.len == 0) "clean" else "modified", minimum_macos, os, sdk, options.zig_version, xcode, cmake[0 .. std.mem.indexOfScalar(u8, cmake, '\n') orelse cmake.len], renderer, sdl_sha, options.dvui_hash, accesskit_hash },
+    ));
+}

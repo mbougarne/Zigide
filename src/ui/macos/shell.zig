@@ -300,7 +300,7 @@ pub fn App(comptime Host: type) type {
         }
 
         fn initialize(win: *dvui.Window) !void {
-            _ = c.SDL_SetAppMetadata("Zigide", "0.0.0", "org.zigide.editor");
+            _ = c.SDL_SetAppMetadata("Zigide", @import("project").version ++ "\x00", "org.zigide.editor");
             Host.clipboard(editor_ui.clipboard(win));
             editor_ui.loadFallback(win, dvui.App.main_init.?.io) catch |err| {
                 std.log.warn("The macOS editor fallback font could not load: {s}", .{@errorName(err)});
