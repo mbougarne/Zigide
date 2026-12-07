@@ -81,7 +81,7 @@ The [exit suite](../../tests/extension_minimum/README.md#release-gates)
 requires denial, crash, deadline, and cleanup evidence. The detailed
 [permissions specification](../../tickets/extension-manifest-and-protocol-spec.md#zit-152-specify-permissions-and-grants),
 [supervisor launch policy](../../tickets/extension-supervisor.md#zit-162-launch-extension-processes-with-a-restricted-environment),
-and [public security policy](../../tickets/user-extension-security-and-contribution-docs.md#zit-199-publish-the-security-policy)
+and [public security policy](../../SECURITY.md)
 must use the same trust boundary.
 
 ## Protocol

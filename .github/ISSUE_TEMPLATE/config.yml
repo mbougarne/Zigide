@@ -1,5 +1,8 @@
 blank_issues_enabled: false
 contact_links:
+  - name: Report a security vulnerability privately
+    url: https://github.com/mbougarne/Zigide/security/advisories/new
+    about: Send vulnerability details directly to the maintainers.
   - name: Architecture documentation
     url: https://github.com/mbougarne/Zigide/tree/main/docs/architecture
     about: Read the vision, system design, and decision records before proposing large changes.

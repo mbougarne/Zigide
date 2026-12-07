@@ -3443,6 +3443,36 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "c91b83e2-fea7-45c4-abf6-3df43426caad",
+      "timestamp": "2026-12-07T14:20:45Z",
+      "kind": "documentation",
+      "summary": "Complete the preview user, extension, security and contribution documentation",
+      "intentTags": [
+        "ZIT-197",
+        "ZIT-202",
+        "public-preview",
+        "Arabic",
+        "security"
+      ],
+      "conversation": "conversations/2026-12-07-14-20-45-c91b83e2-fea7-45c4-abf6-3df43426caad.md",
+      "research": "researches/2026-12-07-14-20-45-c91b83e2-fea7-45c4-abf6-3df43426caad.md",
+      "commands": "commands/2026-12-07-14-20-45-c91b83e2-fea7-45c4-abf6-3df43426caad.md",
+      "artifacts": [],
+      "decisions": [
+        "Use GitHub private vulnerability reporting with the maintainer monitoring Security Advisories",
+        "Defer signing and credential changes and plan to use the maintainer's individual Apple Developer Program team"
+      ],
+      "verification": [
+        "Passed the repository, SDK and Arabic Zig/ZLS preflight checks",
+        "Walked the guides on a packaged macOS arm64 preview with a disposable profile",
+        "Validated both shipped manifests and the protocol fixtures and checked the live private form without submitting a report"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }
