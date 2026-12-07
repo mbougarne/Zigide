@@ -24,7 +24,10 @@ The outcome is genuinely unknown. It may succeed, partially succeed, or fail in 
 
 ## Current Status
 
-Initial implementation phase. The repository contains the private product module graph, a minimal side-effect-free executable, and separate unit/integration test targets. Product behavior is added by the milestone tickets. Development tooling includes a Zig-based repository checker (`tools/check.zig`), a pinned toolchain, git hooks, and CI.
+The macOS arm64 preview build includes the native editor, Zig build integration,
+ZLS and trusted local extensions. See the [user guide](docs/user-guide.md)
+and [packaging guide](docs/macos-packaging.md) for installation and current
+distribution status.
 
 ## Working with the Repository
 
@@ -32,7 +35,7 @@ Requires the Zig version pinned in `build.zig.zon` (`minimum_zig_version`).
 
 ```sh
 zig build         # build and install the Zigide executable
-zig build run     # run the minimal executable
+zig build run     # run the headless executable
 zig build test    # repository, product unit, integration, and module-boundary tests
 zig build check   # all tests plus hygiene, Markdown links, trace ledger, and zig fmt
 zig build hooks   # once per clone: points git at .githooks so pre-commit runs the checks
@@ -56,6 +59,10 @@ CI runs the same `zig build check` on macOS arm64 plus a JSON Schema validation 
 
 | You want | Go to |
 | --- | --- |
+| Edit, build, and recover a Zig project | [Preview user guide](docs/user-guide.md) |
+| Diagnose a problem or find local data | [Troubleshooting](docs/troubleshooting.md) |
+| Build a local extension | [Extension author guide](docs/extension-author-guide.md) |
+| Contribute or report a security issue | [Contribution guide](CONTRIBUTING.md) and [security policy](SECURITY.md) |
 | The vision and first-release scope | [docs/architecture/01-vision-and-scope.md](docs/architecture/01-vision-and-scope.md) |
 | The system design | [docs/architecture/](docs/architecture/README.md) |
 | Accepted and proposed decisions | [docs/architecture/decisions/](docs/architecture/decisions/README.md) |

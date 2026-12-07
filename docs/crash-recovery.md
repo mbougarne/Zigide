@@ -68,8 +68,9 @@ structured logger while a successful document save stays acknowledged.
 Old unpublished staging files can be pruned after one day. Pruning is limited
 to generated regular staging files and leaves published records alone.
 
-The native shell will drive the scheduler, focus-loss hook, and restore
-prompt. The application and store run headlessly through
+The native shell drives the scheduler, focus-loss hook, and restore prompt.
+Use [the preview walkthrough](user-guide.md#recover-edits-and-change-settings)
+to find and review snapshots. The application and store run headlessly through
 `zig build recovery-test`, which covers actual temporary directories,
 version validation, stale jobs, restore divergence, cleanup, and process
 termination during writes and publication.
