@@ -7,14 +7,19 @@
 
 ## ZIT-189: Define the Preview Release-Candidate Checklist
 
-- **Status:** Planned
+- **Status:** Done
 - **Priority:** P0
 - **Estimate:** 1-2 days
 - **Dependencies:** ZIT-188
 - **Description:** Define exact source revision, tool versions, required tests, artifacts, documents, audits, owners, and blocking severity for a preview candidate.
 - **Acceptance criteria:**
-  - [ ] Every Milestone 4 deliverable and exit condition has an owning ticket.
-  - [ ] Unverified signing, security, compatibility, or data guarantees cannot be implied by checklist completion.
+  - [x] Every Milestone 4 deliverable and exit condition has an owning ticket.
+  - [x] Unverified signing, security, compatibility, or data guarantees cannot be implied by checklist completion.
+
+The [preview release-candidate checklist](../docs/preview-release-candidate-checklist.md)
+defines the required evidence and includes automated and on-device Arabic
+verification. Candidate qualification is tracked by the owning tickets,
+with the publication decision recorded under ZIT-216.
 
 ## ZIT-190: Verify the Clean New-User Journey
 
