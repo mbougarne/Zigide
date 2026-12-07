@@ -25,6 +25,7 @@ jobs:
   zls-spike:
     name: Real ZLS 0.16.0 handshake
     runs-on: macos-latest
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
       - uses: mlugg/setup-zig@v2
@@ -34,7 +35,8 @@ jobs:
           echo "b93ec549f8558a7e85984a840e9276d274f1059b54ade4254296ef4982958359  $RUNNER_TEMP/zls.tar.xz" | shasum -a 256 --check
           mkdir -p "$RUNNER_TEMP/zigide-zls"
           tar -xJf "$RUNNER_TEMP/zls.tar.xz" -C "$RUNNER_TEMP/zigide-zls"
-      - name: Verify extension prerequisites and the Arabic Zig and ZLS work loop
+      - name: Verify extension v1.0 compatibility, cleanup and the Arabic Zig and ZLS work loop
+        timeout-minutes: 5
         run: zig build extension-preflight -Dzls="$RUNNER_TEMP/zigide-zls/zls" -j2 --summary all
 
   schema:

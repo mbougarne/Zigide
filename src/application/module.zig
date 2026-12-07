@@ -54,5 +54,8 @@ test {
 }
 
 pub const extension_supervisor = @import("extension_supervisor.zig");
+test {
+    _ = extension_supervisor;
+}
 
 pub const extension_contributions = @import("extension_contributions.zig");

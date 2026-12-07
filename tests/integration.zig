@@ -118,9 +118,6 @@ test {
     _ = @import("headless.zig");
     _ = @import("protocol_transport.zig");
     _ = @import("protocol_stress.zig");
-    _ = @import("extension_discovery.zig");
-    _ = @import("extension_supervisor.zig");
-    _ = @import("extension_contributions.zig");
 }
 
 test {

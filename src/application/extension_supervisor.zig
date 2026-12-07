@@ -616,3 +616,84 @@ fn rpcFailure(err: anyerror) wire.Code {
         else => .internal,
     };
 }
+
+test "ZIT-187 v1.0 manifest and supervisor dispatch replay corpus and fuzz without a process" {
+    const corpus = [_][]const u8{
+        "",
+        "{",
+        "{\"manifestVersion\":1,\"id\":\"example.corpus\",\"version\":\"1.0.0\",\"displayName\":\"العربية\",\"protocol\":{\"major\":1,\"minor\":0}}",
+        "{\"manifestVersion\":1,\"manifestVersion\":2}",
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"output/write\",\"params\":{\"line\":\"نص\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"output/write\",\"params\":{}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"document/read\",\"params\":{\"document\":{\"root\":\"local\",\"path\":\"src/نص.zig\",\"version\":1}}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":null}",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"$/cancelRequest\",\"params\":{\"id\":1}}",
+    };
+    const Exercise = struct {
+        fn cannotLaunch(_: *anyopaque, _: std.mem.Allocator, _: process.Launch) anyerror!process.Session {
+            return error.UnexpectedFixtureLaunch;
+        }
+
+        fn one(bytes: []const u8) !void {
+            const a = std.testing.allocator;
+            var arena = std.heap.ArenaAllocator.init(a);
+            defer arena.deinit();
+            const scratch = arena.allocator();
+            if (manifest.decode(scratch, bytes)) |value| {
+                if (manifest.identity(value)) |identity| {
+                    _ = manifest.parse(scratch, value, identity) catch |err| switch (err) {
+                        error.OutOfMemory => return err,
+                        else => null,
+                    };
+                }
+            } else |err| if (err == error.OutOfMemory) return err;
+
+            var clock: foundation.clock.ManualClock = .{};
+            var service: Supervisor = .{
+                .a = a,
+                .clock = clock.clock(),
+                .factory = .{ .context = &clock, .start = cannotLaunch },
+                .ide_version = "0.0.0",
+                .state = .active,
+            };
+            defer service.deinit();
+            service.effective[0] = "output:write";
+            service.effective_len = 1;
+            service.dispatch(bytes) catch |err| switch (err) {
+                // The fixture has no pipe to send a reply on.
+                error.WorkerExited => {},
+                else => return err,
+            };
+            try std.testing.expectEqual(.active, service.state);
+            try std.testing.expect(service.session == null and service.control == null and service.cleanup == null);
+            for (service.pending) |pending| try std.testing.expect(pending == null);
+            const lines = service.logs.view(scratch, .extension).lines;
+            try std.testing.expect(lines.len <= 1);
+            if (lines.len == 1) try std.testing.expect(wire.line(lines[0]));
+        }
+
+        fn fuzz(_: void, smith: *std.testing.Smith) !void {
+            var bytes: [4096]u8 = undefined;
+            const len = smith.sliceWithHash(&bytes, 0x183188);
+            try one(bytes[0..len]);
+        }
+    };
+
+    for (corpus) |bytes| try Exercise.one(bytes);
+    var prng = std.Random.DefaultPrng.init(0x183188);
+    const random = prng.random();
+    var mutated: [1024]u8 = undefined;
+    for (0..1024) |iteration| {
+        if (iteration % 2 == 0) {
+            const len = random.uintLessThan(usize, mutated.len + 1);
+            random.bytes(mutated[0..len]);
+            try Exercise.one(mutated[0..len]);
+        } else {
+            const seed = corpus[1 + (iteration / 2) % (corpus.len - 1)];
+            @memcpy(mutated[0..seed.len], seed);
+            mutated[random.uintLessThan(usize, seed.len)] = random.int(u8);
+            try Exercise.one(mutated[0..seed.len]);
+        }
+    }
+    try std.testing.fuzz({}, Exercise.fuzz, .{ .corpus = &corpus });
+}

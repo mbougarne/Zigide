@@ -9,6 +9,7 @@ const options = @import("build_options");
 const a = std.testing.allocator;
 const io = std.testing.io;
 const source_text = @embedFile("arabic_sample");
+const limit_text = "نص" ** (128 * 1024 / "نص".len) ++ "\n";
 const package_dir = "dev/العربية";
 const package_id = "example.arabic";
 const command_name = package_id ++ ".inspect";
@@ -16,6 +17,7 @@ const provider_name = package_id ++ ".build";
 const doc: sup.Document = .{ .root = "local", .path = "src/نص.zig", .version = 2 };
 const roots: []const sup.Root = &.{.{ .id = doc.root, .name = "مشروع Zig" }};
 const grants: []const []const u8 = &.{ "commands:execute", "tasks:provide", "documents:read", "diagnostics:publish", "notifications:show", "output:write", "future:optional" };
+const manifest_version = "\"protocol\":{\"major\":1,\"minor\":2}";
 
 const manifest =
     \\{"manifestVersion":1,"id":"example.arabic","version":"0.1.0","displayName":"العربية",
@@ -33,6 +35,7 @@ const Adapter = adapters.LocalExtensionProcess;
 
 const Host = struct {
     diagnostics: usize = 0,
+    diagnostic_rows: usize = 0,
     notifications: usize = 0,
     cleanups: usize = 0,
     states: [24]sup.State = undefined,
@@ -41,6 +44,8 @@ const Host = struct {
     completions: usize = 0,
     invalid_results: usize = 0,
     task_ok: bool = false,
+    task_count: usize = 0,
+    document_limit_fixture: bool = false,
     stop_during_start: ?*sup.Supervisor = null,
     reentrant_stop: ?anyerror = null,
 
@@ -56,19 +61,28 @@ const Host = struct {
         return .{ .context = self, .done = done };
     }
 
-    fn read(_: *anyopaque, reference: sup.Document) error{ Unavailable, StaleDocument }![]const u8 {
-        if (!std.mem.eql(u8, reference.root, doc.root) or !std.mem.eql(u8, reference.path, doc.path)) return error.Unavailable;
+    fn read(raw: *anyopaque, reference: sup.Document) error{ Unavailable, StaleDocument }![]const u8 {
+        const self: *Host = @ptrCast(@alignCast(raw));
+        if (!std.mem.eql(u8, reference.root, doc.root)) return error.Unavailable;
         if (reference.version != doc.version) return error.StaleDocument;
-        return source_text;
+        if (std.mem.eql(u8, reference.path, doc.path)) return source_text;
+        if (self.document_limit_fixture) {
+            if (std.mem.eql(u8, reference.path, "src/exact.zig")) return limit_text[0 .. limit_text.len - 1];
+            if (std.mem.eql(u8, reference.path, "src/over.zig")) return limit_text;
+        }
+        return error.Unavailable;
     }
 
     fn publish(raw: *anyopaque, reference: sup.Document, diagnostics: []const sup.Diagnostic) error{ Unavailable, StaleDocument }!void {
         const self: *Host = @ptrCast(@alignCast(raw));
         const bytes = try read(raw, reference);
-        if (diagnostics.len != 1) return error.Unavailable;
-        const range = diagnostics[0].range;
-        if (!std.mem.eql(u8, bytes[range.startByte..range.endByte], "نص")) return error.Unavailable;
+        if (diagnostics.len == 0) return error.Unavailable;
+        for (diagnostics) |diagnostic| {
+            const range = diagnostic.range;
+            if (!std.mem.eql(u8, bytes[range.startByte..range.endByte], "نص")) return error.Unavailable;
+        }
         self.diagnostics += 1;
+        self.diagnostic_rows = diagnostics.len;
     }
 
     fn notice(raw: *anyopaque, _: sup.NoticeSeverity, text: []const u8) void {
@@ -80,6 +94,7 @@ const Host = struct {
         const self: *Host = @ptrCast(@alignCast(raw));
         self.cleanups += 1;
         self.diagnostics = 0;
+        self.diagnostic_rows = 0;
     }
 
     fn change(raw: *anyopaque, state: sup.State) void {
@@ -99,6 +114,7 @@ const Host = struct {
         if (outcome == .invalid_response) self.invalid_results += 1;
         if (outcome == .tasks) {
             const tasks = outcome.tasks;
+            self.task_count = tasks.len;
             self.task_ok = tasks.len == 1 and std.mem.eql(u8, tasks[0].label, "بناء");
         }
     }
@@ -257,6 +273,7 @@ test "ZIT-167 worker signal death restarts once and leaves the other worker acti
     _ = try crashing.execute(command_name, null, request(&cancel, 5000), host.complete());
     try waitState(&crashing, .failed, 5000);
     try reaped(replacement_pid);
+    try expectReleased(&crashing);
     try std.testing.expectEqual(@as(usize, 1), crashing.restarts);
     try std.testing.expectEqual(@as(usize, 2), host.completions);
     try std.testing.expectEqual(.active, healthy.state);
@@ -266,20 +283,82 @@ test "ZIT-167 worker signal death restarts once and leaves the other worker acti
 fn serviceStop(service: *sup.Supervisor, pid: std.posix.pid_t) !void {
     try service.stop();
     try waitState(service, .stopped, 2000);
+    try expectReleased(service);
     try reaped(pid);
 }
 
-test "ZIT-163 and ZIT-165 startup rejects wrong identity, missing grants and timeout without restart" {
+fn expectReleased(service: *const sup.Supervisor) !void {
+    try std.testing.expect(service.session == null and service.cleanup == null and service.control == null);
+    for (service.pending) |pending| try std.testing.expect(pending == null);
+}
+
+test "ZIT-183 host 1.0 negotiates shipping and forward-minor packages with an Arabic contribution" {
+    try mac();
+    const clock: Clock = .{ .io = io };
+    var adapter: Adapter = .{ .io = io };
+    const cases = [_]struct { mode: []const u8, protocol: []const u8 }{
+        .{ .mode = "healthy", .protocol = "\"protocol\":{\"major\":1,\"minor\":0}" },
+        .{ .mode = "forward_optional", .protocol = manifest_version ++ ",\"metadata\":{\"x-future\":\"توافق\"}" },
+    };
+    for (cases) |fixture| {
+        errdefer std.debug.print("host 1.0 package fixture: {s}\n", .{fixture.mode});
+        var f = try Fixtures.init();
+        defer f.deinit();
+        const contents = try std.mem.replaceOwned(u8, f.arena.allocator(), manifest, manifest_version, fixture.protocol);
+        var catalog = try setup(&f, fixture.mode, contents);
+        defer catalog.deinit();
+        var host: Host = .{};
+        var service = worker(&clock, &adapter, &host);
+        defer service.deinit();
+        try start(&service, &catalog, &f);
+        try waitState(&service, .active, 5000);
+        try std.testing.expect(service.granted("documents:read"));
+        try std.testing.expect(!service.granted("future:optional"));
+        var cancel: foundation.cancellation.Source = .{};
+        _ = try service.execute(command_name, doc, request(&cancel, 5000), host.complete());
+        try awaitCalls(&service, &host, 1);
+        try std.testing.expectEqual(.command, host.last.?);
+        try std.testing.expectEqual(@as(usize, 1), host.diagnostics);
+        try f.temp.dir.access(io, package_dir ++ "/initialized", .{});
+        try serviceStop(&service, try readPid(&f, "first-pid"));
+        try std.testing.expectEqual(@as(usize, 1), host.cleanups);
+    }
+}
+
+test "ZIT-183 incompatible package major is rejected before an executable can start" {
+    try mac();
+    var f = try Fixtures.init();
+    defer f.deinit();
+    const contents = try std.mem.replaceOwned(u8, f.arena.allocator(), manifest, manifest_version, "\"protocol\":{\"major\":2,\"minor\":0}");
+    var catalog = try setup(&f, "healthy", contents);
+    defer catalog.deinit();
+    try std.testing.expectEqual(.incompatible_protocol, catalog.entries[0].status);
+    const clock: Clock = .{ .io = io };
+    var adapter: Adapter = .{ .io = io };
+    var host: Host = .{};
+    var service = worker(&clock, &adapter, &host);
+    defer service.deinit();
+    try std.testing.expectError(error.PackageUnavailable, start(&service, &catalog, &f));
+    try expectReleased(&service);
+    try std.testing.expectError(error.FileNotFound, f.temp.dir.access(io, package_dir ++ "/first-pid", .{}));
+}
+
+test "ZIT-183–185 v1.0 rejects malformed or incompatible handshakes and startup timeout before activation" {
     try mac();
     const clock: Clock = .{ .io = io };
     var adapter: Adapter = .{ .io = io };
     const scenarios: []const struct { []const u8, anyerror } = &.{
         .{ "bad_identity", error.ExtensionIdentityMismatch },
         .{ "bad_grants", error.RequiredGrantUnavailable },
+        .{ "unoffered_grant", error.InvalidExtensionGrants },
         .{ "bad_protocol", error.IncompatibleExtensionProtocol },
+        .{ "bad_minor", error.IncompatibleExtensionProtocol },
+        .{ "bad_metadata", error.InvalidExtensionGrants },
+        .{ "unknown_handshake_field", error.InvalidParams },
         .{ "startup_timeout", error.ExtensionStartupTimeout },
     };
     for (scenarios) |scenario| {
+        errdefer std.debug.print("host 1.0 handshake fixture: {s}\n", .{scenario[0]});
         var f = try Fixtures.init();
         defer f.deinit();
         var catalog = try setup(&f, scenario[0], manifest);
@@ -291,6 +370,9 @@ test "ZIT-163 and ZIT-165 startup rejects wrong identity, missing grants and tim
         try waitState(&service, .failed, 6000);
         try std.testing.expectEqual(scenario[1], service.failure.?);
         try std.testing.expectEqual(@as(usize, 0), service.restarts);
+        try std.testing.expect(std.mem.indexOfScalar(sup.State, host.states[0..host.states_len], .active) == null);
+        try std.testing.expectError(error.FileNotFound, f.temp.dir.access(io, package_dir ++ "/initialized", .{}));
+        try expectReleased(&service);
         try reaped(try readPid(&f, "first-pid"));
     }
 }
@@ -339,6 +421,7 @@ test "ZIT-165 Mac cancellation retires late results and request deadlines clean 
             try std.testing.expectEqual(.timed_out, host.last.?);
             try waitState(&service, .failed, 1000);
             try std.testing.expectEqual(error.ExtensionCancellationTimeout, service.failure.?);
+            try expectReleased(&service);
             try reaped(pid);
         }
     }
@@ -361,6 +444,7 @@ test "ZIT-162 and ZIT-168 launch revalidates approval and force-reaps nonrespons
     try service.stop();
     try waitState(&service, .failed, 2500);
     try std.testing.expectEqual(error.ExtensionShutdownTimeout, service.failure.?);
+    try expectReleased(&service);
     try reaped(pid);
     const descendant = try readPid(&f, "descendant-pid");
     const until = now() + std.time.ns_per_s;
@@ -403,6 +487,127 @@ test "ZIT-164 Mac wrong-shaped command result completes only its own request" {
     try std.testing.expectEqual(@as(usize, 1), host.invalid_results);
     try std.testing.expectEqual(@as(usize, 1), service.stdout_ignored);
     try serviceStop(&service, try readPid(&f, "first-pid"));
+}
+
+test "ZIT-184 malformed v1.0 frames and envelopes are isolated from another real worker" {
+    try mac();
+    const clock: Clock = .{ .io = io };
+    var adapter: Adapter = .{ .io = io };
+    var sibling = try Fixtures.init();
+    defer sibling.deinit();
+    const sibling_manifest = try std.mem.replaceOwned(u8, sibling.arena.allocator(), manifest, package_id, "example.sibling");
+    var sibling_catalog = try setup(&sibling, "healthy", sibling_manifest);
+    defer sibling_catalog.deinit();
+    var sibling_host: Host = .{};
+    var healthy = worker(&clock, &adapter, &sibling_host);
+    defer healthy.deinit();
+    try start(&healthy, &sibling_catalog, &sibling);
+    try waitState(&healthy, .active, 5000);
+
+    const cases = [_]struct { mode: []const u8, failure: ?anyerror }{
+        .{ .mode = "malformed_rpc", .failure = null },
+        .{ .mode = "malformed_frame", .failure = error.InvalidLength },
+        .{ .mode = "oversized_frame", .failure = error.PayloadTooLarge },
+    };
+    var cancel: foundation.cancellation.Source = .{};
+    for (cases, 1..) |fixture, count| {
+        errdefer std.debug.print("host 1.0 malformed peer: {s}\n", .{fixture.mode});
+        var f = try Fixtures.init();
+        defer f.deinit();
+        var catalog = try setup(&f, fixture.mode, manifest);
+        defer catalog.deinit();
+        var host: Host = .{};
+        var service = worker(&clock, &adapter, &host);
+        defer service.deinit();
+        try start(&service, &catalog, &f);
+        try waitState(&service, .active, 5000);
+        const pid = try readPid(&f, "first-pid");
+        _ = try service.execute(command_name, doc, request(&cancel, 5000), host.complete());
+        if (fixture.failure) |failure| {
+            try waitState(&service, .failed, 2000);
+            try std.testing.expectEqual(failure, service.failure.?);
+            try std.testing.expectEqual(@as(usize, 0), service.restarts);
+            try std.testing.expectEqual(@as(usize, 1), host.completions);
+            try std.testing.expectEqual(.disconnected, host.last.?);
+            try expectReleased(&service);
+            try reaped(pid);
+        } else {
+            try awaitCalls(&service, &host, 1);
+            try std.testing.expectEqual(.command, host.last.?);
+            try std.testing.expectEqual(@as(usize, 1), host.diagnostics);
+            try serviceStop(&service, pid);
+        }
+        _ = try healthy.provide("example.sibling.build", doc.root, request(&cancel, 5000), sibling_host.complete());
+        try awaitCalls(&healthy, &sibling_host, count);
+        try std.testing.expect(sibling_host.task_ok);
+    }
+    try serviceStop(&healthy, try readPid(&sibling, "first-pid"));
+}
+
+test "ZIT-186 v1.0 caps frames, documents, diagnostics, tasks, output and notifications" {
+    try mac();
+    var f = try Fixtures.init();
+    defer f.deinit();
+    var catalog = try setup(&f, "limits", manifest);
+    defer catalog.deinit();
+    const clock: Clock = .{ .io = io };
+    var adapter: Adapter = .{ .io = io };
+    var host: Host = .{ .document_limit_fixture = true };
+    var service = worker(&clock, &adapter, &host);
+    defer service.deinit();
+    try start(&service, &catalog, &f);
+    try waitState(&service, .active, 5000);
+    var cancel: foundation.cancellation.Source = .{};
+    _ = try service.execute(command_name, doc, request(&cancel, 5000), host.complete());
+    const deadline = now() + 6 * std.time.ns_per_s;
+    while (host.completions == 0 and now() < deadline) {
+        const before = service.stdout_ignored;
+        service.tick();
+        try std.testing.expect(service.stdout_ignored - before <= 32);
+        try pause();
+    }
+    try std.testing.expectEqual(@as(usize, 1), host.completions);
+    try std.testing.expectEqual(.command, host.last.?);
+    try std.testing.expect(service.stdout_ignored >= 2048);
+    try std.testing.expectEqual(@as(usize, 1), host.diagnostics);
+    try std.testing.expectEqual(@as(usize, 32), host.diagnostic_rows);
+    try std.testing.expectEqual(@as(usize, 8), host.notifications);
+    const log = service.logs.view(f.arena.allocator(), .extension);
+    try std.testing.expectEqual(@as(usize, 40), log.lines.len);
+    try std.testing.expectEqual(@as(usize, 5), log.dropped);
+    for (log.lines) |line| try std.testing.expectEqualStrings("ن" ** 120, line);
+    _ = try service.provide(provider_name, doc.root, request(&cancel, 5000), host.complete());
+    try awaitCalls(&service, &host, 2);
+    try std.testing.expectEqual(.tasks, host.last.?);
+    try std.testing.expectEqual(@as(usize, 16), host.task_count);
+    _ = try service.provide(provider_name, doc.root, request(&cancel, 5000), host.complete());
+    try awaitCalls(&service, &host, 3);
+    try std.testing.expectEqual(.invalid_response, host.last.?);
+    try serviceStop(&service, try readPid(&f, "first-pid"));
+    try std.testing.expectEqual(@as(usize, 0), host.diagnostics);
+    try std.testing.expectEqual(@as(usize, 0), service.logs.view(f.arena.allocator(), .extension).lines.len);
+}
+
+test "ZIT-185 and ZIT-186 pending requests are bounded and retire once on a graceful stop" {
+    try mac();
+    var f = try Fixtures.init();
+    defer f.deinit();
+    var catalog = try setup(&f, "ignore_cancel", manifest);
+    defer catalog.deinit();
+    const clock: Clock = .{ .io = io };
+    var adapter: Adapter = .{ .io = io };
+    var host: Host = .{};
+    var service = worker(&clock, &adapter, &host);
+    defer service.deinit();
+    try start(&service, &catalog, &f);
+    try waitState(&service, .active, 5000);
+    var cancel: foundation.cancellation.Source = .{};
+    for (0..32) |_| _ = try service.execute(command_name, null, request(&cancel, 5000), host.complete());
+    try std.testing.expectError(error.TooManyPendingRequests, service.execute(command_name, null, request(&cancel, 5000), host.complete()));
+    try serviceStop(&service, try readPid(&f, "first-pid"));
+    try std.testing.expectEqual(@as(usize, 32), host.completions);
+    try std.testing.expectEqual(.cancelled, host.last.?);
+    try std.testing.expectEqual(@as(usize, 1), host.cleanups);
 }
 
 test "ZIT-162 Mac probe CLI previews approval and then performs a graceful handshake" {

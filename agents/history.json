@@ -3329,6 +3329,35 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "e5e0cd11-f57f-492a-9228-142063169c78",
+      "timestamp": "2026-12-07T12:46:19Z",
+      "kind": "implementation",
+      "summary": "Complete the v1.0 extension compatibility, failure, resource and CI suite",
+      "intentTags": [
+        "ZIT-183",
+        "ZIT-188",
+        "extensions",
+        "Zig",
+        "Arabic"
+      ],
+      "conversation": "conversations/2026-12-07-12-46-19-e5e0cd11-f57f-492a-9228-142063169c78.md",
+      "research": "researches/2026-12-07-12-46-19-e5e0cd11-f57f-492a-9228-142063169c78.md",
+      "commands": "commands/2026-12-07-12-46-19-e5e0cd11-f57f-492a-9228-142063169c78.md",
+      "artifacts": [],
+      "decisions": [
+        "Keep the public v1.0 wire contract",
+        "Reuse the process fixtures and shared framing corpus"
+      ],
+      "verification": [
+        "Ran native worker fixtures and the pinned Arabic ZLS preflight on macOS arm64",
+        "Ran bounded ReleaseFast coverage-guided tests for shared framing and extension dispatch"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }

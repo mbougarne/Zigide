@@ -36,6 +36,8 @@ Run on macOS arm64 with Zig 0.16.0 and the pinned ZLS 0.16.0 binary.
 
 ```sh
 zig build extension-preflight -Dzls=/absolute/path/to/zls -j2 --summary all
+zig build extension-compatibility-test -j2 --summary all
+zig build extension-fuzz-test -Doptimize=ReleaseFast --fuzz=10000 -j2
 ```
 
 The preflight runs the private integration fixtures for framing, RPC, and
@@ -46,6 +48,13 @@ exact greeting, and runs it through the production ZLS client for document
 sync, language features, diagnostics, cancellation, shutdown, and restart.
 The [CI workflow](../../.github/workflows/ci.yml) runs the same preflight.
 
-The private peer and real ZLS supply prerequisite evidence. Production
-extension compatibility, descendant cleanup, grants, SDK examples, and the
-native extension journey require the later release gates above.
+The compatibility suite runs the public version cases, standalone SDK examples,
+and real macOS workers. It requires successful Arabic contributions from 1.0
+and forward-minor packages, isolates fatal framing failures from a healthy
+sibling, checks the published resource ceilings, and verifies worker reaping.
+The fuzz target replays the retained manifest, framing, and supervisor dispatch
+corpora during ordinary tests. The last command runs a bounded coverage-guided
+campaign in ReleaseFast because the pinned Zig 0.16.0 Debug fuzz runner fails
+to compile its error-trace formatter. CI caps the preflight step at five
+minutes. A native interactive candidate run remains part of the release gate
+above.
