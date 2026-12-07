@@ -431,10 +431,7 @@ const State = struct {
     }
 
     fn openRecovery(self: *State, io: std.Io, arena: std.mem.Allocator, profile: UserData) !void {
-        std.Io.Dir.createDirAbsolute(io, profile.directory, .fromMode(0o700)) catch |err| switch (err) {
-            error.PathAlreadyExists => {},
-            else => return err,
-        };
+        try profile.prepare(io);
         const path = try profile.path(arena, .recovery);
         self.recovery_store = try adapters.LocalRecovery.open(io, path, Recovery.format.max_record, true);
         const store = self.recovery_store.?.port();
