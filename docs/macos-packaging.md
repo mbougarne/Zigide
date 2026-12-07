@@ -31,8 +31,10 @@ the output directory only after verification.
 | `BUILD-INFO.txt` | Source revision, checkout status, toolchain, dependency pins, and signing state |
 
 The [bundle layout](macos-application-shell.md#bundle-layout) documents the
-resource and profile paths. The build checks the file inventory and linked
-libraries, and verifies the ad-hoc seal. The release tool removes known
+resource and profile paths. The build compares the archived files with the
+audited bundle, checks for local build paths and private-key envelopes in
+the bundle and sidecars, checks linked libraries and verifies the ad-hoc
+seal. The release tool removes known
 upstream AccessKit build-home prefixes from embedded source diagnostics
 before signing. The deployment target is macOS 14.0.
 Check the [packaging evidence](../tickets/macos-packaging-and-integrity.md)
@@ -58,6 +60,8 @@ app and replace the previous `Zigide.app` with the verified new bundle, then
 launch again. To uninstall, quit and move only the app bundle to Trash.
 The [user-data locations](macos-application-shell.md#user-data) remain
 available for a later installation. Workspace files stay in their folders.
+Use the [preview migration policy](preview-versioning.md) for settings,
+recovery and extension rollback.
 
 On a development checkout, the same integrity checks can be repeated on the
 generated app and archive together.

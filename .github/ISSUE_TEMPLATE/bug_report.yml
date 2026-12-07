@@ -2,32 +2,49 @@ name: Bug report
 description: Something in Zigide or its tooling does not behave as documented.
 labels: [bug]
 body:
-  - type: textarea
-    id: what-happened
+  - type: markdown
     attributes:
-      label: What happened
-      description: What did you do, what did you expect, and what happened instead?
+      value: |
+        This report is public. Use [private vulnerability reporting](https://github.com/mbougarne/Zigide/security/advisories/new) for suspected security issues.
+        Reproduce with a disposable workspace and review any text or image before sharing it.
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Include the smallest workspace, command, or action sequence that reproduces the issue.
       placeholder: |
-        1. Ran `zig build check`
-        2. Expected ...
-        3. Got ...
+        1. Opened a copy of the Arabic work-loop sample.
+        2. Ran the Zig build from the toolbar.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
     validations:
       required: true
   - type: textarea
     id: environment
     attributes:
       label: Environment
-      description: OS and version, chip, and the output of `zig version`.
+      description: Include the Zigide version or revision, macOS version and build, chip, and Zig and ZLS versions where relevant.
       placeholder: |
-        macOS 15.x, Apple M3 Pro
-        zig 0.16.0
+        Zigide 0.1.0
+        macOS version and build, Apple silicon
+        Zig 0.16.0, ZLS 0.16.0
     validations:
       required: true
   - type: textarea
     id: logs
     attributes:
       label: Logs or output
-      description: Paste relevant output. Redact anything private before posting.
+      description: Paste only relevant redacted lines. Remove credentials, home paths, private source and workspace details. Keep recovery files and raw logs local.
       render: text
   - type: checkboxes
     id: checks
@@ -35,4 +52,6 @@ body:
       label: Checks
       options:
         - label: I searched existing issues for this problem.
+          required: true
+        - label: I reviewed the report and attachments for private data.
           required: true

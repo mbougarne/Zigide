@@ -129,6 +129,41 @@ jobs:
             cat "$candidate/result.log"
             exit 1
           fi
+      - name: Reject changed archive members and local release metadata
+        run: |
+          set -eu
+          audit_fixture=$(mktemp -d)
+          trap 'rm -rf "$audit_fixture"' EXIT
+          /usr/bin/ditto zig-out/macos-release "$audit_fixture/candidate"
+          mkdir "$audit_fixture/edited"
+          /usr/bin/ditto "$audit_fixture/candidate/Zigide.app/Contents/Info.plist" "$audit_fixture/edited/Zigide.app/Contents/Info.plist"
+          printf '\nfixture change\n' >> "$audit_fixture/edited/Zigide.app/Contents/Info.plist"
+          (
+            cd "$audit_fixture/candidate"
+            set -- Zigide-*-macos-arm64.zip
+            archive="$PWD/$1"
+            cd "$audit_fixture/edited"
+            /usr/bin/zip -q -X "$archive" Zigide.app/Contents/Info.plist
+            cd "$audit_fixture/candidate"
+            shasum -a 256 "$1" > SHA256SUMS
+          )
+          if zig build macos-release -- verify "$audit_fixture/candidate" > "$audit_fixture/result.log" 2>&1; then
+            echo "The changed archive member was accepted"
+            exit 1
+          fi
+          /usr/bin/grep -Fq 'ArchiveMemberContentMismatch' "$audit_fixture/result.log"
+
+          /usr/bin/ditto zig-out/macos-release "$audit_fixture/candidate"
+          printf 'local fixture=/Users/audit-fixture/private-note\n' >> "$audit_fixture/candidate/BUILD-INFO.txt"
+          if zig build macos-release -- verify "$audit_fixture/candidate" > "$audit_fixture/result.log" 2>&1; then
+            echo "Local metadata was accepted"
+            exit 1
+          fi
+          /usr/bin/grep -Fq 'PayloadContainsLocalPath' "$audit_fixture/result.log"
+          if /usr/bin/grep -Fq 'audit-fixture/private-note' "$audit_fixture/result.log"; then
+            echo "The diagnostic disclosed the local path"
+            exit 1
+          fi
       - uses: actions/upload-artifact@v4
         with:
           retention-days: 7
