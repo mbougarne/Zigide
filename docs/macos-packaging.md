@@ -11,7 +11,8 @@ Use an arm64 Mac with Xcode selected, Zig 0.16.0, CMake, pkg-config, and
 librsvg. The release tool uses Xcode and macOS utilities to link, build the
 icon, sign and archive the app. The build fetches pinned DVUI, AccessKit and
 SDL3 inputs, verifies their hashes, and builds SDL3 locally. It takes the
-application version from [build.zig.zon](../build.zig.zon).
+application version from [build.zig.zon](../build.zig.zon). The SDL3
+source checksum is published with the [SDL3 3.4.14 release assets](https://github.com/libsdl-org/SDL/releases/expanded_assets/release-3.4.14).
 
 ```sh
 zig build macos-release -j2
@@ -31,7 +32,9 @@ the output directory only after verification.
 
 The [bundle layout](macos-application-shell.md#bundle-layout) documents the
 resource and profile paths. The build checks the file inventory and linked
-libraries, and verifies the ad-hoc seal. The deployment target is macOS 14.0.
+libraries, and verifies the ad-hoc seal. The release tool removes known
+upstream AccessKit build-home prefixes from embedded source diagnostics
+before signing. The deployment target is macOS 14.0.
 Check the [packaging evidence](../tickets/macos-packaging-and-integrity.md)
 for the macOS version actually exercised.
 

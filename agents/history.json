@@ -3413,6 +3413,36 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "09dcedf4-3ab2-475d-b3ec-83f5ec899b9e",
+      "timestamp": "2026-12-07T13:35:05Z",
+      "kind": "implementation",
+      "summary": "Complete macOS preview packaging, integrity, and disposable installation verification",
+      "intentTags": [
+        "ZIT-192",
+        "ZIT-196",
+        "macOS",
+        "packaging",
+        "Arabic"
+      ],
+      "conversation": "conversations/2026-12-07-13-35-05-09dcedf4-3ab2-475d-b3ec-83f5ec899b9e.md",
+      "research": "researches/2026-12-07-13-35-05-09dcedf4-3ab2-475d-b3ec-83f5ec899b9e.md",
+      "commands": "commands/2026-12-07-13-35-05-09dcedf4-3ab2-475d-b3ec-83f5ec899b9e.md",
+      "artifacts": [],
+      "decisions": [
+        "Build the 0.1.0 macOS arm64 preview with pinned native inputs",
+        "Record ad-hoc signing and unverified notarization independently of archive integrity"
+      ],
+      "verification": [
+        "Matched the archive and all bundle digests across two clean checkouts",
+        "Rejected an altered archive and verified the extracted bundle inventory",
+        "Launched and upgraded with the Arabic fixture and compared the user profile and workspace after removal"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }
