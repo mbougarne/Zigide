@@ -3586,6 +3586,38 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "b16bf290-1738-444c-9959-9cc7e0bbd633",
+      "timestamp": "2026-12-07T16:24:54Z",
+      "kind": "verification",
+      "summary": "Audit preview readiness and verify final Mac archive contents",
+      "intentTags": [
+        "ZIT-210",
+        "ZIT-216",
+        "preview",
+        "Arabic",
+        "recovery",
+        "license-audit"
+      ],
+      "conversation": "conversations/2026-12-07-16-24-54-b16bf290-1738-444c-9959-9cc7e0bbd633.md",
+      "research": "researches/2026-12-07-16-24-54-b16bf290-1738-444c-9959-9cc7e0bbd633.md",
+      "commands": "commands/2026-12-07-16-24-54-b16bf290-1738-444c-9959-9cc7e0bbd633.md",
+      "artifacts": [],
+      "decisions": [
+        "Keep VoiceOver open and record a hold on public release",
+        "Record the historical path correction without duplicating the path",
+        "Use the App Support profile created by Zigide for the clean Mac check"
+      ],
+      "verification": [
+        "256 tests passed, including Arabic Zig, ZLS and extension preflight",
+        "Verified final archive and bundle integrity with altered-member and metadata rejection regressions",
+        "Verified Arabic search, diagnostic navigation, repair, rebuild and interruption recovery on the packaged app"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }
