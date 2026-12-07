@@ -3618,6 +3618,66 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "99974db3-2fc3-47db-8404-039a19681e7a",
+      "timestamp": "2026-12-07T18:26:00Z",
+      "kind": "native-ui-audit",
+      "summary": "Compared the Mac workbench with the maintainer's HTML prototype and identified visual and functional parity gaps.",
+      "intentTags": [
+        "macOS",
+        "native-ui",
+        "Arabic"
+      ],
+      "conversation": "conversations/2026-12-07-18-26-00-99974db3-2fc3-47db-8404-039a19681e7a.md",
+      "research": "researches/2026-12-07-18-26-00-99974db3-2fc3-47db-8404-039a19681e7a.md",
+      "commands": "commands/2026-12-07-18-26-00-99974db3-2fc3-47db-8404-039a19681e7a.md",
+      "artifacts": [],
+      "decisions": [
+        "Use matching logical viewport sizes and the same Arabic workspace for native parity reviews"
+      ],
+      "verification": [
+        "Checked the HTML and macOS screenshots for the editor, workspace search, Settings and Outline",
+        "Confirmed the Arabic text result at line 1, byte 20"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
+    },
+    {
+      "id": "6b1b3ee6-bca0-48d8-bc55-ae6cb920fa67",
+      "timestamp": "2026-12-07T18:33:00Z",
+      "kind": "native-file-icon-themes",
+      "summary": "Ported the Minimal and Colorful file icon themes to Zig/DVUI with a persisted User setting.",
+      "intentTags": [
+        "macOS",
+        "native-ui",
+        "Arabic"
+      ],
+      "conversation": "conversations/2026-12-07-18-33-00-6b1b3ee6-bca0-48d8-bc55-ae6cb920fa67.md",
+      "research": "researches/2026-12-07-18-33-00-6b1b3ee6-bca0-48d8-bc55-ae6cb920fa67.md",
+      "commands": "commands/2026-12-07-18-33-00-6b1b3ee6-bca0-48d8-bc55-ae6cb920fa67.md",
+      "artifacts": [
+        "src/application/config/settings.zig",
+        "src/ui/macos/icons.zig",
+        "src/ui/macos/shell.zig",
+        "docs/configuration-and-keybindings.md",
+        "tickets/native-ui-parity.md"
+      ],
+      "decisions": [
+        "Default to Minimal line icons and save Colorful as a user-level choice",
+        "Keep the remaining design work in the UI parity phase before preview qualification"
+      ],
+      "verification": [
+        "257 tests passed with Arabic ZLS and extension preflight",
+        "Native shell smoke and Arabic layout and rasterization tests passed",
+        "Verified theme changes, restart and reset, Arabic filename Quick Open, and Arabic workspace text search in a disposable Mac build"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }

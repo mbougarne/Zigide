@@ -75,7 +75,7 @@ const PaletteItem = struct {
     title: []const u8,
     detail: []const u8 = "",
     section: ?[]const u8 = null,
-    file: bool = false,
+    file_path: ?[]const u8 = null,
     action: ?PaletteAction = null,
 };
 pub const File = struct { id: u64, name: []const u8, path: []const u8, dirty: bool, external: bool = false };
@@ -144,6 +144,7 @@ pub const Model = struct {
     line_count: usize = 0,
     file_bytes: usize = 0,
     font_size: f32 = 14,
+    file_icon_theme: settings.FileIconTheme = .minimal,
     tab_size: usize = 4,
     message: ?[]const u8 = null,
     prompt: bool = false,
@@ -724,6 +725,7 @@ pub fn App(comptime Host: type) type {
                 theme.apply(displayed_appearance);
                 if (cocoa_window) |native| zigide_set_window_appearance(native, displayed_appearance.dark());
             }
+            file_icons = .{ .colorful = model.file_icon_theme == .colorful, .dark = displayed_appearance.dark() };
             const viewport = dvui.windowRect();
             const layout = ui.Layout.computeWorkbench(viewport.w, viewport.h, .{
                 .explorer_visible = focus.explorer_visible,
@@ -1008,7 +1010,7 @@ pub fn App(comptime Host: type) type {
                 sectionLabel(@src(), format("OPEN EDITORS  {d}", .{model.files.len}));
                 for (model.files) |doc| {
                     const parent = if (!std.fs.path.isAbsolute(doc.path)) std.fs.path.dirname(doc.path) orelse "" else "";
-                    if (fileRow(@src(), @intCast(doc.id), doc.name, .{
+                    if (fileRow(@src(), @intCast(doc.id), doc.name, doc.path, .{
                         .detail = parent,
                         .dirty = doc.dirty,
                         .selected = model.active == doc.id,
@@ -1028,7 +1030,7 @@ pub fn App(comptime Host: type) type {
                             explorerLabel(@src(), format("{s} (blocked)", .{short(row.name, 27)}), depth, row.identity);
                         } else {
                             var row_data: dvui.WidgetData = undefined;
-                            if (fileRow(@src(), row.identity, row.name, .{
+                            if (fileRow(@src(), row.identity, row.name, row.path, .{
                                 .depth = depth,
                                 .folder = row.kind == .folder,
                                 .expanded = row.expanded,
@@ -1139,7 +1141,7 @@ pub fn App(comptime Host: type) type {
                 crumb.drawBackground();
                 var face = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both, .role = .none });
                 if (file) {
-                    fileGlyph(@src(), part);
+                    fileGlyph(@src(), model.active_path, 14);
                     _ = dvui.spacer(@src(), .{ .min_size_content = .width(4) });
                 }
                 shapedLabelWithDirection(@src(), part, .{
@@ -1306,7 +1308,7 @@ pub fn App(comptime Host: type) type {
                     const caption = short(doc.name, 27);
                     var face = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_y = 0.5 });
                     defer face.deinit();
-                    fileGlyph(@src(), doc.name);
+                    fileGlyph(@src(), doc.path, file_icon_size);
                     shapedLabelWithDirection(@src(), caption, tab.data().options.strip().override(.{
                         .role = .none,
                         .gravity_y = 0.5,
@@ -1752,7 +1754,7 @@ pub fn App(comptime Host: type) type {
             for (locations, 0..) |location, i| {
                 const caption = if (location.filename) short(location.path, 120) else format("{s}:{d}:{d}  {s}", .{ short(location.path, 42), location.line, location.column, short(location.preview, 95) });
                 const name = if (location.filename) format("Open {s}", .{location.path}) else format("Open {s}, line {d}, byte {d}, {s}", .{ location.path, location.line, location.column, location.preview });
-                if (namedButton(@src(), caption, .{ .id_extra = i, .expand = .horizontal, .tab_index = 3, .label = .{ .text = name } })) {
+                if (namedButtonWithFile(@src(), caption, .{ .id_extra = i, .expand = .horizontal, .tab_index = 3, .label = .{ .text = name } }, location.path)) {
                     if (Host.goTo(location)) {
                         editor.reveal = true;
                         focus.region = .editor;
@@ -1794,7 +1796,7 @@ pub fn App(comptime Host: type) type {
                         .padding = .{ .x = 5, .w = 5, .y = 3, .h = 3 },
                     });
                     smallGlyph(@src(), .down, theme.colors.muted, 12);
-                    fileGlyph(@src(), item.path);
+                    fileGlyph(@src(), item.path, file_icon_size);
                     shapedLabelWithDirection(@src(), if (item.path.len == 0) "Workspace" else item.path, .{
                         .margin = .{ .x = 5 },
                         .gravity_y = 0.5,
@@ -2332,6 +2334,7 @@ pub fn App(comptime Host: type) type {
                 .{ .key = .insert_spaces, .title = "Insert Spaces", .detail = "Use spaces when indenting with Tab." },
                 .{ .key = .font_size, .title = "Font Size", .detail = "Editor text size in points." },
                 .{ .key = .build_timeout_seconds, .title = "Build Timeout", .detail = "Time limit in seconds. Use 0 for no timeout." },
+                .{ .key = .file_icon_theme, .title = "File Icon Theme", .detail = "Use line icons or colored badges for files and folders." },
             };
             var matched = false;
             for (rows) |row| {
@@ -2390,6 +2393,7 @@ pub fn App(comptime Host: type) type {
                 const shown = switch (value) {
                     .integer => |number| format("{d}", .{number}),
                     .boolean => |flag| if (flag) "On" else "Off",
+                    .file_icon_theme => |choice| iconThemeName(choice),
                 };
                 statusLabel(@src(), shown);
                 return;
@@ -2426,6 +2430,23 @@ pub fn App(comptime Host: type) type {
                         .gravity_y = 0.5,
                         .tab_index = 6,
                     })) saveSetting(key, .{ .boolean = enabled });
+                },
+                .file_icon_theme => |active| {
+                    for (std.enums.values(settings.FileIconTheme)) |choice| {
+                        var data: dvui.WidgetData = undefined;
+                        const current_choice = choice == active;
+                        const name = iconThemeName(choice);
+                        if (dvui.button(@src(), name, .{}, .{
+                            .id_extra = @intFromEnum(choice),
+                            .label = .{ .text = format("{s} file icons", .{name}) },
+                            .tab_index = 6,
+                            .gravity_y = 0.5,
+                            .data_out = &data,
+                            .color_fill = fill(if (current_choice) theme.colors.accent_soft else theme.colors.chrome),
+                            .color_text = fill(if (current_choice) theme.colors.accent_text else theme.colors.muted),
+                        }) and !current_choice) saveSetting(key, .{ .file_icon_theme = choice });
+                        if (data.accesskit_node()) |node| dvui.AccessKit.nodeSetSelected(node, current_choice);
+                    }
                 },
             }
             if (override != null and statusButton(@src(), "Reset", format("Reset {s} to inherited value", .{title}), 6, null))
@@ -2800,7 +2821,7 @@ pub fn App(comptime Host: type) type {
                             .title = doc.name,
                             .detail = if (!std.fs.path.isAbsolute(doc.path)) std.fs.path.dirname(doc.path) orelse "" else "",
                             .section = if (items.items.len == 0) "OPEN EDITORS" else null,
-                            .file = true,
+                            .file_path = doc.path,
                             .action = .{ .document = doc.id },
                         });
                         if (items.items.len == 60) return items.items;
@@ -3200,7 +3221,7 @@ fn filePaletteItem(location: ui_mod.work_loop.Location, first: bool) PaletteItem
         .title = std.fs.path.basename(location.path),
         .detail = std.fs.path.dirname(location.path) orelse "",
         .section = if (first) "WORKSPACE FILES" else null,
-        .file = true,
+        .file_path = location.path,
         .action = .{ .file = location },
     };
 }
@@ -3280,21 +3301,21 @@ fn paletteRow(src: std.builtin.SourceLocation, item: PaletteItem, index: usize, 
     if (selected and keyboard_move) dvui.scrollTo(.{ .screen_rect = button.data().rectScale().r });
     var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both });
     defer row.deinit();
-    if (item.file) fileGlyph(@src(), item.title);
+    if (item.file_path) |path| fileGlyph(@src(), path, file_icon_size);
     shapedLabelWithDirection(@src(), short(item.title, 73), .{
         .role = .none,
-        .padding = .{ .x = if (item.file) 7 else 0, .w = 7 },
+        .padding = .{ .x = if (item.file_path != null) 7 else 0, .w = 7 },
         .font = theme.uiFont(.body, 13),
         .color_text = fill(if (disabled) theme.colors.muted else theme.colors.text),
         .gravity_y = 0.5,
-    }, if (item.file) .file_name else .natural);
+    }, if (item.file_path != null) .file_name else .natural);
     if (item.detail.len != 0) shapedLabelWithDirection(@src(), short(item.detail, 70), .{
         .role = .none,
         .padding = .{},
         .font = theme.uiFont(.body, 11),
         .color_text = fill(theme.colors.muted),
         .gravity_y = 0.5,
-    }, if (item.file) .file_name else .natural);
+    }, if (item.file_path != null) .file_name else .natural);
     button.drawFocus();
     return button.clicked();
 }
@@ -3309,7 +3330,7 @@ const FileRowOptions = struct {
     data_out: ?*dvui.WidgetData = null,
 };
 
-fn fileRow(src: std.builtin.SourceLocation, id: usize, name: []const u8, opts: FileRowOptions) bool {
+fn fileRow(src: std.builtin.SourceLocation, id: usize, name: []const u8, path: []const u8, opts: FileRowOptions) bool {
     const action = if (opts.folder) (if (opts.expanded) "Collapse" else "Expand") else "Open";
     const accessibility = format("{s} {s}{s}{s}{s}", .{
         action, name, if (opts.detail.len != 0) ", " else "", opts.detail, if (opts.dirty) ", unsaved" else "",
@@ -3339,10 +3360,12 @@ fn fileRow(src: std.builtin.SourceLocation, id: usize, name: []const u8, opts: F
     defer row.deinit();
     if (opts.folder) {
         smallGlyph(@src(), if (opts.expanded) .down else .right, theme.colors.faint, 12);
-        smallGlyph(@src(), if (opts.expanded) .folder_open else .folder, theme.colors.muted, 15);
+        var widget = dvui.overlay(@src(), .{ .min_size_content = .{ .w = file_icon_size, .h = file_icon_size }, .gravity_y = 0.5, .role = .none });
+        icons.drawFolder(widget.data().contentRectScale(), name, opts.expanded, file_icons.colorful, file_icons.dark);
+        widget.deinit();
     } else {
         _ = dvui.spacer(@src(), .{ .min_size_content = .width(12) });
-        fileGlyph(@src(), name);
+        fileGlyph(@src(), path, file_icon_size);
     }
     const caption = if (opts.dirty) format("{s} *", .{short(name, 38)}) else short(name, 38);
     shapedLabelWithDirection(@src(), caption, .{
@@ -3368,19 +3391,25 @@ fn explorerLabel(src: std.builtin.SourceLocation, text: []const u8, depth: u8, i
 }
 
 fn namedButton(src: std.builtin.SourceLocation, text: []const u8, opts: dvui.Options) bool {
-    return namedButtonWithDirection(src, text, opts, .natural);
+    return namedButtonWithFile(src, text, opts, null);
 }
 
 const LabelDirection = enum { natural, file_name };
 
-fn namedButtonWithDirection(src: std.builtin.SourceLocation, text: []const u8, opts: dvui.Options, direction: LabelDirection) bool {
-    if (opts.expand != .horizontal and !shaping.needsShaping(text)) return dvui.button(src, text, .{}, opts);
+fn namedButtonWithFile(src: std.builtin.SourceLocation, text: []const u8, opts: dvui.Options, file_path: ?[]const u8) bool {
+    if (file_path == null and opts.expand != .horizontal and !shaping.needsShaping(text)) return dvui.button(src, text, .{}, opts);
     var button: dvui.ButtonWidget = undefined;
     button.init(src, .{}, opts);
     defer button.deinit();
     button.processEvents();
     button.drawBackground();
-    shapedLabelWithDirection(@src(), text, .{ .gravity_y = 0.5, .role = .none, .padding = .{}, .color_text = button.style().color(.text) }, direction);
+    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both, .role = .none });
+    if (file_path) |path| {
+        fileGlyph(@src(), path, file_icon_size);
+        _ = dvui.spacer(@src(), .{ .min_size_content = .width(5) });
+    }
+    shapedLabel(@src(), text, .{ .gravity_y = 0.5, .role = .none, .padding = .{}, .color_text = button.style().color(.text) });
+    row.deinit();
     button.drawFocus();
     return button.clicked();
 }
@@ -3546,23 +3575,20 @@ fn glyphButton(src: std.builtin.SourceLocation, icon: Icon, options: dvui.Option
     return button.clicked();
 }
 
-fn fileGlyph(src: std.builtin.SourceLocation, name: []const u8) void {
-    const ext = std.fs.path.extension(name);
-    const icon: Icon = if (std.ascii.eqlIgnoreCase(ext, ".zig") or std.ascii.eqlIgnoreCase(ext, ".zon"))
-        .zig
-    else if (std.ascii.eqlIgnoreCase(ext, ".json"))
-        .json
-    else if (std.ascii.eqlIgnoreCase(ext, ".md"))
-        .markdown
-    else
-        .document;
-    const tint = switch (icon) {
-        .zig => theme.colors.accent,
-        .json => theme.colors.warning,
-        .markdown => theme.colors.info,
-        else => theme.colors.muted,
+const file_icon_size = 16;
+var file_icons: struct { colorful: bool = false, dark: bool = true } = .{};
+
+fn iconThemeName(choice: settings.FileIconTheme) []const u8 {
+    return switch (choice) {
+        .minimal => "Minimal",
+        .colorful => "Colorful",
     };
-    smallGlyph(src, icon, tint, 15);
+}
+
+fn fileGlyph(src: std.builtin.SourceLocation, path: []const u8, size: f32) void {
+    var widget = dvui.overlay(src, .{ .min_size_content = .{ .w = size, .h = size }, .gravity_y = 0.5, .role = .none });
+    defer widget.deinit();
+    icons.drawFile(widget.data().contentRectScale(), path, file_icons.colorful, file_icons.dark);
 }
 
 fn smallGlyph(src: std.builtin.SourceLocation, icon: Icon, tint: dvui.Color, size: f32) void {

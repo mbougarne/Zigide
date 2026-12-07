@@ -318,6 +318,7 @@ pub const Configuration = struct {
             switch (present) {
                 .integer => |number| try document.write(number),
                 .boolean => |flag| try document.write(flag),
+                .file_icon_theme => |choice| try document.write(@tagName(choice)),
             }
         }
         try document.endObject();

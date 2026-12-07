@@ -1,4 +1,6 @@
+const std = @import("std");
 const dvui = @import("dvui");
+const theme = @import("theme.zig");
 
 pub const Icon = enum {
     explorer,
@@ -39,13 +41,7 @@ pub const Icon = enum {
 
 // Use the prototype's 24-unit artboard and 1.6-unit stroke at every size.
 pub fn draw(rect: dvui.RectScale, icon: Icon, color: dvui.ColorOrGradient) void {
-    const side = @min(rect.r.w, rect.r.h);
-    if (side <= 0) return;
-    const glyph: Glyph = .{
-        .origin = .{ .x = rect.r.x + (rect.r.w - side) / 2, .y = rect.r.y + (rect.r.h - side) / 2 },
-        .scale = side / 24,
-        .color = color,
-    };
+    const glyph = Glyph.init(rect, color) orelse return;
     switch (icon) {
         .explorer, .document => {
             glyph.fileOutline();
@@ -186,17 +182,167 @@ pub fn draw(rect: dvui.RectScale, icon: Icon, color: dvui.ColorOrGradient) void 
     }
 }
 
+const FileKind = enum { zig, zon, json, markdown, readme, test_file, build, settings, text };
+
+fn fileLanguage(path: []const u8) FileKind {
+    const ext = std.fs.path.extension(path);
+    if (std.ascii.eqlIgnoreCase(ext, ".zig")) return .zig;
+    if (std.ascii.eqlIgnoreCase(ext, ".zon")) return .zon;
+    if (std.ascii.eqlIgnoreCase(ext, ".json")) return .json;
+    if (std.ascii.eqlIgnoreCase(ext, ".md")) return .markdown;
+    return .text;
+}
+
+fn fileKind(path: []const u8) FileKind {
+    const name = std.fs.path.basename(path);
+    if (std.ascii.eqlIgnoreCase(name, "build.zig")) return .build;
+    if (std.ascii.eqlIgnoreCase(name, ".zigide-settings.json")) return .settings;
+    if (std.ascii.eqlIgnoreCase(std.mem.sliceTo(name, '.'), "README")) return .readme;
+    const language = fileLanguage(path);
+    if (language == .zig) {
+        if (name.len >= 9) {
+            const suffix = name[name.len - 9 ..];
+            if (std.ascii.eqlIgnoreCase(suffix, "_test.zig") or std.ascii.eqlIgnoreCase(suffix, ".test.zig")) return .test_file;
+        }
+        var folders = std.mem.tokenizeScalar(u8, std.fs.path.dirname(path) orelse "", '/');
+        while (folders.next()) |folder| {
+            if (std.ascii.eqlIgnoreCase(folder, "test") or std.ascii.eqlIgnoreCase(folder, "tests")) return .test_file;
+        }
+    }
+    return language;
+}
+
+fn badgeColor(light: u24, dark: u24, is_dark: bool) dvui.Color {
+    const color = if (is_dark) dark else light;
+    return .{ .r = @truncate(color >> 16), .g = @truncate(color >> 8), .b = @truncate(color), .a = 255 };
+}
+
+pub fn drawFile(rect: dvui.RectScale, path: []const u8, colorful: bool, dark: bool) void {
+    if (!colorful) {
+        const icon: Icon = switch (fileLanguage(path)) {
+            .zig, .zon => .zig,
+            .json => .json,
+            .markdown => .markdown,
+            else => .document,
+        };
+        const color = switch (icon) {
+            .zig => theme.colors.accent,
+            .json => theme.colors.warning,
+            .markdown => theme.colors.info,
+            else => theme.colors.muted,
+        };
+        return draw(rect, icon, .{ .color = color });
+    }
+
+    const kind = fileKind(path);
+    const color = switch (kind) {
+        .zig => badgeColor(0xe08a12, 0xf5a937, dark),
+        .zon => badgeColor(0xb7700b, 0xd9973a, dark),
+        .json => badgeColor(0xb8900a, 0xe3c254, dark),
+        .markdown, .readme => badgeColor(0x3b76d6, 0x78a8f0, dark),
+        .test_file => badgeColor(0x23884a, 0x73c98f, dark),
+        .build => badgeColor(0xd3591f, 0xf08a5a, dark),
+        .settings => badgeColor(0x6b7484, 0xa3acbb, dark),
+        .text => badgeColor(0x8a93a2, 0x8a93a2, dark),
+    };
+    var glyph = Glyph.init(rect, .{ .color = color }) orelse return;
+    glyph.filledRect(3, 3, 18, 18, 4.5);
+    glyph.color = .{ .color = badgeColor(0xffffff, 0x15181d, dark) };
+    glyph.stroke_width = 2.2;
+    switch (kind) {
+        .zig => glyph.line(&.{ .{ 8, 8.5 }, .{ 16, 8.5 }, .{ 8, 15.5 }, .{ 16, 15.5 } }),
+        .zon => glyph.polygon(&.{ .{ 8, 10.2 }, .{ 12, 8 }, .{ 16, 10.2 }, .{ 16, 14.3 }, .{ 12, 16.5 }, .{ 8, 14.3 } }, false),
+        .json => {
+            glyph.stroke_width = 1.8;
+            for ([_]f32{ -1, 1 }) |side| {
+                glyph.line(&.{
+                    .{ 12 + side * 2, 7.8 },  .{ 12 + side * 3.8, 8.7 },  .{ 12 + side * 3.8, 10.6 },
+                    .{ 12 + side * 5.1, 12 }, .{ 12 + side * 3.8, 13.4 }, .{ 12 + side * 3.8, 15.3 },
+                    .{ 12 + side * 2, 16.2 },
+                });
+            }
+        },
+        .markdown => {
+            glyph.stroke_width = 1.8;
+            glyph.line(&.{ .{ 6.8, 15.5 }, .{ 6.8, 8.5 }, .{ 9.4, 11.7 }, .{ 12, 8.5 }, .{ 12, 15.5 } });
+            glyph.line(&.{ .{ 16.2, 8.5 }, .{ 16.2, 15.5 } });
+            glyph.line(&.{ .{ 14.1, 13.4 }, .{ 16.2, 15.5 }, .{ 18.3, 13.4 } });
+        },
+        .readme => {
+            glyph.line(&.{ .{ 12, 11 }, .{ 12, 16.2 } });
+            glyph.filledRect(10.9, 6.9, 2.2, 2.2, 1.1);
+        },
+        .test_file => glyph.line(&.{ .{ 7.8, 12.4 }, .{ 10.6, 15.2 }, .{ 16.2, 9.2 } }),
+        .build => glyph.polygon(&.{ .{ 10, 7.8 }, .{ 16.6, 12 }, .{ 10, 16.2 } }, true),
+        .settings => {
+            glyph.stroke_width = 1.8;
+            glyph.line(&.{ .{ 7.5, 9.5 }, .{ 16.5, 9.5 } });
+            glyph.line(&.{ .{ 7.5, 14.5 }, .{ 16.5, 14.5 } });
+            glyph.filledRect(8.2, 7.5, 4, 4, 2);
+            glyph.filledRect(11.8, 12.5, 4, 4, 2);
+        },
+        .text => {
+            glyph.line(&.{ .{ 8, 9.5 }, .{ 16, 9.5 } });
+            glyph.line(&.{ .{ 8, 14.5 }, .{ 13, 14.5 } });
+        },
+    }
+}
+
+fn folderColor(name: []const u8, dark: bool) dvui.Color {
+    for ([_][]const u8{ "src", "source", "lib" }) |source| {
+        if (std.ascii.eqlIgnoreCase(name, source)) return badgeColor(0x4a82e0, 0x6f9cf0, dark);
+    }
+    for ([_][]const u8{ "test", "tests" }) |test_dir| {
+        if (std.ascii.eqlIgnoreCase(name, test_dir)) return badgeColor(0x2f9a58, 0x67bf86, dark);
+    }
+    for ([_][]const u8{ "i18n", "l10n", "locale", "locales" }) |locale| {
+        if (std.ascii.eqlIgnoreCase(name, locale)) return badgeColor(0x8a5cd6, 0xb392ee, dark);
+    }
+    return badgeColor(0x8f99a8, 0x8f99a8, dark);
+}
+
+pub fn drawFolder(rect: dvui.RectScale, name: []const u8, expanded: bool, colorful: bool, dark: bool) void {
+    if (!colorful) return draw(rect, if (expanded) .folder_open else .folder, .{ .color = theme.colors.muted });
+    const color = folderColor(name, dark);
+    var back = color;
+    if (expanded) back.a = 140;
+    var glyph = Glyph.init(rect, .{ .color = back }) orelse return;
+    if (!expanded) glyph.filledRect(2.5, 7, 19, 12.5, 2);
+    glyph.polygon(&.{ .{ 2.5, 10.5 }, .{ 2.5, 7 }, .{ 3, 5.5 }, .{ 4.5, 5 }, .{ 8.8, 5 }, .{ 14.3, 10.5 } }, true);
+    glyph.polygon(&.{ .{ 10.8, 7 }, .{ 19.5, 7 }, .{ 21, 7.5 }, .{ 21.5, 9 }, .{ 21.5, 10.5 }, .{ 14.3, 10.5 } }, true);
+    if (expanded) {
+        glyph.color = .{ .color = color };
+        glyph.polygon(&.{ .{ 4.4, 10.5 }, .{ 21.8, 10.5 }, .{ 19.9, 18.1 }, .{ 18, 19.5 }, .{ 4.5, 19.5 }, .{ 2.5, 17.5 }, .{ 2.5, 12.9 } }, true);
+    }
+}
+
 const Glyph = struct {
     origin: dvui.Point.Physical,
     scale: f32,
     color: dvui.ColorOrGradient,
+    stroke_width: f32 = 1.6,
+
+    fn init(rect: dvui.RectScale, color: dvui.ColorOrGradient) ?Glyph {
+        const side = @min(rect.r.w, rect.r.h);
+        if (side <= 0) return null;
+        return .{
+            .origin = .{ .x = rect.r.x + (rect.r.w - side) / 2, .y = rect.r.y + (rect.r.h - side) / 2 },
+            .scale = side / 24,
+            .color = color,
+        };
+    }
+
+    fn filledRect(self: Glyph, x: f32, y: f32, w: f32, h: f32, radius: f32) void {
+        const top = self.at(.{ x, y });
+        dvui.Rect.Physical.fill(.{ .x = top.x, .y = top.y, .w = w * self.scale, .h = h * self.scale }, .round(radius * self.scale), .{ .color = self.color });
+    }
 
     fn at(self: Glyph, p: [2]f32) dvui.Point.Physical {
         return .{ .x = self.origin.x + p[0] * self.scale, .y = self.origin.y + p[1] * self.scale };
     }
 
     fn stroke(self: Glyph, path: dvui.Path, closed: bool) void {
-        path.stroke(.{ .color = self.color, .thickness = 1.6 * self.scale, .closed = closed, .fade = @min(1, self.scale) });
+        path.stroke(.{ .color = self.color, .thickness = self.stroke_width * self.scale, .closed = closed, .fade = @min(1, self.scale) });
     }
 
     fn line(self: Glyph, points: []const [2]f32) void {

@@ -1469,6 +1469,7 @@ const Host = struct {
             .workspace_path = if (session.root) |root| root.path else null,
             .active = if (session.active) |id| @intFromEnum(id) else null,
             .font_size = @floatFromInt(state.configuration.settings.get(.font_size).value.integer),
+            .file_icon_theme = state.configuration.settings.get(.file_icon_theme).value.file_icon_theme,
             .tab_size = state.editor.tab_size,
             .message = if (state.message) |status| status.message() else null,
             .status = state.status.document,

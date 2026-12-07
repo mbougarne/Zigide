@@ -2,10 +2,11 @@ const std = @import("std");
 const foundation = @import("foundation");
 const json = @import("json.zig");
 
-pub const Key = enum { tab_size, insert_spaces, font_size, word_wrap, build_timeout_seconds };
+pub const Key = enum { tab_size, insert_spaces, font_size, word_wrap, build_timeout_seconds, file_icon_theme };
 pub const Layer = enum { user, workspace };
 pub const Source = enum { default, user, workspace };
-pub const Value = union(enum) { integer: i64, boolean: bool };
+pub const FileIconTheme = enum { minimal, colorful };
+pub const Value = union(enum) { integer: i64, boolean: bool, file_icon_theme: FileIconTheme };
 pub const Range = struct { min: i64, max: i64 };
 pub const Descriptor = struct {
     name: []const u8,
@@ -27,6 +28,7 @@ pub const descriptors: std.EnumArray(Key, Descriptor) = .init(.{
     .insert_spaces = .{ .name = "editor.insertSpaces", .default = .{ .boolean = true }, .scope = .workspace },
     .font_size = .{ .name = "editor.fontSize", .default = .{ .integer = 14 }, .scope = .user, .range = .{ .min = 8, .max = 72 } },
     .word_wrap = .{ .name = "editor.wordWrap", .default = .{ .boolean = false }, .scope = .workspace },
+    .file_icon_theme = .{ .name = "workbench.iconTheme", .default = .{ .file_icon_theme = .minimal }, .scope = .user },
     .build_timeout_seconds = .{ .name = "tasks.buildTimeoutSeconds", .default = .{ .integer = 120 }, .scope = .workspace, .range = .{ .min = 0, .max = 3600 } },
 });
 
@@ -164,14 +166,14 @@ fn parseDocument(result: *Parsed, doc: *json.Document, allocator: std.mem.Alloca
         diagnostic.key = name;
         const value_type = try doc.scanner.peekNextTokenType();
         const raw = try doc.valueBytes();
-        diagnostic.code = if (findKey(name)) |key| decode(result, layer, &seen, key, value_type, raw) orelse continue else .unknown_setting;
+        diagnostic.code = if (findKey(name)) |key| (try decode(result, allocator, layer, &seen, key, value_type, raw)) orelse continue else .unknown_setting;
         try result.diagnostics.add(diagnostic);
     }
     _ = try doc.scanner.next();
     if (try doc.scanner.next() != .end_of_document) return error.SyntaxError;
 }
 
-fn decode(result: *Parsed, layer: Layer, seen: *std.EnumSet(Key), key: Key, token: std.json.TokenType, raw: []const u8) ?json.Code {
+fn decode(result: *Parsed, allocator: std.mem.Allocator, layer: Layer, seen: *std.EnumSet(Key), key: Key, token: std.json.TokenType, raw: []const u8) error{OutOfMemory}!?json.Code {
     if (seen.contains(key)) {
         result.values.set(key, null);
         return .duplicate_setting;
@@ -185,6 +187,15 @@ fn decode(result: *Parsed, layer: Layer, seen: *std.EnumSet(Key), key: Key, toke
         .number => blk: {
             if (descriptor.default != .integer or std.mem.indexOfAny(u8, raw, ".eE") != null) return .wrong_type;
             break :blk .{ .integer = std.fmt.parseInt(i64, raw, 10) catch return .out_of_range };
+        },
+        .string => blk: {
+            if (descriptor.default != .file_icon_theme) return .wrong_type;
+            const parsed = std.json.parseFromSlice(FileIconTheme, allocator, raw, .{}) catch |err| {
+                if (err == error.OutOfMemory) return error.OutOfMemory;
+                return .invalid_setting_value;
+            };
+            defer parsed.deinit();
+            break :blk .{ .file_icon_theme = parsed.value };
         },
         else => return .wrong_type,
     };
@@ -237,5 +248,28 @@ test "malformed and trailing settings never expose a partial document" {
         try std.testing.expect(!parsed.usable);
         try std.testing.expectEqual(null, parsed.values.get(.tab_size));
         try std.testing.expectEqual(.malformed_json, parsed.diagnostics.items.items[0].code);
+    }
+}
+
+test "file icon theme accepts the two theme names in user settings" {
+    const Case = struct { layer: Layer, input: []const u8, choice: ?FileIconTheme = null, issue: ?json.Code = null };
+    const cases = [_]Case{
+        .{ .layer = .user, .input = "\"minimal\"", .choice = .minimal },
+        .{ .layer = .user, .input = "\"colo\\u0072ful\"", .choice = .colorful },
+        .{ .layer = .user, .input = "\"unknown\"", .issue = .invalid_setting_value },
+        .{ .layer = .user, .input = "false", .issue = .wrong_type },
+        .{ .layer = .workspace, .input = "\"colorful\"", .issue = .wrong_scope },
+    };
+    inline for (cases) |case| {
+        var parsed = try parse(std.testing.allocator, case.layer, "{\"workbench.iconTheme\":" ++ case.input ++ "}");
+        defer parsed.deinit();
+        try std.testing.expect(parsed.usable);
+        if (case.choice) |choice| {
+            try std.testing.expectEqual(choice, parsed.values.get(.file_icon_theme).?.file_icon_theme);
+            try std.testing.expectEqual(@as(usize, 0), parsed.diagnostics.items.items.len);
+        } else {
+            try std.testing.expectEqual(null, parsed.values.get(.file_icon_theme));
+            try std.testing.expectEqual(case.issue.?, parsed.diagnostics.items.items[0].code);
+        }
     }
 }

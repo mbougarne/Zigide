@@ -14,6 +14,7 @@ pub const Code = enum {
     wrong_scope,
     wrong_type,
     out_of_range,
+    invalid_setting_value,
     invalid_binding,
     invalid_chord,
     invalid_command_id,
