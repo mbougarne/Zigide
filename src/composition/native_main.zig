@@ -1063,6 +1063,35 @@ const Host = struct {
         state.explorer.toggle(id);
     }
 
+    pub fn treeCollapse() void {
+        state.explorer.collapseFolders();
+    }
+
+    pub fn treeRefresh() void {
+        state.explorer.refresh() catch state.setFailure(.explorer);
+    }
+
+    pub fn treeCreate(folder: []const u8, name: []const u8) ?[]const u8 {
+        const root = state.workspace.session.root orelse return "Open a workspace first.";
+        if (name.len == 0 or std.mem.indexOfAny(u8, name, "/\x00\r\n") != null or
+            std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, ".."))
+            return "Enter a file name without path separators.";
+        const relative = std.fs.path.join(state.allocator, &.{ folder, name }) catch return "Could not allocate the file path.";
+        defer state.allocator.free(relative);
+        state.tree_files.createEmpty(root.path, relative) catch |err| return switch (err) {
+            error.PathAlreadyExists => "A file or folder with this name already exists.",
+            error.NameTooLong => "This file name is too long.",
+            error.FileNotFound => "The destination folder no longer exists.",
+            else => "Could not create a file in this folder.",
+        };
+        _ = state.workspace.openTreeFile(state.tree_files.port(), relative) catch {
+            state.setFailure(.explorer);
+            return null;
+        };
+        state.editor.cancel();
+        return null;
+    }
+
     pub fn treeOpen(id: usize) void {
         const relative = state.explorer.relativeFile(id) orelse return;
         _ = state.workspace.openTreeFile(state.tree_files.port(), relative) catch return state.setFailure(.explorer);
@@ -1452,6 +1481,37 @@ const Host = struct {
     pub fn output(arena: std.mem.Allocator, channel: application.output.Channel) application.output.View {
         if (channel == .extension) return state.extensions.outputView(arena);
         return state.workbench.output.view(arena, channel);
+    }
+
+    pub fn extensionRows(arena: std.mem.Allocator) []const shell.ExtensionRow {
+        const catalog = if (state.extension_catalog) |*installed| installed else return &.{};
+        const rows = arena.alloc(shell.ExtensionRow, catalog.entries.len) catch return &.{};
+        for (catalog.entries, rows) |*entry, *row| {
+            const status = state.extensions.packageState(entry);
+            const name = if (entry.identity) |identity| identity.name else if (std.unicode.utf8ValidateSlice(entry.name)) entry.name else "Invalid package name";
+            row.* = .{
+                .name = name,
+                .id = if (entry.identity) |identity| identity.id else "",
+                .version = if (entry.identity) |identity| identity.version else "",
+                .status = if (status) |value|
+                    switch (value) {
+                        .active => "Active",
+                        .failed => "Failed",
+                        .stopped => "Stopped",
+                        .starting => "Starting",
+                        .stopping => "Stopping",
+                        else => "Inactive",
+                    }
+                else switch (entry.status) {
+                    .inactive => "Installed",
+                    .shadowed => "Shadowed",
+                    .incompatible_protocol, .unsupported_manifest => "Incompatible",
+                    .platform_unavailable => "Platform unavailable",
+                    else => "Invalid package",
+                },
+            };
+        }
+        return rows;
     }
 
     pub fn model(arena: std.mem.Allocator) shell.Model {
