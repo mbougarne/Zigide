@@ -1200,7 +1200,12 @@ pub fn App(comptime Host: type) type {
         }
 
         fn drawWelcome(model: Model, window: *c.SDL_Window, width: f32) void {
-            var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both });
+            var scroll = dvui.scrollArea(@src(), .{}, .{
+                .expand = .both,
+                .background = true,
+                .color_fill = fill(theme.colors.editor),
+                .corners = .square,
+            });
             defer scroll.deinit();
             var content = dvui.box(@src(), .{}, .{
                 .expand = .horizontal,
@@ -1479,18 +1484,6 @@ pub fn App(comptime Host: type) type {
                     .label = .{ .text = "Open editors" },
                 });
                 defer tabs.deinit();
-                if (welcome_open and tabs.addTabLabel(welcome_active, "Welcome", .{
-                    .id_extra = std.math.maxInt(usize),
-                    .label = .{ .text = "Welcome" },
-                    .padding = .{ .x = 12, .w = 12 },
-                    .margin = .{},
-                    .min_size_content = .height(34),
-                    .color_fill = fill(if (welcome_active) theme.colors.editor else theme.colors.chrome),
-                })) {
-                    welcome_active = true;
-                    focus.region = .editor;
-                    move_focus = true;
-                }
                 for (model.files) |doc| {
                     const active_tab = !welcome_active and model.active == doc.id;
                     if (active_tab) active = doc;
@@ -1526,6 +1519,36 @@ pub fn App(comptime Host: type) type {
                     if (tab.clicked()) {
                         Host.activate(doc.id);
                         welcome_active = false;
+                        focus.region = .editor;
+                        move_focus = true;
+                    }
+                }
+                if (welcome_open) {
+                    var tab = tabs.addTab(welcome_active, .{}, .{
+                        .id_extra = std.math.maxInt(usize),
+                        .label = .{ .text = "Welcome" },
+                        .padding = .{ .x = 12, .y = if (welcome_active) 0 else 2, .w = 10 },
+                        .margin = .{},
+                        .corners = .square,
+                        .border = if (welcome_active) .{ .y = 2 } else .{ .w = 1 },
+                        .min_size_content = .height(34),
+                        .color_fill = fill(if (welcome_active) theme.colors.editor else theme.colors.chrome),
+                        .color_border = fill(if (welcome_active) theme.colors.accent else theme.colors.border),
+                    });
+                    defer tab.deinit();
+                    var face = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_y = 0.5, .role = .none });
+                    const tint = if (welcome_active) theme.colors.text else theme.colors.muted;
+                    smallGlyph(@src(), .book, tint, 14);
+                    dvui.labelNoFmt(@src(), "Welcome", .{}, .{
+                        .padding = .{ .x = 6, .w = 4 },
+                        .font = theme.uiFont(.body, 13),
+                        .color_text = fill(tint),
+                        .gravity_y = 0.5,
+                        .role = .none,
+                    });
+                    face.deinit();
+                    if (tab.clicked()) {
+                        welcome_active = true;
                         focus.region = .editor;
                         move_focus = true;
                     }
