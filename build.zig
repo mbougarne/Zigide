@@ -335,6 +335,10 @@ pub fn build(b: *std.Build) void {
     integration_test_step.dependOn(&run_recovery_tests.step);
 
     const test_step = b.step("test", "Run repository, unit, integration, and module-boundary tests");
+    const user_data_tests = b.addTest(.{
+        .root_module = b.createModule(.{ .root_source_file = b.path("src/composition/user_data.zig"), .target = target, .optimize = optimize }),
+    });
+    test_step.dependOn(&b.addRunArtifact(user_data_tests).step);
     test_step.dependOn(&run_tests.step);
     test_step.dependOn(&run_file_io_tests.step);
     test_step.dependOn(&run_unit_tests.step);

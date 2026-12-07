@@ -1,6 +1,7 @@
 const std = @import("std");
 const application = @import("application");
 const adapters = @import("adapters");
+const UserData = @import("user_data.zig");
 const config = application.configuration;
 const config_commands = application.configuration_commands;
 
@@ -11,11 +12,9 @@ pub fn run(init: std.process.Init, context: *application.Context, args: []const 
     if (args.len > 2) return error.ExpectedOptionalWorkspaceDirectory;
 
     const allocator = init.arena.allocator();
-    const home = init.environ_map.get("HOME") orelse return error.MissingHomeDirectory;
-    if (!std.fs.path.isAbsolute(home)) return error.InvalidHomeDirectory;
-    const user_base = try std.fs.path.join(allocator, &.{ home, "Library", "Application Support", "Zigide" });
-    const user = try std.fs.path.join(allocator, &.{ user_base, "settings.json" });
-    const bindings = try std.fs.path.join(allocator, &.{ user_base, "keybindings.json" });
+    const profile = (try UserData.resolve(allocator, init.environ_map.get("HOME"))) orelse return error.MissingHomeDirectory;
+    const user = try profile.path(allocator, .settings);
+    const bindings = try profile.path(allocator, .keybindings);
     const workspace = if (args.len == 2) try workspaceSettingsPath(allocator, init.io, args[1]) else null;
 
     var local_files: adapters.LocalFiles = .{ .io = init.io, .max_bytes = config.json.max_bytes };

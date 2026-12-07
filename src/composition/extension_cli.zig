@@ -2,11 +2,16 @@ const std = @import("std");
 const adapters = @import("adapters");
 const discovery = @import("application").extension_discovery;
 const supervisor = @import("application").extension_supervisor;
+const UserData = @import("user_data.zig");
 const Label = std.fmt.Alt([]const u8, literalLabel);
 
 fn roots(init: std.process.Init, development: ?[]const u8) !discovery.Roots {
-    const home = init.environ_map.get("HOME");
-    const user = if (home) |path| try std.fs.path.join(init.arena.allocator(), &.{ path, "Library", "Application Support", "Zigide", "Extensions" }) else null;
+    const allocator = init.arena.allocator();
+    const profile = UserData.resolve(allocator, init.environ_map.get("HOME")) catch |err| switch (err) {
+        error.InvalidHomeDirectory => null,
+        else => return err,
+    };
+    const user = if (profile) |data| try data.path(allocator, .extensions) else null;
     return .{ .user = user, .development = development };
 }
 
