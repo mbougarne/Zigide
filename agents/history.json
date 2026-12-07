@@ -3384,6 +3384,35 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "ab840550-d58f-4f74-8344-2b25d5219490",
+      "timestamp": "2026-12-07T13:15:36Z",
+      "kind": "implementation",
+      "summary": "Define and verify the macOS application bundle layout",
+      "intentTags": [
+        "ZIT-191",
+        "macOS",
+        "packaging",
+        "Arabic"
+      ],
+      "conversation": "conversations/2026-12-07-13-15-36-ab840550-d58f-4f74-8344-2b25d5219490.md",
+      "research": "researches/2026-12-07-13-15-36-ab840550-d58f-4f74-8344-2b25d5219490.md",
+      "commands": "commands/2026-12-07-13-15-36-ab840550-d58f-4f74-8344-2b25d5219490.md",
+      "artifacts": [],
+      "decisions": [
+        "Keep org.zigide.editor and the native executable name",
+        "Share absolute user-profile path resolution across the native app and headless commands"
+      ],
+      "verification": [
+        "Verified a fresh arm64 bundle, its executable-relative SDL3 link and its ad-hoc seal",
+        "Passed native Arabic shaping and the packaged shell smoke",
+        "Launched the relocated app with an Arabic fixture file argument and verified external Recovery storage"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }

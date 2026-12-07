@@ -5,6 +5,7 @@ const adapters = @import("adapters");
 const shell = @import("native_shell");
 const ui = @import("ui").shell;
 const Workbench = @import("workbench.zig").Workbench;
+const UserData = @import("user_data.zig");
 const diagnostics = application.diagnostics;
 const contributions = application.extension_contributions;
 
@@ -143,15 +144,16 @@ const State = struct {
         errdefer self.explorer.deinit();
         self.status = .{ .session = &self.workspace.session };
         var paths: Configuration.Paths = .initFill(null);
+        const arena = init_data.arena.allocator();
+        const profile = if (test_mode) null else UserData.resolve(arena, init_data.environ_map.get("HOME")) catch |err| switch (err) {
+            error.InvalidHomeDirectory => null,
+            else => return err,
+        };
         if (!test_mode) {
-            if (init_data.environ_map.get("HOME")) |home| {
-                if (std.fs.path.isAbsolute(home)) {
-                    const arena = init_data.arena.allocator();
-                    const base = try std.fs.path.join(arena, &.{ home, "Library", "Application Support", "Zigide" });
-                    paths.set(.user_settings, try std.fs.path.join(arena, &.{ base, "settings.json" }));
-                    paths.set(.user_keybindings, try std.fs.path.join(arena, &.{ base, "keybindings.json" }));
-                    self.openRecovery(init_data.io, arena, base) catch self.setFailure(.recovery);
-                } else self.setFailure(.configuration);
+            if (profile) |data| {
+                paths.set(.user_settings, try data.path(arena, .settings));
+                paths.set(.user_keybindings, try data.path(arena, .keybindings));
+                self.openRecovery(init_data.io, arena, data) catch self.setFailure(.recovery);
             } else self.setFailure(.configuration);
         }
         self.configuration = Configuration.Configuration.init(self.allocator, paths, self.config_files.port());
@@ -170,12 +172,11 @@ const State = struct {
             .factory = self.extension_process.factory(),
             .ide_version = @import("project").version,
         };
-        if (!test_mode) self.loadExtensions(init_data) catch self.workbench.output.record(.application, "Extension packages could not be indexed.");
+        if (!test_mode) self.loadExtensions(init_data, profile) catch self.workbench.output.record(.application, "Extension packages could not be indexed.");
     }
 
-    fn loadExtensions(self: *State, init_data: std.process.Init) !void {
-        const home = init_data.environ_map.get("HOME");
-        const user = if (home) |path| try std.fs.path.join(init_data.arena.allocator(), &.{ path, "Library", "Application Support", "Zigide", "Extensions" }) else null;
+    fn loadExtensions(self: *State, init_data: std.process.Init, profile: ?UserData) !void {
+        const user = if (profile) |data| try data.path(init_data.arena.allocator(), .extensions) else null;
         const roots: application.extension_discovery.Roots = .{ .user = user, .development = init_data.environ_map.get("ZIGIDE_EXTENSION_DEVELOPMENT") };
         var files: adapters.LocalExtensionPackages = .{ .io = init_data.io };
         self.extension_catalog = try application.extension_discovery.discover(self.allocator, files.port(), roots);
@@ -427,12 +428,12 @@ const State = struct {
         self.message = null;
     }
 
-    fn openRecovery(self: *State, io: std.Io, arena: std.mem.Allocator, base: []const u8) !void {
-        std.Io.Dir.createDirAbsolute(io, base, .fromMode(0o700)) catch |err| switch (err) {
+    fn openRecovery(self: *State, io: std.Io, arena: std.mem.Allocator, profile: UserData) !void {
+        std.Io.Dir.createDirAbsolute(io, profile.directory, .fromMode(0o700)) catch |err| switch (err) {
             error.PathAlreadyExists => {},
             else => return err,
         };
-        const path = try std.fs.path.join(arena, &.{ base, "Recovery" });
+        const path = try profile.path(arena, .recovery);
         self.recovery_store = try adapters.LocalRecovery.open(io, path, Recovery.format.max_record, true);
         const store = self.recovery_store.?.port();
         var identity: [16]u8 = undefined;

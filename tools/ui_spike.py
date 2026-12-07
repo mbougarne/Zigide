@@ -10,6 +10,7 @@ import re
 import shutil
 import statistics
 import subprocess
+import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -19,8 +20,21 @@ CANDIDATES = ("appkit", "webview", "dvui")
 
 def bundle(candidate, input_fixture=False):
     suffix = "-input" if input_fixture else ""
+    if candidate != "shell":
+        destination = OUT / f"Zigide-{candidate}{suffix}.app"
+        return assemble_bundle(candidate, input_fixture, suffix, destination)
+    # Seal a fresh shell bundle before replacing the generated output.
+    OUT.mkdir(parents=True, exist_ok=True)
+    destination = OUT / "Zigide.app"
+    with tempfile.TemporaryDirectory(dir=OUT) as stage:
+        staged = assemble_bundle(candidate, input_fixture, suffix, Path(stage) / destination.name)
+        if destination.exists():
+            shutil.rmtree(destination)
+        return staged.rename(destination)
+
+
+def assemble_bundle(candidate, input_fixture, suffix, destination):
     native_shell = candidate == "shell"
-    destination = OUT / ("Zigide.app" if native_shell else f"Zigide-{candidate}{suffix}.app")
     executable_name = "zigide-native" if native_shell else "ui-spike"
     executable = ROOT / "zig-out" / "bin" / ("ui-native" if candidate == "dvui" else executable_name)
     if not executable.is_file():
@@ -39,7 +53,7 @@ def bundle(candidate, input_fixture=False):
         sdl = next((line.split()[0] for line in linked.splitlines()[1:] if "libSDL3" in line), None)
         if not sdl or not Path(sdl).is_file():
             raise RuntimeError("Native bundle requires a resolved installed SDL3 dylib")
-        library = frameworks / Path(sdl).name
+        library = frameworks / ("libSDL3.0.dylib" if native_shell else Path(sdl).name)
         if library.exists():
             library.chmod(library.stat().st_mode | 0o200)
         shutil.copy2(sdl, library)
@@ -67,20 +81,23 @@ def bundle(candidate, input_fixture=False):
                     subprocess.run(["install_name_tool", "-delete_rpath", rpath, str(binary)], check=True)
         # Sign the modified library before sealing the enclosing app.
         subprocess.run(["codesign", "--force", "--sign", "-", str(library)], check=True)
-    info = {
-        "CFBundleExecutable": executable_name,
-        "CFBundleIdentifier": "org.zigide.editor" if native_shell else f"org.zigide.spike.{candidate}{suffix}",
-        "CFBundleName": "Zigide" if native_shell else f"Zigide {candidate}{suffix} spike",
-        "CFBundlePackageType": "APPL",
-        "CFBundleVersion": "1",
-        "CFBundleShortVersionString": "0.0.0",
-        "NSHighResolutionCapable": True,
-        "LSMinimumSystemVersion": "14.0",
-    }
-    if not native_shell:
-        info.update(ZigideSpikeCandidate=candidate, ZigideSpikeInputFixture=input_fixture)
-    with (contents / "Info.plist").open("wb") as stream:
-        plistlib.dump(info, stream)
+    if native_shell:
+        shutil.copyfile(ROOT / "src/ui/macos/Info.plist", contents / "Info.plist")
+    else:
+        info = {
+            "CFBundleExecutable": executable_name,
+            "CFBundleIdentifier": f"org.zigide.spike.{candidate}{suffix}",
+            "CFBundleName": f"Zigide {candidate}{suffix} spike",
+            "CFBundlePackageType": "APPL",
+            "CFBundleVersion": "1",
+            "CFBundleShortVersionString": "0.0.0",
+            "NSHighResolutionCapable": True,
+            "LSMinimumSystemVersion": "14.0",
+            "ZigideSpikeCandidate": candidate,
+            "ZigideSpikeInputFixture": input_fixture,
+        }
+        with (contents / "Info.plist").open("wb") as stream:
+            plistlib.dump(info, stream)
     subprocess.run(["codesign", "--force", "--sign", "-", str(destination)], check=True)
     subprocess.run(["codesign", "--verify", "--deep", "--strict", str(destination)], check=True)
     return destination

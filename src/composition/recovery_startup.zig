@@ -1,12 +1,13 @@
 const std = @import("std");
 const application = @import("application");
 const adapters = @import("adapters");
+const UserData = @import("user_data.zig");
 const recovery = application.recovery;
 
 pub fn discover(init: std.process.Init) !?recovery.Catalogue {
-    const home = init.environ_map.get("HOME") orelse return null;
-    if (!std.fs.path.isAbsolute(home)) return error.InvalidHomeDirectory;
-    const path = try std.fs.path.join(init.arena.allocator(), &.{ home, "Library", "Application Support", "Zigide", "Recovery" });
+    const allocator = init.arena.allocator();
+    const profile = (try UserData.resolve(allocator, init.environ_map.get("HOME"))) orelse return null;
+    const path = try profile.path(allocator, .recovery);
     var store = adapters.LocalRecovery.open(init.io, path, recovery.format.max_record, false) catch |err| switch (err) {
         error.FileNotFound => return null,
         else => return err,

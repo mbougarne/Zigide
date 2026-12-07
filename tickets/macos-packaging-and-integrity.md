@@ -7,14 +7,19 @@
 
 ## ZIT-191: Define the Application Bundle Layout
 
-- **Status:** Planned
+- **Status:** Done
 - **Priority:** P1
 - **Estimate:** 1-2 days
 - **Dependencies:** ZIT-089, ZIT-189
 - **Description:** Define executable, resources, metadata, identity, icons, libraries, and data-location boundaries for the macOS bundle.
 - **Acceptance criteria:**
-  - [ ] User settings, logs, recovery, extensions, and workspace state remain outside the bundle.
-  - [ ] Bundle identity and resource paths are stable and documented.
+  - [x] User settings, logs, recovery, extensions, and workspace state remain outside the bundle.
+  - [x] Bundle identity and resource paths are stable and documented.
+
+The [native bundle layout](../docs/macos-application-shell.md#bundle-layout)
+records the executable, metadata, resources, and user data locations.
+The packaging helper seals a fresh bundle. The app and headless commands
+share a Zig resolver for profile paths.
 
 ## ZIT-192: Produce Final Application Assets and Metadata
 
