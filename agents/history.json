@@ -3270,6 +3270,35 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "66f4082c-b6ba-4af9-88f1-8dafeec51f72",
+      "timestamp": "2026-12-07T10:44:49Z",
+      "kind": "implementation",
+      "summary": "Match the native Zigide workbench icons and control sizing to the HTML prototype",
+      "intentTags": [
+        "UI-fidelity",
+        "DVUI",
+        "Zig",
+        "Arabic"
+      ],
+      "conversation": "conversations/2026-12-07-10-44-49-66f4082c-b6ba-4af9-88f1-8dafeec51f72.md",
+      "research": "researches/2026-12-07-10-44-49-66f4082c-b6ba-4af9-88f1-8dafeec51f72.md",
+      "commands": "commands/2026-12-07-10-44-49-66f4082c-b6ba-4af9-88f1-8dafeec51f72.md",
+      "artifacts": [],
+      "decisions": [
+        "Reuse native controls and match the prototype geometry",
+        "Reserve a separate diagnostic location column"
+      ],
+      "verification": [
+        "Compared the Arabic workspace in the prototype and native shell",
+        "Verified Arabic query rendering, three matches, and compiler diagnostic navigation on macOS",
+        "Passed native build, lifecycle smoke, Arabic shaping, and shared UI checks"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }
