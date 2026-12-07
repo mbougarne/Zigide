@@ -3557,6 +3557,35 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "58020e3a-607b-4b76-9af0-14979ffb0dc0",
+      "timestamp": "2026-12-07T15:18:43Z",
+      "kind": "correction",
+      "summary": "Correct the VoiceOver attribution after an off-state control on the final Mac build",
+      "intentTags": [
+        "ZIT-208",
+        "ZIT-209",
+        "VoiceOver",
+        "Kana",
+        "verification"
+      ],
+      "conversation": "conversations/2026-12-07-15-18-43-58020e3a-607b-4b76-9af0-14979ffb0dc0.md",
+      "research": "researches/2026-12-07-15-18-43-58020e3a-607b-4b76-9af0-14979ffb0dc0.md",
+      "commands": "commands/2026-12-07-15-18-43-58020e3a-607b-4b76-9af0-14979ffb0dc0.md",
+      "artifacts": [],
+      "decisions": [
+        "Require independent VoiceOver actions and announcements before marking ZIT-208 qualified"
+      ],
+      "verification": [
+        "Final package archive and ad-hoc seal verified",
+        "Final packaged Arabic rebuild and Kana mark, cancel, commit and Undo passed",
+        "VoiceOver activation result was inconclusive after a control with VoiceOver off"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }

@@ -75,10 +75,11 @@ rather than visible-input latency and use the existing bounded deadlines.
 
 Apple M3 Pro (Mac15,6), 18 GiB RAM, connected to power, macOS 27.0.1
 (26A434), aarch64. Zig and ZLS 0.16.0, SDK 27.0, SDL 3.4.14. The
-packaged 0.1.0 arm64 release for device checks was built from
-`416a826e4cbfabbd45b53ca8f71aef3f1641d447`. The benchmark build added
-timing instrumentation to that revision. The test window used a 2× backing
-scale and started at the default content scale.
+packaged 0.1.0 arm64 release was first checked from
+`416a826e4cbfabbd45b53ca8f71aef3f1641d447`. Keyboard, VoiceOver and
+Kana were retested from `bd166d46dff60f9930a73b7d2ddc565564a7b673`
+with the final Zig instrumentation. The test window used a 2× backing scale
+and started at the default content scale.
 
 All measured native thresholds passed. The first process took 257.35 ms
 to record its initial workbench draw. The other processes took 132.06 to
@@ -136,7 +137,7 @@ services active and Explorer reconciliation timing still need measurement.
 | Check | Procedure and observation |
 | --- | --- |
 | Keyboard | Use Command-P and Return to open `src/نص.zig`. Replace the source with an Arabic `@compileError`, use Command-B and Tab to select Save and Build, then use Command-Shift-M and Space to open the problem. The caret moved to line 2, byte 21. Restore the source and rebuild. The build succeeded and Problems cleared. |
-| VoiceOver diagnostic | Enable VoiceOver, open Problems on a fresh Arabic build error, move the VoiceOver cursor to keyboard focus, interact and activate with VoiceOver-Space. The Problems button exposed severity, source, Arabic path and message, and activating it moved the caret to line 2, byte 21. Spoken output and traversal across all core regions remain to be verified. |
+| VoiceOver diagnostic | Enable VoiceOver and open Problems on a fresh Arabic build error. The macOS accessibility tree exposed severity, source, Arabic path, and message. The activation attempt with VoiceOver enabled moved the caret on the first package. The final package also navigated with the same synthetic key combo while VoiceOver was off. That control makes the activation evidence inconclusive. Test actual VoiceOver navigation, activation and announcements before qualification. |
 | Kana IME | Select the enabled Japanese Kana input source, open the source editor and enter marked text on the empty third line. Escape removed the visible composition, left the caret at line 3, byte 1 and kept the file clean. Compose again and commit with Return. A single `た` was committed, the caret moved to byte 4 and Undo restored the clean buffer. |
 | Scaling and fallback | With all 107 source bytes selected, increase content scale twice using Command-Equals. The selection stayed at 107 bytes. The mixed Arabic and Latin text, line numbers and panel headings remained readable without overlapping. Problems filters collapsed at the larger scale. Return to the original content scale with Command-Minus. Kana and mixed-width rendering were visible at the default scale. A change in display backing scale and fallback across additional fonts still need device verification. |
 
