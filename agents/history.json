@@ -3713,6 +3713,41 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "456c6b06-64fb-4bff-b7da-7fa00020d685",
+      "timestamp": "2026-12-07T20:07:01Z",
+      "kind": "native-workbench-layout-and-pages",
+      "summary": "Matched workbench spacing and the workspace selector, added native menus, moved Settings into an editor tab, and rebuilt Welcome in DVUI.",
+      "intentTags": [
+        "macOS",
+        "native-ui",
+        "Settings",
+        "Arabic"
+      ],
+      "conversation": "conversations/2026-12-07-20-07-01-456c6b06-64fb-4bff-b7da-7fa00020d685.md",
+      "research": "researches/2026-12-07-20-07-01-456c6b06-64fb-4bff-b7da-7fa00020d685.md",
+      "commands": "commands/2026-12-07-20-07-01-456c6b06-64fb-4bff-b7da-7fa00020d685.md",
+      "artifacts": [
+        "src/ui/macos/shell.zig",
+        "src/ui/macos/activation.m",
+        "src/ui/macos/theme.zig",
+        "tickets/native-ui-parity.md"
+      ],
+      "decisions": [
+        "Use a Settings editor tab with the existing configuration service",
+        "Keep macOS menu delivery in the platform bridge and dispatch actions in Zig",
+        "Show only actionable native walkthrough steps"
+      ],
+      "verification": [
+        "Repository checks and Arabic ZLS and extension checks passed",
+        "Final native shell smoke and Arabic shaping passed",
+        "Verified Open Editors, Arabic text and filename search, workspace menu, native View menu and Settings interactions in the disposable Mac workspace"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }

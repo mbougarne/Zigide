@@ -429,7 +429,7 @@ fn isPrintable(key: dvui.enums.Key) bool {
     };
 }
 
-fn shortcut(comptime Host: type, key: dvui.Event.Key) bool {
+pub fn shortcut(comptime Host: type, key: dvui.Event.Key) bool {
     const bindings = ui.keybindings;
     const name = switch (key.code) {
         .zero => "0",
