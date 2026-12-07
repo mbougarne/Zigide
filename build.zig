@@ -88,6 +88,7 @@ pub fn build(b: *std.Build) void {
             main.addImport("native_shell", native);
             main.addImport("project", project_module);
             const exe = b.addExecutable(.{ .name = "zigide-native", .root_module = main });
+            exe.headerpad_max_install_names = release_native;
             native_step.dependOn(&b.addInstallArtifact(exe, .{}).step);
             const run_smoke = b.addRunArtifact(exe);
             run_smoke.addArg("--smoke");
