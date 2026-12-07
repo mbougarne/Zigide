@@ -43,7 +43,10 @@ pub fn build(b: *std.Build) void {
     modules.get("adapters").?.addImport("extension_framing", extension_sdk.module("framing"));
     const project = b.addOptions();
     project.addOption([]const u8, "version", @import("build.zig.zon").version);
-    modules.get("composition").?.addOptions("project", project);
+    const release_native = b.option(bool, "release-native", "Strip the native executable and omit the development smoke entry point") orelse false;
+    project.addOption(bool, "release_native", release_native);
+    const project_module = project.createModule();
+    modules.get("composition").?.addImport("project", project_module);
     if (target.result.os.tag == .macos) {
         const adapters = modules.get("adapters").?;
         adapters.linkFramework("CoreServices", .{});
@@ -53,6 +56,7 @@ pub fn build(b: *std.Build) void {
     const native_step = b.step("native-shell", "Build the macOS DVUI app (enable with -Dnative-shell)");
     const native_smoke = b.step("native-shell-smoke", "Run the offscreen native shell lifecycle smoke test");
     const shaping_test = b.step("native-shaping-test", "Test macOS Arabic layout and rasterization");
+    const native_sdk = b.option([]const u8, "native-sdk", "macOS SDK path for a deployment-targeted native build");
     if (b.option(bool, "native-shell", "Enable the macOS DVUI build") orelse false) {
         if (target.result.os.tag != .macos or target.result.cpu.arch != .aarch64) @panic("The native shell targets macOS arm64");
         if (b.lazyDependency("dvui", .{
@@ -68,15 +72,21 @@ pub fn build(b: *std.Build) void {
             const native = b.createModule(.{ .root_source_file = b.path("src/ui/macos/shell.zig"), .target = target, .optimize = optimize, .link_libc = true });
             native.addImport("ui", modules.get("ui").?);
             native.addImport("dvui", dvui.module("dvui_sdl3"));
+            native.addImport("project", project_module);
             native.addCSourceFile(.{ .file = b.path("src/ui/macos/activation.m"), .flags = &.{ "-fobjc-arc", "-Wall", "-Wextra", "-Werror" } });
             native.linkFramework("Cocoa", .{});
             native.linkFramework("CoreText", .{});
             native.linkFramework("CoreGraphics", .{});
+            if (native_sdk) |sdk| {
+                native.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "usr/lib" }) });
+                native.addSystemIncludePath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "usr/include" }) });
+                native.addSystemFrameworkPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "System/Library/Frameworks" }) });
+            }
             native.linkSystemLibrary("objc", .{});
-            const main = b.createModule(.{ .root_source_file = b.path("src/composition/native_main.zig"), .target = target, .optimize = optimize });
+            const main = b.createModule(.{ .root_source_file = b.path("src/composition/native_main.zig"), .target = target, .optimize = optimize, .strip = if (release_native) true else null });
             for ([_][]const u8{ "application", "adapters", "foundation", "ui" }) |name| main.addImport(name, modules.get(name).?);
             main.addImport("native_shell", native);
-            main.addOptions("project", project);
+            main.addImport("project", project_module);
             const exe = b.addExecutable(.{ .name = "zigide-native", .root_module = main });
             native_step.dependOn(&b.addInstallArtifact(exe, .{}).step);
             const run_smoke = b.addRunArtifact(exe);
@@ -95,6 +105,29 @@ pub fn build(b: *std.Build) void {
         native_step.dependOn(&disabled.step);
         native_smoke.dependOn(&disabled.step);
         shaping_test.dependOn(&disabled.step);
+    }
+
+    const release_step = b.step("macos-release", "Build or verify a macOS arm64 preview archive and its integrity files");
+    if (b.graph.host.result.os.tag == .macos and b.graph.host.result.cpu.arch == .aarch64) {
+        const release_options = b.addOptions();
+        const dvui = @import("build.zig.zon").dependencies.dvui;
+        release_options.addOption([]const u8, "version", @import("build.zig.zon").version);
+        release_options.addOption([]const u8, "zig_version", @import("build.zig.zon").minimum_zig_version);
+        release_options.addOption([]const u8, "dvui_url", dvui.url);
+        release_options.addOption([]const u8, "dvui_hash", dvui.hash);
+        const release_tool = b.addExecutable(.{ .name = "zigide-macos-release", .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/macos_release.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseSafe,
+        }) });
+        release_tool.root_module.addOptions("release_options", release_options);
+        const run_release = b.addRunArtifact(release_tool);
+        run_release.setCwd(b.path("."));
+        run_release.addArg(b.graph.zig_exe);
+        if (b.args) |args| run_release.addArgs(args);
+        release_step.dependOn(&run_release.step);
+    } else {
+        release_step.dependOn(&b.addFail("The macOS release requires a macOS arm64 host").step);
     }
 
     const zigide = b.addExecutable(.{
