@@ -120,6 +120,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("tools/macos_release.zig"),
             .target = b.graph.host,
             .optimize = .ReleaseSafe,
+            .link_libc = true,
         }) });
         release_tool.root_module.addOptions("release_options", release_options);
         const run_release = b.addRunArtifact(release_tool);

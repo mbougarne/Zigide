@@ -35,6 +35,7 @@ const dvui_notices = [_][]const u8{
 };
 const accesskit_notices = [_][]const u8{ "LICENSE-APACHE", "LICENSE-MIT", "LICENSE.chromium" };
 const icon_sizes = [_]u16{ 16, 32, 128, 256, 512 };
+extern "c" fn renamex_np(old: [*:0]const u8, new: [*:0]const u8, flags: c_uint) c_int;
 
 const Context = struct {
     io: Io,
@@ -140,8 +141,21 @@ fn buildRelease(ctx: Context, root: []const u8, output: []const u8) !void {
     try write(ctx, staging, archive_sums, try checksumLine(ctx, staging, archive_name));
     try buildInfo(ctx, staging);
     try verify(ctx, staging);
-    try cwd.renamePreserve(staging, cwd, output, ctx.io);
+    try publishDirectory(ctx.a, staging, output);
     std.debug.print("Release output: {s}\n", .{output});
+}
+
+fn publishDirectory(allocator: std.mem.Allocator, staging: []const u8, output: []const u8) !void {
+    // Zig's non-replacing rename falls back to hard links on macOS. Use the
+    // native non-replacing directory rename to publish the verified output.
+    const source = try allocator.dupeZ(u8, staging);
+    const destination = try allocator.dupeZ(u8, output);
+    const rename_excl = 0x00000004;
+    switch (std.posix.errno(renamex_np(source, destination, rename_excl))) {
+        .SUCCESS => {},
+        .EXIST => return error.OutputAlreadyExists,
+        else => |err| return std.posix.unexpectedErrno(err),
+    }
 }
 
 fn createTemporary(ctx: Context, parent: []const u8) ![]const u8 {
