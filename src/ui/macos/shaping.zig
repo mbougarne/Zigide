@@ -263,7 +263,7 @@ fn setForeground(attributed: Ref, range: Range, color: dvui.Color) !void {
 
 pub const Span = struct { left: f32, right: f32 };
 
-fn utf16Offset(bytes: []const u8) c_long {
+pub fn utf16Offset(bytes: []const u8) c_long {
     var index: c_long = 0;
     var it = (std.unicode.Utf8View.init(bytes) catch return 0).iterator();
     while (it.nextCodepoint()) |point| index += if (point > 0xffff) @as(c_long, 2) else 1;
@@ -345,4 +345,27 @@ test "Core Text resolves distinct Zig colors around an Arabic function name" {
     const recolored = try Line.sourceStyled(source, 18, highlights);
     defer recolored.deinit();
     try std.testing.expect(line.style_key != recolored.style_key);
+}
+
+test "clicking a shaped hint returns its source boundary on a mixed Arabic row" {
+    const layout = @import("inlay_layout.zig");
+    const saved = "const @\"تحية\" = \"أهلًا 😀\";";
+    const anchor = std.mem.indexOf(u8, saved, " = ").?;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const text = try layout.Display.create(arena.allocator(), saved, &.{
+        .{ .offset = anchor, .label = ": []const u8" },
+    }, true);
+    const line = try Line.source(text.bytes, 18);
+    defer line.deinit();
+    const insertion = text.insertions[0].display;
+    // Measure interior glyphs. The isolate boundary itself can have two valid caret positions.
+    const boxes = try line.boxes(arena.allocator(), insertion.start + "\u{2068}: ".len, insertion.end - "8\u{2069}".len);
+    var hits: usize = 0;
+    for (boxes) |box| {
+        if (box.right - box.left < 1) continue;
+        try std.testing.expectEqual(anchor, text.toSource(line.hit((box.left + box.right) / 2)));
+        hits += 1;
+    }
+    try std.testing.expect(hits != 0);
 }

@@ -3853,6 +3853,43 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "078cca14-37a9-4b32-8271-05220d7d7b5c",
+      "timestamp": "2026-12-08T12:18:50Z",
+      "kind": "zig-zls-inlay-hints",
+      "summary": "Adds opt-in, display-only ZLS inlay hints and compares labels on the same benchmark source shown in VS Code.",
+      "intentTags": [
+        "Zig",
+        "ZLS",
+        "inlay hints",
+        "Arabic"
+      ],
+      "conversation": "conversations/2026-12-08-12-18-50-078cca14-37a9-4b32-8271-05220d7d7b5c.md",
+      "research": "researches/2026-12-08-12-18-50-078cca14-37a9-4b32-8271-05220d7d7b5c.md",
+      "commands": "commands/2026-12-08-12-18-50-078cca14-37a9-4b32-8271-05220d7d7b5c.md",
+      "artifacts": [
+        "src/adapters/lsp_client.zig",
+        "src/adapters/lsp_inlay.zig",
+        "src/ui/macos/editor.zig",
+        "src/ui/macos/inlay_layout.zig",
+        "tools/zls_spike.zig",
+        "tickets/zig-developer-workflow.md"
+      ],
+      "decisions": [
+        "Use an opt-in User setting for inlay hints",
+        "Keep display offsets and source offsets separate",
+        "Validate hints against the synchronized revision with a bounded request"
+      ],
+      "verification": [
+        "Repository checks and real ZLS inlay hint fixtures passed",
+        "Native shell smoke and Arabic Core Text tests passed",
+        "Compared exact benchmark hint labels and anchors with the provided VS Code capture"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }

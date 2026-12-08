@@ -90,6 +90,7 @@ pub fn main(init: std.process.Init) !void {
     try verifyFeatures(&client, file_arena.allocator(), fixture, root, arabic);
     try verifyDiagnostics(&client, file_arena.allocator(), arabic);
     try verifySemanticHighlighting(&client, file_arena.allocator(), workspace, root);
+    try verifyInlayHints(&client, file_arena.allocator(), workspace, root);
     const old_pid = client.pipe.?.child.id.?;
     measured = std.Io.Clock.awake.now(io).nanoseconds;
     try std.posix.kill(old_pid, .KILL);
@@ -295,7 +296,7 @@ fn verifySemanticHighlighting(client: *Client, a: std.mem.Allocator, fixture: st
     try fixture.writeFile(client.io, .{ .sub_path = "src/semantic.zig", .data = source });
     var doc: Client.Document = .{ .id = 55, .path = path, .version = 1, .saved = 1, .bytes = source };
     try client.sync(doc);
-    client.highlightDocument(doc.id, doc.version);
+    client.decorateDocument(doc.id, doc.version);
     const reference = std.mem.indexOf(u8, doc.bytes, "ArrayList") orelse unreachable;
     try client.query(.{ .feature = .hover, .document = doc, .caret = reference });
     if (try waitResult(client) != .hover) return error.MissingSemanticFixtureHover;
@@ -307,9 +308,9 @@ fn verifySemanticHighlighting(client: *Client, a: std.mem.Allocator, fixture: st
     try client.sync(doc);
     if (client.semanticHighlights(doc.id, doc.version - 1) != null or client.semanticHighlights(doc.id, doc.version) != null)
         return error.StaleSemanticHighlight;
-    client.highlightDocument(doc.id, doc.version);
+    client.decorateDocument(doc.id, doc.version);
     try expectSemanticRoles(client, doc);
-    client.highlightDocument(null, 0);
+    client.decorateDocument(null, 0);
     if (client.semanticHighlights(doc.id, doc.version) != null) return error.ClosedSemanticHighlight;
     std.debug.print("ZLS semantic highlighting PASS: resolved types, parameters and errors, Arabic source, fresh revision and independent hover\n", .{});
 }
@@ -337,4 +338,61 @@ fn expectSemanticRoles(client: *Client, doc: Client.Document) !void {
             return error.MissingSemanticRole;
         }
     }
+}
+
+fn verifyInlayHints(client: *Client, a: std.mem.Allocator, fixture: std.Io.Dir, root: []const u8) !void {
+    try fixture.createDir(client.io, "tools", .default_dir);
+    const comparison = "tools/production_text_summary.zig";
+    const working = std.Io.Dir.cwd();
+    const bytes = try working.readFileAlloc(client.io, comparison, a, .limited(16384));
+    const workloads = try working.readFileAlloc(client.io, "tools/text_workloads.zig", a, .limited(16384));
+    try fixture.writeFile(client.io, .{ .sub_path = comparison, .data = bytes });
+    try fixture.writeFile(client.io, .{ .sub_path = "tools/text_workloads.zig", .data = workloads });
+    const path = try std.fs.path.join(a, &.{ root, comparison });
+    const benchmark: Client.Document = .{ .id = 56, .path = path, .version = 1, .saved = 1, .bytes = bytes };
+    try client.sync(benchmark);
+    client.decorateDocument(benchmark.id, benchmark.version);
+    if (client.inlayHints(benchmark.id, benchmark.version) != null) return error.InlayHintsNotOptIn;
+    client.setInlayHints(true);
+    try expectHint(client, benchmark, "const Sample", ": type");
+    try expectHint(client, benchmark, "const check", ": bool");
+
+    const arabic_path = try std.fs.path.join(a, &.{ root, "src", "تلميحات.zig" });
+    const source =
+        \\fn greet(first: []const u8, second: usize) void {
+        \\    _ = first;
+        \\    _ = second;
+        \\}
+        \\pub fn sample() void {
+        \\    greet("أهلًا 😀", 42);
+        \\}
+    ;
+    try fixture.writeFile(client.io, .{ .sub_path = "src/تلميحات.zig", .data = source });
+    var arabic: Client.Document = .{ .id = 57, .path = arabic_path, .version = 1, .saved = 1, .bytes = source };
+    try client.sync(arabic);
+    client.decorateDocument(arabic.id, arabic.version);
+    if (client.inlayHints(benchmark.id, benchmark.version) != null) return error.WrongDocumentInlayHints;
+    try expectHint(client, arabic, "greet(\"أهلًا 😀\", ", "second:");
+    arabic.version += 1;
+    arabic.bytes = "// مراجعة\n" ++ source;
+    try client.sync(arabic);
+    if (client.inlayHints(arabic.id, arabic.version - 1) != null) return error.StaleInlayHints;
+    client.decorateDocument(arabic.id, arabic.version);
+    try expectHint(client, arabic, "greet(\"أهلًا 😀\", ", "second:");
+    client.setInlayHints(false);
+    if (client.inlayHints(arabic.id, arabic.version) != null) return error.InlayHintsStillVisible;
+    std.debug.print("ZLS inlay hints PASS: benchmark type locations, Arabic argument offsets, active document, revision and opt-in setting\n", .{});
+}
+
+fn expectHint(client: *Client, doc: Client.Document, prefix: []const u8, label: []const u8) !void {
+    const hints = for (0..1000) |_| {
+        client.tick();
+        if (client.phase != .ready) return client.failure orelse error.HintConnectionLost;
+        if (client.inlayHints(doc.id, doc.version)) |result| break result;
+        try std.Io.sleep(client.io, .fromMilliseconds(5), .awake);
+    } else return error.InlayHintDeadline;
+    const offset = (std.mem.indexOf(u8, doc.bytes, prefix) orelse return error.MissingHintSource) + prefix.len;
+    for (hints) |hint| if (hint.offset == offset and std.mem.eql(u8, std.mem.trim(u8, hint.label, " "), label)) return;
+    std.debug.print("Missing inlay {s} at byte {d} in test fixture ({d} hints)\n", .{ label, offset, hints.len });
+    return error.MissingInlayHint;
 }

@@ -12,7 +12,7 @@ Discover the selected Zig compiler and a compatible ZLS, persist an explicit use
 
 ## Editing and navigation
 
-Local highlighting covers offline and unsaved edits. ZLS semantic tokens add resolved types, parameters, and error tags and are bound to the synchronized revision. Add opt-in inlay hints for inferred types and parameter names. Keep hints separate from document text, selection, and copy. Test completion while typing, definition, references, rename, formatting, and diagnostic fixes in a workspace that imports a package. Use the Arabic sample for Unicode locations and edits.
+Local highlighting covers offline and unsaved edits. ZLS semantic tokens add resolved types, parameters, and error tags and are bound to the synchronized revision. Enable Inlay Hints under Language Server in User Settings to display inferred types and argument names. The editor keeps hints separate from document text, selection, and copy. Test completion while typing, definition, references, rename, formatting, and diagnostic fixes in a workspace that imports a package. Use the Arabic sample for Unicode locations and edits.
 
 ## Daily workflow check
 

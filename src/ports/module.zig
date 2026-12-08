@@ -13,6 +13,14 @@ pub const SourceHighlight = struct {
     pub const Kind = enum { keyword, builtin, function, type_name, string, number, comment, parameter, member };
 };
 
+/// Display-only label anchored to a source byte. Labels live with the result.
+pub const InlayHint = struct {
+    offset: usize,
+    label: []const u8,
+    padding_left: bool = false,
+    padding_right: bool = false,
+};
+
 pub const Error = error{ NotFound, AccessDenied, Unavailable, OutOfMemory, Cancelled, Pending, DeadlineExceeded, InvalidRequest, Busy };
 pub const Request = struct {
     cancellation: foundation.cancellation.Token,

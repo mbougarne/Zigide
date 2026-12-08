@@ -105,6 +105,7 @@ const setting_rows = [_]SettingRow{
     .{ .category = .editor, .title = "Indent Guides", .detail = "Draw a vertical guide at each indentation step.", .control = .{ .planned = "editor.indentGuides" } },
     .{ .category = .editor, .title = "Format on Save", .detail = "Format Zig files before saving.", .control = .{ .planned = "editor.formatOnSave" } },
     .{ .category = .language_server, .title = "Suggest While Typing", .detail = "Show completions as you type.", .control = .{ .planned = "editor.suggestOnType" } },
+    .{ .category = .language_server, .title = "Inlay Hints", .detail = "Show inferred types and argument names inline when ZLS is running.", .control = .{ .config = .inlay_hints } },
     .{ .category = .language_server, .title = "ZLS Path", .detail = "Executable used to start the Zig Language Server.", .control = .zls_path },
     .{ .category = .appearance, .title = "Color Theme", .detail = "Color theme for the current workbench.", .control = .theme },
     .{ .category = .appearance, .title = "Preferred Light Theme", .detail = "Light theme used when matching the system.", .control = .{ .planned = "workbench.preferredLightTheme" } },

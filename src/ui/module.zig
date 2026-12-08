@@ -12,6 +12,7 @@ pub const explorer = @import("application").explorer;
 pub const palette = @import("application").palette;
 pub const status = @import("application").status;
 pub const work_loop = @import("application").work_loop;
+pub const InlayHint = @import("ports").InlayHint;
 pub const zig_highlight = @import("application").zig_highlight;
 pub const document_outline = @import("application").document_outline;
 pub const diagnostics = @import("application").diagnostics;

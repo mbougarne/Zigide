@@ -912,10 +912,11 @@ const Host = struct {
         state.syncLanguage() catch |err| state.lsp.reportSyncFailure(err);
         const session = &state.workspace.session;
         const active_view = if (session.active) |id| session.view(id) catch null else null;
+        state.lsp.setInlayHints(state.configuration.settings.get(.inlay_hints).value.boolean);
         if (active_view) |active|
-            state.lsp.highlightDocument(@intFromEnum(active.id), active.model.version)
+            state.lsp.decorateDocument(@intFromEnum(active.id), active.model.version)
         else
-            state.lsp.highlightDocument(null, 0);
+            state.lsp.decorateDocument(null, 0);
         state.receiveLanguage();
         state.lsp.tick();
         if (state.previous_lsp_phase != state.lsp.phase) {
@@ -1804,6 +1805,10 @@ const Host = struct {
             else
                 "",
         };
+    }
+
+    pub fn inlayHints(id: u64, version: u64) []const @import("ui").InlayHint {
+        return state.lsp.inlayHints(id, version) orelse &.{};
     }
 
     pub fn semanticHighlights(id: u64, version: u64) []const application.zig_highlight.Span {
