@@ -114,6 +114,25 @@ jobs:
         run: brew install cmake pkgconf librsvg
       - name: Build and verify the preview archive
         run: zig build macos-release -j2
+      - name: Reject invalid Developer ID claims
+        run: |
+          set -eu
+          fixture=$(mktemp -d)
+          trap 'rm -rf "$fixture"' EXIT
+          export ZIGIDE_DEVELOPER_ID_SHA1=0000000000000000000000000000000000000000
+          if zig build macos-release -- sign zig-out/macos-release "$fixture/distribution" > "$fixture/sign.log" 2>&1; then
+            echo "An unavailable Developer ID certificate was accepted"
+            exit 1
+          fi
+          /usr/bin/grep -Fq 'DeveloperIdIdentityUnavailable' "$fixture/sign.log"
+          test ! -e "$fixture/distribution"
+          /usr/bin/ditto zig-out/macos-release "$fixture/incorrect-signing-label"
+          sed -i '' 's/^signing=ad-hoc$/signing=developer-id/' "$fixture/incorrect-signing-label/BUILD-INFO.txt"
+          if zig build macos-release -- verify "$fixture/incorrect-signing-label" > "$fixture/verify.log" 2>&1; then
+            echo "The ad-hoc bundle passed Developer ID verification"
+            exit 1
+          fi
+          /usr/bin/grep -Fq 'failed to satisfy specified code requirement' "$fixture/verify.log"
       - name: Reject an altered archive
         run: |
           set -eu
