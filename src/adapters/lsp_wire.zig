@@ -82,6 +82,7 @@ pub const Capabilities = struct {
     save: Save = .none,
     features: std.EnumSet(Feature) = .{},
     semantic: ?SemanticProvider = null,
+    inlay_hints: bool = false,
 };
 
 pub fn field(value: Value, name: []const u8) ?Value {
@@ -121,6 +122,7 @@ pub fn capabilities(result: Value) !Capabilities {
         };
     }
     if (field(caps, "semanticTokensProvider")) |provider| value.semantic = SemanticProvider.read(provider);
+    if (field(caps, "inlayHintProvider")) |provider| value.inlay_hints = provider == .object or (provider == .bool and provider.bool);
     return value;
 }
 
@@ -187,7 +189,7 @@ pub const ByteCursor = struct {
     }
 };
 
-fn position(raw: ?Value) !Position {
+pub fn position(raw: ?Value) !Position {
     const value = raw orelse return error.InvalidLanguageRange;
     return .{
         .line = try coordinate(field(value, "line")),
