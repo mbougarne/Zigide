@@ -50,8 +50,8 @@ that disposable file also supplies file-watch events.
 
 ## ZLS lifecycle on macOS
 
-In a disposable copy, open the **Language Server** panel. Choose ZLS 0.16.0
-or let Zigide discover it, then use **Start ZLS** and verify **ZLS ready**.
+In a disposable copy, open the **Language Server** panel. Choose compatible tools in **Toolchain Settings**
+or let Zigide discover them, then use **Start ZLS** and verify **ZLS ready**.
 Open the Arabic source and use **Document Symbols**. Append an unsaved
 declaration such as `pub const native_probe = "تزامن من Zig";` and check
 again. ZLS should report two symbols after seeing the edit. Save and close

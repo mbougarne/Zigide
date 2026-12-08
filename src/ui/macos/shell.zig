@@ -28,7 +28,14 @@ pub const logFn = dvui.App.logFn;
 pub const Intent = union(enum) { close, quit, document: u64, reload: u64 };
 pub const Choice = enum { cancel, save, discard };
 pub const BuildChoice = enum { cancel, saved, save };
-pub const Pick = enum { folder, file, zls };
+pub const Pick = enum { folder, file, zig, zls };
+pub const ToolKind = enum { zig, zls };
+pub const ToolView = struct {
+    path: ?[]const u8 = null,
+    manual: bool = false,
+    version: ?[]const u8 = null,
+    status: enum { checking, missing, incompatible, unusable, ready } = .checking,
+};
 const outline = ui_mod.document_outline;
 
 pub const OutlineView = struct {
@@ -78,7 +85,7 @@ const SettingsCategory = enum {
     fn title(self: SettingsCategory) []const u8 {
         return switch (self) {
             .editor => "Editor",
-            .language_server => "Language Server",
+            .language_server => "Toolchain",
             .appearance => "Appearance",
             .tasks => "Tasks",
         };
@@ -88,13 +95,16 @@ const SettingRow = struct {
     category: SettingsCategory,
     title: []const u8,
     detail: []const u8,
-    control: union(enum) { config: settings.Key, theme, zls_path, planned: []const u8 },
+    control: union(enum) { config: settings.Key, theme, tool: ToolKind, planned: []const u8 },
 
     fn key(self: SettingRow) []const u8 {
         return switch (self.control) {
             .config => |setting| settings.descriptors.get(setting).name,
             .theme => "workbench.colorTheme",
-            .zls_path => "zls.path",
+            .tool => |kind| switch (kind) {
+                .zig => "zig.path",
+                .zls => "zls.path",
+            },
             .planned => |name| name,
         };
     }
@@ -112,12 +122,13 @@ const setting_rows = [_]SettingRow{
     .{ .category = .editor, .title = "Tab Size", .detail = "Number of columns in one indentation step.", .control = .{ .config = .tab_size } },
     .{ .category = .editor, .title = "Minimap", .detail = "Show a clickable overview of the document beside the editor.", .control = .{ .config = .minimap } },
     .{ .category = .editor, .title = "Insert Spaces", .detail = "Insert spaces when Tab is pressed.", .control = .{ .config = .insert_spaces } },
-    .{ .category = .editor, .title = "Word Wrap", .detail = "Wrap long lines at the editor width.", .control = .{ .planned = "editor.wordWrap" } },
+    .{ .category = .editor, .title = "Word Wrap", .detail = "Wrap long lines at the editor width.", .control = .{ .config = .word_wrap } },
     .{ .category = .editor, .title = "Indent Guides", .detail = "Draw a vertical guide at each indentation step.", .control = .{ .planned = "editor.indentGuides" } },
     .{ .category = .editor, .title = "Format on Save", .detail = "Format Zig files before saving.", .control = .{ .planned = "editor.formatOnSave" } },
     .{ .category = .language_server, .title = "Suggest While Typing", .detail = "Show completions as you type.", .control = .{ .planned = "editor.suggestOnType" } },
     .{ .category = .language_server, .title = "Inlay Hints", .detail = "Show inferred types and argument names inline when ZLS is running.", .control = .{ .config = .inlay_hints } },
-    .{ .category = .language_server, .title = "ZLS Path", .detail = "Executable used to start the Zig Language Server.", .control = .zls_path },
+    .{ .category = .language_server, .title = "Zig Executable", .detail = "Compiler for builds and ZLS. Requires version 0.16.0.", .control = .{ .tool = .zig } },
+    .{ .category = .language_server, .title = "ZLS Executable", .detail = "Zig language server. Requires version 0.16.0.", .control = .{ .tool = .zls } },
     .{ .category = .appearance, .title = "Color Theme", .detail = "Color theme for the current workbench.", .control = .theme },
     .{ .category = .appearance, .title = "Preferred Light Theme", .detail = "Light theme used when matching the system.", .control = .{ .planned = "workbench.preferredLightTheme" } },
     .{ .category = .appearance, .title = "Preferred Dark Theme", .detail = "Dark theme used when matching the system.", .control = .{ .planned = "workbench.preferredDarkTheme" } },
@@ -242,6 +253,10 @@ pub const ExtensionRow = struct {
 
 pub const Model = struct {
     minimap: bool = true,
+    word_wrap: bool = false,
+    zig: ToolView = .{},
+    zls: ToolView = .{},
+    tool_settings_available: bool = false,
     workspace: ?[]const u8 = null,
     workspace_path: ?[]const u8 = null,
     files: []const File = &.{},
@@ -811,9 +826,15 @@ pub fn App(comptime Host: type) type {
                     if (cursor_now.line != 1 or cursor_now.caret -| cursor_now.anchor != "مرحبا".len)
                         return error.SmokeFindDidNotAdvance;
                     closeEditorFind();
+                    try Host.smokeWordWrap(true);
                     showPanel(.problems);
                 },
-                6 => {}, // Let DVUI measure the newly shown panel controls before pointer input.
+                6 => {
+                    const current = Host.cursor() orelse return error.SmokeMissingDocument;
+                    const view = Host.viewportSource(current.id) orelse return error.SmokeMissingDocument;
+                    try editor.checkWrappedFixture(view, 2);
+                    try Host.smokeWordWrap(false);
+                },
                 7 => {
                     try smokeClick(smoke_problem_field_rect);
                 },
@@ -912,7 +933,7 @@ pub fn App(comptime Host: type) type {
             if (pending) return;
             switch (kind) {
                 .folder => c.SDL_ShowOpenFolderDialog(selected, null, window, null, false),
-                .file, .zls => c.SDL_ShowOpenFileDialog(selected, null, window, null, 0, null, false),
+                .file, .zig, .zls => c.SDL_ShowOpenFileDialog(selected, null, window, null, 0, null, false),
             }
         }
 
@@ -977,7 +998,7 @@ pub fn App(comptime Host: type) type {
             };
             const drawer = layout.inspector != null and viewport.w < ui.inspector_breakpoint;
             try drawEditor(model, window, layout.editor, !prompted and !palette_open and !new_file_open and appearance_preview == null and !drawer);
-            if (layout.panel) |rect| drawPanel(model, window, rect, !prompted and !palette_open and !new_file_open and appearance_preview == null);
+            if (layout.panel) |rect| drawPanel(model, rect, !prompted and !palette_open and !new_file_open and appearance_preview == null);
             drawStatus(model, layout.status);
             if (layout.inspector) |rect| drawInspector(model, rect, drawer);
             if (model.reload_prompt) {
@@ -1849,7 +1870,7 @@ pub fn App(comptime Host: type) type {
                 var font = dvui.Font.theme(.mono);
                 font.size = model.font_size;
                 const map_language: ?editor_ui.MinimapLanguage = if (!model.minimap) null else if (is_zig) .zig else if (std.ascii.endsWithIgnoreCase(model.active_path, ".md") or std.ascii.endsWithIgnoreCase(model.active_path, ".markdown")) .markdown else .text;
-                const editor_id = try editor_ui.draw(Host, &editor, current, model.line_count, font, model.tab_size, is_zig, allow_input, map_language, model.language.hover);
+                const editor_id = try editor_ui.draw(Host, &editor, current, model.line_count, font, model.tab_size, is_zig, allow_input, map_language, model.language.hover, model.word_wrap);
                 if (find_open and find_needs_focus and find_field != null and allow_input) {
                     find_needs_focus = false;
                     focus.region = .editor;
@@ -2156,7 +2177,7 @@ pub fn App(comptime Host: type) type {
             return tab.clicked();
         }
 
-        fn drawPanel(model: Model, window: *c.SDL_Window, rect: ui.Rect, allow_input: bool) void {
+        fn drawPanel(model: Model, rect: ui.Rect, allow_input: bool) void {
             if (viewed_workspace != model.workspace_generation) {
                 viewed_workspace = model.workspace_generation;
                 show_task_stream = false;
@@ -2297,7 +2318,7 @@ pub fn App(comptime Host: type) type {
                     if (terminal_ui.draw(Host, &terminal_view, theme.task_console.get(displayed_appearance), allow_input)) |id| anchors.set(.panel, id);
                 } else label("Open a workspace to start a terminal."),
                 .references => drawReferences(model.language),
-                .language => drawLanguage(model, window),
+                .language => drawLanguage(model),
             }
         }
 
@@ -2551,7 +2572,7 @@ pub fn App(comptime Host: type) type {
             if (server.rows.len != 0) drawLanguageRows(server.rows, "", false);
         }
 
-        fn drawLanguage(model: Model, window: *c.SDL_Window) void {
+        fn drawLanguage(model: Model) void {
             if (model.workspace == null and !model.language.busy) {
                 label("Open a workspace to use ZLS.");
                 return;
@@ -2563,7 +2584,12 @@ pub fn App(comptime Host: type) type {
             dvui.labelNoFmt(@src(), server.status, .{}, .{ .color_text = fill(theme.colors.text), .gravity_y = 0.5, .role = .status, .data_out = &data });
             if (data.accesskit_node()) |node| dvui.AccessKit.nodeSetLive(node, dvui.AccessKit.Live.polite);
             if (!server.busy) {
-                if (dvui.button(@src(), "Choose ZLS…", .{}, .{ .tab_index = 3 })) pick(.zls, window);
+                if (dvui.button(@src(), "Toolchain Settings", .{}, .{ .tab_index = 3 })) {
+                    openSettings();
+                    settings_scope = .user;
+                    settings_category = .language_server;
+                    @memset(&settings_query, 0);
+                }
                 if (dvui.button(@src(), "Start ZLS", .{}, .{ .tab_index = 3 })) Host.startLanguage();
             }
             if (server.can_stop and dvui.button(@src(), "Stop ZLS", .{}, .{ .tab_index = 3 })) Host.stopLanguage();
@@ -3629,12 +3655,30 @@ pub fn App(comptime Host: type) type {
                     compactDropdown(@src(), "Color Theme", &.{ "Match System", "Daylight (light)", "Paper (light)", "Ember (dark)", "Midnight (dark)" }, &choice, 6, .standard);
                     if (choice != @intFromEnum(appearance)) appearance = @enumFromInt(choice);
                 },
-                .zls_path => {
-                    const path = model.language.executable orelse "zls";
-                    const name = std.fs.path.basename(path);
-                    if (allowed and !model.language.busy) {
-                        if (statusButton(@src(), format("Choose…  {s}", .{short(name, 16)}), format("Choose ZLS executable, current path {s}", .{path}), 6, null)) pick(.zls, window);
-                    } else statusLabel(@src(), short(name, 20));
+                .tool => |kind| {
+                    const tool = if (kind == .zig) model.zig else model.zls;
+                    var group = dvui.box(@src(), .{}, .{ .expand = .horizontal });
+                    defer group.deinit();
+                    const phase = switch (tool.status) {
+                        .checking => "Checking…",
+                        .missing => "Missing",
+                        .incompatible => "Incompatible",
+                        .unusable => "Could not verify",
+                        .ready => "Ready",
+                    };
+                    statusLabel(@src(), if (tool.version) |version| format("{s} · {s}", .{ phase, version }) else phase);
+                    if (tool.path) |path| dvui.labelNoFmt(@src(), short(path, 38), .{}, .{
+                        .label = .{ .text = path },
+                        .font = theme.uiFont(.mono, 11),
+                        .color_text = fill(theme.colors.muted),
+                    });
+                    if (allowed and model.tool_settings_available and !model.language.busy and !model.build_running and model.build_approval == null) {
+                        var actions = dvui.box(@src(), .{ .dir = .horizontal }, .{});
+                        defer actions.deinit();
+                        if (statusButton(@src(), "Choose…", setting.title, 6, null)) pick(if (kind == .zig) .zig else .zls, window);
+                        if (tool.manual and statusButton(@src(), "Use Automatic", "Clear the saved executable", 6, null)) Host.changeTool(kind, null);
+                        if (kind == .zls and statusButton(@src(), "Recheck", "Recheck Zig and ZLS versions", 6, null)) Host.recheckTools();
+                    }
                 },
             }
         }

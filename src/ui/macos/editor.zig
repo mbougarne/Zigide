@@ -51,9 +51,26 @@ pub const State = struct {
     tracking: ?u64 = null,
     reveal: bool = false,
     minimap: Minimap = .{},
+    wrap: Wrap = .{},
+
+    pub fn checkWrappedFixture(self: *const State, view: ui.viewport.Source, logical_line: usize) !void {
+        if (self.wrap.key == null or self.scroll.scrollMax(.horizontal) > 0) return error.SmokeWrapUnavailable;
+        const line = try view.model.lineRange(logical_line);
+        const start = self.wrap.visualRow(line.start);
+        const end = self.wrap.visualRow(line.end);
+        if (end <= start) return error.SmokeLineDidNotWrap;
+        var expected = line.start;
+        for (self.wrap.rows.items[start .. end + 1]) |row| {
+            if (row.number != logical_line or row.start != expected) return error.SmokeWrapLostSource;
+            if (view.model.scalarBoundary(row.end, false) != row.end) return error.SmokeWrapSplitScalar;
+            expected = row.end;
+        }
+        if (expected != line.end) return error.SmokeWrapLostSource;
+    }
 
     pub fn deinit(self: *State, allocator: std.mem.Allocator) void {
         self.accessibility.deinit(allocator);
+        self.wrap.rows.deinit(allocator);
     }
 };
 
@@ -118,7 +135,7 @@ const Text = struct {
         var count: usize = 0;
         var bidi = shaping.needsShaping(self.bytes);
         for (hints[start..]) |hint| {
-            if (hint.offset > line.end or (line.clipped and hint.offset == line.end) or count == positions.len) break;
+            if (hint.offset > line.end or ((line.clipped or !line.last_segment) and hint.offset == line.end) or count == positions.len) break;
             positions[count] = hint;
             positions[count].offset = self.rendered(hint.offset - line.start);
             count += 1;
@@ -199,6 +216,99 @@ fn writeClipboard(raw: *anyopaque, bytes: []const u8) !void {
 
 pub const MinimapLanguage = enum { text, zig, markdown };
 
+const Wrap = struct {
+    key: ?Key = null,
+    rows: std.ArrayList(ui.viewport.Segment) = .empty,
+
+    const Key = struct {
+        document: u64,
+        version: u64,
+        width: f32,
+        size: f32,
+        scale: f32,
+        tabs: usize,
+        hints: u64,
+    };
+
+    fn update(self: *Wrap, view: ui.viewport.Source, cursor: Cursor, font: dvui.Font, size: f32, clip: dvui.RectScale, tabs: usize, hints: []const ui.InlayHint) !void {
+        const width = @max(1, @floor(clip.r.w - 12 * clip.s));
+        const scale = @max(0.01, clip.s);
+        var hash = std.hash.Wyhash.init(0);
+        for (hints) |hint| {
+            hash.update(std.mem.asBytes(&hint.offset));
+            hash.update(hint.label);
+            hash.update(&.{ @intFromBool(hint.padding_left), @intFromBool(hint.padding_right) });
+        }
+        const key: Key = .{ .document = cursor.id, .version = cursor.version, .width = width, .size = size, .scale = scale, .tabs = tabs, .hints = hash.final() };
+        if (self.key) |previous| if (std.meta.eql(key, previous)) return;
+        self.key = null;
+        self.rows.clearRetainingCapacity();
+
+        const gpa = dvui.currentWindow().gpa;
+        var scratch = std.heap.ArenaAllocator.init(gpa);
+        defer scratch.deinit();
+        const pixel_size = size * scale;
+        const view_m = try shaping.Line.source("M", pixel_size);
+        defer view_m.deinit();
+        var raw: [ui.viewport.max_line_bytes]u8 = undefined;
+        for (0..view.model.lineCount()) |number| {
+            const line = try view.model.lineRange(number);
+            var start = line.start;
+            while (true) {
+                const limit = view.model.scalarBoundary(@min(line.end, start + raw.len), false);
+                const bytes = raw[0 .. limit - start];
+                try view.model.read(.{ .start = start, .end = limit }, bytes);
+                const hint_index = std.sort.partitionPoint(ui.InlayHint, hints, start, Text.hintBefore);
+                const has_hint = hint_index < hints.len and hints[hint_index].offset <= limit;
+                const simple = !has_hint and for (bytes) |byte| {
+                    if (!std.ascii.isPrint(byte)) break false;
+                } else true;
+                const length = if (bytes.len == 0 or (simple and @as(f32, @floatFromInt(bytes.len)) * view_m.width <= width))
+                    bytes.len
+                else blk: {
+                    const a = scratch.allocator();
+                    var text = try Text.prepare(a, bytes, fontFor(font, bytes), tabs);
+                    if (has_hint) try text.addInlays(a, .{ .text = bytes, .clipped = limit != line.end, .start = start, .end = limit, .number = number }, hints[hint_index..]);
+                    const stop = try shaping.wordBreak(text.visibleBytes(), pixel_size, width);
+                    const offset = text.visualHit(stop);
+                    _ = scratch.reset(.retain_capacity);
+                    break :blk if (offset != 0) offset else view.model.scalarBoundary(start + 1, true) - start;
+                };
+                const end = start + length;
+                try self.rows.append(gpa, .{ .number = number, .start = start, .end = end, .first = start == line.start, .last = end == line.end });
+                if (end == line.end) break;
+                start = end;
+            }
+        }
+        self.key = key;
+    }
+
+    fn visualRow(self: Wrap, byte: usize) usize {
+        return std.sort.partitionPoint(ui.viewport.Segment, self.rows.items, byte, struct {
+            fn atOrBefore(offset: usize, row: ui.viewport.Segment) bool {
+                return row.start <= offset;
+            }
+        }.atOrBefore) -| 1;
+    }
+
+    fn move(self: Wrap, comptime Host: type, document: Cursor, action: actions.Action) bool {
+        if (self.key == null or self.key.?.document != document.id or self.key.?.version != document.version) return false;
+        const up = action == .up or action == .select_up;
+        if (!up and action != .down and action != .select_down) return false;
+        const index = self.visualRow(document.caret);
+        const target = if (up) index -| 1 else @min(index + 1, self.rows.items.len - 1);
+        if (index == target) return true;
+        const view = Host.viewportSource(document.id) orelse return false;
+        const segment = self.rows.items[target];
+        const column = document.caret - self.rows.items[index].start;
+        const end = segment.end - @intFromBool(!segment.last);
+        const caret = view.model.scalarBoundary(@min(segment.start + column, end), false);
+        const extend = action == .select_up or action == .select_down;
+        Host.select(document, if (extend) document.anchor else caret, caret);
+        return true;
+    }
+};
+
 pub fn draw(
     comptime Host: type,
     state: *State,
@@ -210,11 +320,12 @@ pub fn draw(
     allow_input: bool,
     map_language: ?MinimapLanguage,
     hover: []const u8,
+    wrap: bool,
 ) !dvui.Id {
     var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both });
     defer row.deinit();
     const minimap = if (row.data().contentRect().w >= 320) map_language else null;
-    const id = try drawText(Host, state, initial, line_count, editor_font, tab_size, highlight_zig, allow_input, minimap != null, hover);
+    const id = try drawText(Host, state, initial, line_count, editor_font, tab_size, highlight_zig, allow_input, minimap != null, hover, wrap);
     if (minimap) |language| {
         state.minimap.draw(Host, &state.scroll, initial, line_count, tab_size, language, allow_input);
         if (state.scroll.scrollMax(.vertical) > 0) {
@@ -239,6 +350,7 @@ fn drawText(
     allow_input: bool,
     external_scrollbar: bool,
     hover: []const u8,
+    wrap: bool,
 ) !dvui.Id {
     if (state.tracking != initial.id) {
         state.scroll.viewport = .{};
@@ -261,13 +373,36 @@ fn drawText(
     });
     const gutter_rect = gutter.data().contentRectScale();
     gutter.deinit();
-    state.scroll.virtual_size.h = @as(f32, @floatFromInt(line_count)) * line_height;
-    var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &state.scroll, .vertical_bar = if (external_scrollbar) .hide else .auto }, .{
+    if (!wrap) {
+        if (state.wrap.key != null) state.reveal = true;
+        state.wrap.key = null;
+    }
+    const previous_rows = if (state.wrap.key) |key|
+        if (key.document == initial.id) state.wrap.rows.items.len else line_count
+    else
+        line_count;
+    state.scroll.virtual_size.h = @as(f32, @floatFromInt(previous_rows)) * line_height;
+    if (wrap) {
+        state.column = 0;
+        state.scroll.viewport.x = 0;
+        state.scroll.virtual_size.w = state.scroll.viewport.w;
+    }
+    var scroll = dvui.scrollArea(@src(), .{
+        .scroll_info = &state.scroll,
+        .vertical_bar = if (external_scrollbar) .hide else if (wrap) .show else .auto,
+        .horizontal_bar = if (wrap) .hide else .auto,
+    }, .{
         .expand = .both,
         .color_fill = .{ .color = theme.colors.editor },
     });
     defer scroll.deinit();
     const clip = scroll.scroll.?.data().contentRectScale();
+    if (wrap) {
+        const view = Host.viewportSource(initial.id) orelse return error.DocumentUnavailable;
+        const hints = if (highlight_zig) Host.inlayHints(initial.id, initial.version) else &.{};
+        if (state.wrap.key == null) state.reveal = true;
+        try state.wrap.update(view, initial, font, editor_font.size, clip, tab_size, hints);
+    }
     var surface = dvui.overlay(@src(), .{
         .id_extra = @intCast(initial.id),
         .rect = .{ .x = state.scroll.viewport.x, .y = state.scroll.viewport.y, .w = state.scroll.viewport.w, .h = state.scroll.viewport.h },
@@ -284,31 +419,40 @@ fn drawText(
     const follow = keyboard_follow or state.reveal;
     state.reveal = false;
     var current = Host.cursor() orelse return wd.id;
+    const source = if (wrap) Host.viewportSource(current.id) else null;
+    const hints = if (highlight_zig) Host.inlayHints(current.id, current.version) else &.{};
+    if (source) |view| try state.wrap.update(view, current, font, editor_font.size, clip, tab_size, hints);
+    const visual_count = if (wrap) state.wrap.rows.items.len else line_count;
+    const caret_row = if (wrap) state.wrap.visualRow(current.caret) else current.line;
+    state.scroll.virtual_size.h = @as(f32, @floatFromInt(visual_count)) * line_height;
+    state.scroll.viewport.y = @min(state.scroll.viewport.y, @max(0, state.scroll.scrollMax(.vertical)));
     if (follow) {
-        const y = line_height * @as(f32, @floatFromInt(current.line));
+        const y = line_height * @as(f32, @floatFromInt(caret_row));
         if (y < state.scroll.viewport.y) {
             state.scroll.scrollToOffset(.vertical, y);
         } else if (y + line_height > state.scroll.viewport.y + state.scroll.viewport.h) {
             state.scroll.scrollToOffset(.vertical, y + line_height - state.scroll.viewport.h);
         }
-        if (current.column < state.column or current.column - state.column >= ui.viewport.max_line_bytes) {
+        if (!wrap and (current.column < state.column or current.column - state.column >= ui.viewport.max_line_bytes)) {
             state.column = current.column / page_step * page_step;
             state.scroll.viewport.x = 0;
         }
     }
     const arena = dvui.currentWindow().arena();
-    const visible = ui.shell.visibleLines(line_count, state.scroll.viewport.y, state.scroll.viewport.h, line_height);
-    const snapshot = Host.viewportFrame(current.id, visible, state.column, arena) orelse return wd.id;
+    const visible = ui.shell.visibleLines(visual_count, state.scroll.viewport.y, state.scroll.viewport.h, line_height);
+    const snapshot = if (source) |view|
+        try ui.viewport.captureWrapped(arena, view, state.wrap.rows.items, visible.first, visible.count)
+    else
+        Host.viewportFrame(current.id, visible, state.column, arena) orelse return wd.id;
     const syntax_spans = if (highlight_zig) Host.syntaxHighlights(current.id) else null;
     const semantic_spans = if (highlight_zig) Host.semanticHighlights(current.id, snapshot.version) else &.{};
-    const hints = if (highlight_zig) Host.inlayHints(current.id, snapshot.version) else &.{};
     const composing = Host.markedText().len != 0;
     const rendered = try arena.alloc(Text, snapshot.lines.len);
     var prepared: usize = 0;
     defer for (rendered[0..prepared]) |row| if (row.shaped) |line| line.deinit();
     var virtual_width: f32 = state.scroll.viewport.w;
     var can_page = false;
-    for (snapshot.lines, rendered, snapshot.first..) |line, *out, index| {
+    for (snapshot.lines, rendered) |line, *out| {
         out.* = try Text.prepare(arena, line.text, fontFor(font, line.text), tab_size);
         if (highlight_zig) {
             const highlights: []syntax.Span = if (syntax_spans) |spans|
@@ -324,8 +468,8 @@ fn drawText(
             out.highlights = highlights;
         }
         const original_highlights = out.highlights;
-        if (!composing or index != current.line) out.addInlays(arena, line, hints) catch {};
-        if (clip.s > 0 and shaping.needsShaping(out.visibleBytes())) {
+        if (!composing or !line.contains(current.caret)) out.addInlays(arena, line, hints) catch {};
+        if (clip.s > 0 and (wrap or shaping.needsShaping(out.visibleBytes()))) {
             out.shaped = shaping.Line.sourceStyled(out.visibleBytes(), editor_font.size * clip.s, out.highlights) catch null;
             if (out.shaped == null) {
                 out.display = null;
@@ -337,9 +481,9 @@ fn drawText(
         virtual_width = @max(virtual_width, out.width(clip.s) + 12);
         can_page = can_page or line.clipped;
     }
-    state.scroll.virtual_size.w = virtual_width;
-    if (follow and current.line >= snapshot.first and current.line - snapshot.first < rendered.len) {
-        const row = current.line - snapshot.first;
+    state.scroll.virtual_size.w = if (wrap) state.scroll.viewport.w else virtual_width;
+    if (!wrap and follow and caret_row >= snapshot.first and caret_row - snapshot.first < rendered.len) {
+        const row = caret_row - snapshot.first;
         const line = snapshot.lines[row];
         if (current.caret >= line.start and current.caret <= line.end) {
             const at = rendered[row].rendered(current.caret - line.start);
@@ -356,7 +500,7 @@ fn drawText(
 
     const hover_content = if (initial.caret == current.caret and initial.version == current.version) hover else "";
     drawLineNumbers(gutter_rect, clip, parent_clip, snapshot, state.scroll.viewport.y, font, line_height, current.line);
-    try paint(Host, state, wd, clip, snapshot, rendered, font, line_height, current, focused or pointer_focused, line_count, hover_content);
+    try paint(Host, state, wd, clip, snapshot, rendered, font, line_height, current, focused or pointer_focused, visual_count, line_count, hover_content);
     if (can_page or state.column != 0) pageButtons(state, clip, can_page);
     return wd.id;
 }
@@ -366,18 +510,19 @@ fn drawLineNumbers(gutter: dvui.RectScale, code: dvui.RectScale, parent_clip: dv
     dvui.clipSet(gutter.r.intersect(parent_clip));
     defer dvui.clipSet(previous);
     const numbers = font.withSize(@min(font.size, 13));
-    for (snapshot.lines, snapshot.first..) |_, index| {
+    for (snapshot.lines, snapshot.first..) |line, index| {
         const y = code.r.y + (@as(f32, @floatFromInt(index)) * height - scroll_y) * code.s;
         const rect: dvui.Rect.Physical = .{ .x = gutter.r.x, .y = y, .w = gutter.r.w, .h = height * code.s };
-        if (index == active) rect.fill(.square, .{ .color = .{ .color = theme.colors.current_line } });
+        if (line.number == active) rect.fill(.square, .{ .color = .{ .color = theme.colors.current_line } });
+        if (!line.first_segment) continue;
         var digits: [24]u8 = undefined;
-        const label = std.fmt.bufPrint(&digits, "{d}", .{index + 1}) catch continue;
+        const label = std.fmt.bufPrint(&digits, "{d}", .{line.number + 1}) catch continue;
         const x = rect.x + rect.w - (10 + numbers.textSize(label).w) * code.s;
         dvui.renderText(.{
             .font = numbers,
             .text = label,
             .rs = .{ .r = .{ .x = x, .y = y, .w = rect.w, .h = rect.h }, .s = code.s },
-            .color = if (index == active) theme.colors.text else theme.colors.faint,
+            .color = if (line.number == active) theme.colors.text else theme.colors.faint,
         }) catch {};
     }
 }
@@ -449,7 +594,8 @@ fn handleKeyboard(comptime Host: type, state: *State, wd: *dvui.WidgetData, curs
                     event.handle(@src(), wd);
                     follow = true;
                 } else if (actionFor(key)) |action| {
-                    Host.command(action);
+                    const now = Host.cursor() orelse cursor;
+                    if (!state.wrap.move(Host, now, action)) Host.command(action);
                     event.handle(@src(), wd);
                     follow = true;
                 }
@@ -684,6 +830,7 @@ fn paint(
     height: f32,
     current: Cursor,
     focused: bool,
+    visual_count: usize,
     line_count: usize,
     hover: []const u8,
 ) !void {
@@ -697,7 +844,7 @@ fn paint(
     var ax_anchor: ?AX.TextPosition = null;
     var ax_focus: ?AX.TextPosition = null;
     var hover_anchor: ?dvui.Rect = null;
-    var complete = snapshot.first == 0 and rows.len == line_count and state.column == 0;
+    var complete = snapshot.first == 0 and rows.len == visual_count and state.column == 0;
     const selection_start = @min(current.anchor, current.caret);
     const selection_end = @max(current.anchor, current.caret);
     const selection_color = if (focused) theme.colors.selection else theme.colors.accent_soft;
@@ -712,7 +859,7 @@ fn paint(
             .h = height,
         };
         const scale: dvui.RectScale = .{ .r = clip.rectToPhysical(rect), .s = clip.s };
-        if (index == current.line) {
+        if (line.number == current.line) {
             const highlight: dvui.Rect.Physical = .{ .x = clip.r.x, .y = scale.r.y, .w = clip.r.w, .h = scale.r.h };
             highlight.fill(.square, .{ .color = .{ .color = theme.colors.current_line } });
         }
@@ -720,14 +867,15 @@ fn paint(
         if (ak != null) run = dvui.overlay(@src(), .{ .rect = rect, .id_extra = index, .role = .text_run });
         defer if (run) |node| node.deinit();
         const byte_offset = value.items.len;
-        const rendered = if (index + 1 != line_count) try std.mem.concat(win.arena(), u8, &.{ row.bytes, "\n" }) else row.bytes;
+        const newline_after = line.last_segment and line.number + 1 < line_count;
+        const rendered = if (newline_after) try std.mem.concat(win.arena(), u8, &.{ row.bytes, "\n" }) else row.bytes;
         if (run) |node| {
             if (rendered.len == 0) win.accesskit.textRunCreateEmpty(node.data().id, wd.id, index, scale.r);
-            if (current.anchor >= line.start and current.anchor <= line.end) {
+            if (line.contains(current.anchor)) {
                 const index_value = try std.unicode.utf8CountCodepoints(row.bytes[0..row.rendered(current.anchor - line.start)]);
                 ax_anchor = .{ .node = node.data().id.asU64(), .character_index = index_value };
             }
-            if (current.caret >= line.start and current.caret <= line.end) {
+            if (line.contains(current.caret)) {
                 const index_value = try std.unicode.utf8CountCodepoints(row.bytes[0..row.rendered(current.caret - line.start)]);
                 ax_focus = .{ .node = node.data().id.asU64(), .character_index = index_value };
             }
@@ -755,7 +903,7 @@ fn paint(
         }
         const from = row.rendered(std.math.clamp(selection_start, line.start, line.end) - line.start);
         const to = row.rendered(std.math.clamp(selection_end, line.start, line.end) - line.start);
-        if (!line.clipped and index + 1 < line_count and selection_start <= line.end and selection_end > line.end) {
+        if (!line.clipped and newline_after and selection_start <= line.end and selection_end > line.end) {
             const newline: dvui.Rect = .{ .x = rect.x + row.visualCaret(row.visualOffset(row.bytes.len, true), clip.s), .y = rect.y, .w = row.font.textSize(" ").w, .h = height };
             clip.rectToPhysical(newline).fill(.square, .{ .color = .{ .color = selection_color } });
         }
@@ -786,7 +934,7 @@ fn paint(
         if (custom_geometry) {
             if (ak_options) |opts| try paintAccessibility(row, rendered, opts, scale);
         }
-        if (current.line == index and current.caret >= line.start and current.caret <= line.end) {
+        if (current.line == line.number and line.contains(current.caret)) {
             const offset = row.rendered(current.caret - line.start);
             const x = rect.x + row.caret(offset, clip.s);
             const caret: dvui.Rect = .{ .x = x, .y = rect.y, .w = 1.5, .h = height };

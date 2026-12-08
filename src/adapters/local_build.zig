@@ -48,11 +48,19 @@ pub const Build = struct {
 
     /// A tool probe runs outside the workspace with an empty environment.
     pub fn startVersionProbe(self: *Build, executable: []const u8) !void {
+        try self.startToolVersionProbe(executable, "--version");
+    }
+
+    pub fn startCompilerVersionProbe(self: *Build, executable: []const u8) !void {
+        try self.startToolVersionProbe(executable, "version");
+    }
+
+    fn startToolVersionProbe(self: *Build, executable: []const u8, argument: []const u8) !void {
         if (self.child != null) return error.BuildInProgress;
         if (!std.fs.path.isAbsolute(executable)) return error.InvalidBuildPath;
         var env = std.process.Environ.Map.init(std.heap.page_allocator);
         defer env.deinit();
-        try self.spawn(&.{ executable, "--version" }, .{ .path = "/" }, &env, 3 * std.time.ns_per_s);
+        try self.spawn(&.{ executable, argument }, .{ .path = "/" }, &env, 3 * std.time.ns_per_s);
     }
 
     pub fn start(self: *Build, allocator: std.mem.Allocator, executable: []const u8, root: []const u8, parent: *const std.process.Environ.Map, timeout_ns: ?i96) !void {

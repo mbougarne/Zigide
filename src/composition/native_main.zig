@@ -4,6 +4,7 @@ const foundation = @import("foundation");
 const adapters = @import("adapters");
 const shell = @import("native_shell");
 const ui = @import("ui").shell;
+const Toolchain = @import("toolchain.zig");
 const Workbench = @import("workbench.zig").Workbench;
 const UserData = @import("user_data.zig");
 const preview_benchmark = @import("preview_benchmark.zig");
@@ -49,6 +50,7 @@ const Failure = enum {
     stale_problem,
     build_save,
     watch,
+    toolchain,
     watch_root,
     reload,
     fn message(self: Failure) []const u8 {
@@ -65,6 +67,7 @@ const Failure = enum {
             .stale_problem => "This diagnostic location changed or is unavailable. Refresh the diagnostics and try again.",
             .build_save => "Build stopped before launch. Resolve the file save error and try again.",
             .watch => "File watching is unavailable. Reopen the workspace to retry.",
+            .toolchain => "Tool selections could not be saved. Check toolchain.json in Application Support.",
             .watch_root => "The workspace folder moved or was removed. Open its new location.",
             .reload => "The disk file could not be reloaded. The editor still has its contents.",
         };
@@ -131,7 +134,8 @@ const State = struct {
     outline_cache: ?OutlineCache = null,
     syntax_cache: ?SyntaxCache = null,
     previous_lsp_phase: Lsp.Phase = .stopped,
-    selected_zls: ?[]u8 = null,
+    toolchain: Toolchain.Setup,
+    language_start_pending: bool = false,
     watch: adapters.macos_watch.Watch,
     rescan_at: ?i96 = null,
     observe_documents: ?usize = null,
@@ -150,6 +154,7 @@ const State = struct {
             .files = .{ .io = init_data.io },
             .config_files = .{ .io = init_data.io, .max_bytes = Configuration.json.max_bytes },
             .smoke = test_mode,
+            .toolchain = .init(init_data.gpa, init_data.io, init_data.environ_map),
             .workbench = Workbench.init(init_data.gpa, init_data.io, init_data.environ_map),
             .terminal = .init(init_data.gpa, init_data.io),
             .lsp = adapters.LspClient.init(init_data.gpa, init_data.io),
@@ -157,6 +162,7 @@ const State = struct {
             .extension_process = .{ .io = init_data.io },
         };
         errdefer self.workbench.deinit();
+        errdefer self.toolchain.deinit();
         errdefer self.lsp.deinit();
         self.context = application.Context.init(self.allocator, .{
             .clock = self.clock.clock(),
@@ -183,6 +189,8 @@ const State = struct {
                 paths.set(.user_settings, try data.path(arena, .settings));
                 paths.set(.user_keybindings, try data.path(arena, .keybindings));
                 self.openRecovery(init_data.io, arena, data) catch self.setFailure(.recovery);
+                self.toolchain.attach(try data.path(arena, .toolchain));
+                if (self.toolchain.profile_problem) self.setFailure(.toolchain);
             } else self.setFailure(.configuration);
         }
         self.configuration = Configuration.Configuration.init(self.allocator, paths, self.config_files.port());
@@ -492,7 +500,7 @@ const State = struct {
         self.workbench.deinit();
         if (self.outline_cache) |cache| cache.deinit(self.allocator);
         if (self.syntax_cache) |cache| cache.deinit(self.allocator);
-        if (self.selected_zls) |path| self.allocator.free(path);
+        self.toolchain.deinit();
         self.editor.dispose();
         self.explorer.deinit();
         self.status.deinit();
@@ -615,6 +623,7 @@ const State = struct {
         self.workbench.reset(self.workspace.session.generation);
         self.terminal.stop();
         self.extension_build = null;
+        self.language_start_pending = false;
         self.lsp.stop();
         self.searching_symbols = false;
         self.language_feedback = null;
@@ -640,6 +649,7 @@ const State = struct {
         if (self.workbench.generation != self.workspace.session.generation) {
             self.workbench.reset(self.workspace.session.generation);
             self.terminal.stop();
+            self.language_start_pending = false;
             self.lsp.stop();
             self.searching_symbols = false;
             self.language_feedback = null;
@@ -828,7 +838,8 @@ fn runSmoke(init: std.process.Init) !u8 {
     const longer_document = "// minimap\n" ** 100;
     try dir.writeFile(init.io, .{ .sub_path = "fixture.zig", .data = "before\n" ++ longer_document });
     try dir.createDir(init.io, "examples", .default_dir);
-    try dir.writeFile(init.io, .{ .sub_path = "examples/نص.zig", .data = "// مرحبا في Zigide\n// مرحبا مرة أخرى\n" });
+    const arabic_source = "// مرحبا في Zigide\n// مرحبا مرة أخرى\n// " ++ "نص طويل في Zigide مع أرقام ١٢٣ وإشارة 👩‍💻. " ** 10 ++ "\n";
+    try dir.writeFile(init.io, .{ .sub_path = "examples/نص.zig", .data = arabic_source });
     try state.openFolder(path);
     _ = try state.workbench.problems.replace(.{ .owner = .build }, null, &.{
         .{ .path = "examples/نص.zig", .entry = .{ .severity = .err, .message = "مرحبا" } },
@@ -843,13 +854,20 @@ fn runSmoke(init: std.process.Init) !u8 {
     if (!std.mem.eql(u8, bytes, "after\n" ++ longer_document)) return error.SmokeDirtySaveDidNotPersist;
     const arabic = try dir.readFileAlloc(init.io, "examples/نص.zig", init.gpa, .limited(4096));
     defer init.gpa.free(arabic);
-    if (!std.mem.startsWith(u8, arabic, "// toolbar save\n")) return error.SmokeToolbarSaveDidNotPersist;
+    if (!std.mem.eql(u8, arabic, "// toolbar save\n" ++ arabic_source)) return error.SmokeArabicSourceChanged;
     return 0;
 }
 
 const Host = struct {
     pub fn smoke() bool {
         return state.smoke;
+    }
+
+    pub fn smokeWordWrap(enabled: bool) !void {
+        if (!state.smoke) return error.InvalidSmokeState;
+        var values = state.configuration.settings.user;
+        values.set(.word_wrap, .{ .boolean = enabled });
+        try state.configuration.settings.replace(.user, values);
     }
 
     pub fn previewActive() bool {
@@ -964,6 +982,10 @@ const Host = struct {
         }
         state.syncLanguage() catch |err| state.lsp.reportSyncFailure(err);
         const session = &state.workspace.session;
+        if (!state.smoke) {
+            state.toolchain.tick(session.generation, if (session.root) |root| root.path else null);
+            driveLanguageStart();
+        }
         const active_view = if (session.active) |id| session.view(id) catch null else null;
         state.lsp.setInlayHints(state.configuration.settings.get(.inlay_hints).value.boolean);
         if (active_view) |active|
@@ -1040,12 +1062,8 @@ const Host = struct {
     pub fn open(kind: shell.Pick, path: []const u8) void {
         switch (kind) {
             .folder => state.openFolder(path) catch state.setFailure(.resources),
-            .zls => {
-                if (state.lsp.busy()) return;
-                const selected = state.allocator.dupe(u8, path) catch return state.setFailure(.resources);
-                if (state.selected_zls) |previous| state.allocator.free(previous);
-                state.selected_zls = selected;
-            },
+            .zig => changeTool(.zig, path),
+            .zls => changeTool(.zls, path),
             .file => {
                 var path_data: ?[]u8 = null;
                 defer if (path_data) |bytes| state.allocator.free(bytes);
@@ -1243,7 +1261,7 @@ const Host = struct {
         const task = state.extensions.chooseTask(index) orelse return;
         const dirty = workspaceEdits(root.path, false) catch return;
         const timeout = state.configuration.settings.get(.build_timeout_seconds).value.integer;
-        state.workbench.beginExtensionBuild(root.path, dirty != 0, @intCast(timeout));
+        state.workbench.beginExtensionBuild(root.path, dirty != 0, @intCast(timeout), state.toolchain.executable(.zig));
         if (state.workbench.approval) state.extension_build = task;
     }
 
@@ -1436,7 +1454,7 @@ const Host = struct {
         state.message = null;
         const dirty = workspaceEdits(root.path, false) catch unreachable;
         const timeout = state.configuration.settings.get(.build_timeout_seconds).value.integer;
-        state.workbench.beginBuild(root.path, dirty != 0, @intCast(timeout), task);
+        state.workbench.beginBuild(root.path, dirty != 0, @intCast(timeout), task, state.toolchain.executable(.zig));
     }
 
     pub fn confirmBuild(choice: shell.BuildChoice) void {
@@ -1482,19 +1500,49 @@ const Host = struct {
         state.workbench.build.cancel();
     }
 
+    pub fn recheckTools() void {
+        state.toolchain.recheck() catch return state.setFailure(.toolchain);
+        state.message = null;
+        state.language_feedback = null;
+    }
+
+    pub fn changeTool(kind: shell.ToolKind, path: ?[]const u8) void {
+        if (state.lsp.busy() or state.workbench.build.child != null or state.workbench.approval) return;
+        state.toolchain.save(switch (kind) {
+            .zig => .zig,
+            .zls => .zls,
+        }, path) catch
+            return state.setFailure(.toolchain);
+        state.message = null;
+        state.language_feedback = null;
+        state.language_start_pending = false;
+    }
+
     pub fn startLanguage() void {
+        if (state.workspace.session.root == null or state.lsp.busy()) return;
+        state.language_start_pending = true;
+        state.language_feedback = "Checking Zig and ZLS executables…";
+    }
+
+    fn driveLanguageStart() void {
+        if (!state.language_start_pending) return;
         const root = state.workspace.session.root orelse return;
-        if (state.lsp.busy()) return;
+        if (state.toolchain.view(.zig).phase == .checking or state.toolchain.view(.zls).phase == .checking) return;
+        state.language_start_pending = false;
+        const zig = state.toolchain.executable(.zig) catch {
+            state.language_feedback = "Zig is unavailable. Check the Zig executable in Toolchain settings.";
+            return;
+        };
+        const zls = state.toolchain.executable(.zls) catch {
+            state.language_feedback = "ZLS is unavailable. Check the ZLS executable in Toolchain settings.";
+            return;
+        };
+        state.language_feedback = null;
         const env = state.workbench.environment;
-        const path = std.fmt.allocPrint(state.allocator, "{s}:/opt/homebrew/bin:/usr/local/bin", .{env.get("PATH") orelse ""}) catch return state.setFailure(.resources);
-        defer state.allocator.free(path);
-        const found = adapters.LocalBuild.findZig(state.allocator, state.clock.io, env) catch null;
-        defer if (found) |zig| state.allocator.free(zig);
-        const zig = if (found) |executable| if (application.work_loop.relativePath(root.path, executable) == null) executable else null else null;
         state.lsp.start(.{
             .root = root.path,
-            .configured = state.selected_zls orelse env.get("ZIGIDE_ZLS"),
-            .path = path,
+            .configured = zls,
+            .path = env.get("PATH") orelse "",
             .zig = zig,
             .home = env.get("HOME"),
             .temporary = env.get("TMPDIR"),
@@ -1502,6 +1550,7 @@ const Host = struct {
     }
 
     pub fn stopLanguage() void {
+        state.language_start_pending = false;
         state.lsp.stop();
         state.searching_symbols = false;
         state.language_feedback = null;
@@ -1738,6 +1787,11 @@ const Host = struct {
         return rows;
     }
 
+    fn toolView(kind: Toolchain.Kind) shell.ToolView {
+        const tool = state.toolchain.view(kind);
+        return .{ .path = tool.executable, .manual = tool.selected != null, .version = tool.version, .status = @enumFromInt(@intFromEnum(tool.phase)) };
+    }
+
     pub fn model(arena: std.mem.Allocator) shell.Model {
         const session = &state.workspace.session;
         const work = &state.workbench;
@@ -1756,6 +1810,10 @@ const Host = struct {
             .file_icon_theme = state.configuration.settings.get(.file_icon_theme).value.file_icon_theme,
             .tab_size = state.editor.tab_size,
             .minimap = state.configuration.settings.get(.minimap).value.boolean,
+            .word_wrap = state.configuration.settings.get(.word_wrap).value.boolean,
+            .zig = toolView(.zig),
+            .zls = toolView(.zls),
+            .tool_settings_available = state.toolchain.profile != null,
             .message = if (state.message) |status| status.message() else null,
             .status = state.status.document,
             .tree = state.explorer.rows(arena) catch &.{},
@@ -1897,7 +1955,7 @@ const Host = struct {
                 .restart_wait => "ZLS retrying",
                 .failed => "ZLS failed",
             },
-            .executable = if (client.executable) |path| path else state.selected_zls orelse state.workbench.environment.get("ZIGIDE_ZLS"),
+            .executable = if (client.executable) |path| path else state.toolchain.view(.zls).executable,
             .version = if (client.busy()) client.version else null,
             .busy = client.busy(),
             .can_stop = client.busy() and !client.stop_wanted,
@@ -1966,11 +2024,15 @@ const Host = struct {
         return true;
     }
 
-    pub fn viewportFrame(id: u64, visible: ui.VisibleLines, column: usize, arena: std.mem.Allocator) ?application.viewport.Snapshot {
+    pub fn viewportSource(id: u64) ?application.viewport.Source {
         const session = &state.workspace.session;
         const active = session.active orelse return null;
         if (@intFromEnum(active) != id) return null;
-        const view = session.view(active) catch return null;
+        return session.view(active) catch null;
+    }
+
+    pub fn viewportFrame(id: u64, visible: ui.VisibleLines, column: usize, arena: std.mem.Allocator) ?application.viewport.Snapshot {
+        const view = viewportSource(id) orelse return null;
         return application.viewport.captureColumns(arena, view, visible.first, visible.count, column) catch null;
     }
 

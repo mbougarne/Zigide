@@ -4039,6 +4039,42 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "039bb547-a148-405a-87ab-247d09cf0f6d",
+      "timestamp": "2026-12-08T16:04:56Z",
+      "kind": "zig-toolchain-setup-and-word-wrap",
+      "summary": "Adds native Zig and ZLS detection and saved paths, preview version checks, and soft word wrapping.",
+      "intentTags": [
+        "Zig",
+        "ZLS",
+        "word wrap",
+        "Arabic",
+        "macOS"
+      ],
+      "artifacts": [
+        "src/composition/toolchain.zig",
+        "src/composition/native_main.zig",
+        "src/ui/macos/editor.zig",
+        "src/ui/macos/shaping.zig"
+      ],
+      "decisions": [
+        "Use the pinned 0.16.0 versions for the preview",
+        "Keep custom tool paths in the user profile",
+        "Use Core Text word breaks with source byte ranges"
+      ],
+      "verification": [
+        "Passed missing and incompatible tool checks and path persistence tests on macOS",
+        "Passed native Arabic wrap and save smoke checks",
+        "Observed ZLS launch in a clean Mac profile and passed real Arabic ZLS preflight"
+      ],
+      "conversation": "conversations/2026-12-08-16-04-56-039bb547-a148-405a-87ab-247d09cf0f6d.md",
+      "research": "researches/2026-12-08-16-04-56-039bb547-a148-405a-87ab-247d09cf0f6d.md",
+      "commands": "commands/2026-12-08-16-04-56-039bb547-a148-405a-87ab-247d09cf0f6d.md",
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }

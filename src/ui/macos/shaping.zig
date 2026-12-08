@@ -36,6 +36,9 @@ extern fn CFArrayGetValueAtIndex(Ref, c_long) Ref;
 extern fn CFRelease(Ref) void;
 extern fn CTFontCreateWithName(Ref, f64, ?Ref) ?Ref;
 extern fn CTParagraphStyleCreate(*const ParagraphSetting, usize) ?Ref;
+extern fn CFStringGetRangeOfComposedCharactersAtIndex(Ref, c_long) Range;
+extern fn CTTypesetterCreateWithAttributedString(Ref) ?Ref;
+extern fn CTTypesetterSuggestLineBreak(Ref, c_long, f64) c_long;
 extern fn CTLineCreateWithAttributedString(Ref) ?Ref;
 extern fn CTLineGetTypographicBounds(Ref, ?*f64, ?*f64, ?*f64) f64;
 extern fn CTLineGetGlyphRuns(Ref) Ref;
@@ -67,6 +70,26 @@ pub fn needsShaping(text: []const u8) bool {
 
 fn string(bytes: []const u8) !Ref {
     return CFStringCreateWithBytes(null, bytes.ptr, @intCast(bytes.len), utf8, 0) orelse error.InvalidText;
+}
+
+/// Return a UTF-8 word break measured in the same font as the source row.
+pub fn wordBreak(text: []const u8, size: f32, width: f32) !usize {
+    if (text.len == 0) return 0;
+    const content = try string(text);
+    defer CFRelease(content);
+    const name = try string("Menlo");
+    defer CFRelease(name);
+    const font = CTFontCreateWithName(name, size, null) orelse return error.TextLayoutUnavailable;
+    defer CFRelease(font);
+    const attrs = CFDictionaryCreate(null, &.{kCTFontAttributeName}, &.{font}, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks) orelse return error.TextLayoutUnavailable;
+    defer CFRelease(attrs);
+    const attributed = CFAttributedStringCreate(null, content, attrs) orelse return error.TextLayoutUnavailable;
+    defer CFRelease(attributed);
+    const typesetter = CTTypesetterCreateWithAttributedString(attributed) orelse return error.TextLayoutUnavailable;
+    defer CFRelease(typesetter);
+    const units = CTTypesetterSuggestLineBreak(typesetter, 0, width);
+    const end = if (units > 0) units else CFStringGetRangeOfComposedCharactersAtIndex(content, 0).length;
+    return utf8Offset(text, end);
 }
 
 pub const Line = struct {
@@ -421,4 +444,17 @@ test "Arabic string arguments stay before the next parameter hint and number" {
     const punctuation = line.caret(display.toDisplay(string_end + 1, true));
     try std.testing.expect(punctuation < hint_middle);
     try std.testing.expect(hint_middle < number_middle);
+}
+
+test "word breaking preserves Arabic words and extended graphemes" {
+    const word = "مرحبا ";
+    const source = word ++ "من محرر Zig";
+    const first = try Line.source(word, 16);
+    defer first.deinit();
+    try std.testing.expectEqual(word.len, try wordBreak(source, 16, first.width + 2));
+    const cluster = "👩‍💻";
+    try std.testing.expectEqual(cluster.len, try wordBreak(cluster ++ "مرحبا", 16, 1));
+    const identifier = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    const stop = try wordBreak(identifier, 16, 50);
+    try std.testing.expect(stop > 0 and stop < identifier.len);
 }
