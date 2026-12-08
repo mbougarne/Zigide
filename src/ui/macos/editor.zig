@@ -50,6 +50,7 @@ pub const State = struct {
     ax_cursor: ?Cursor = null,
     tracking: ?u64 = null,
     reveal: bool = false,
+    minimap: Minimap = .{},
 
     pub fn deinit(self: *State, allocator: std.mem.Allocator) void {
         self.accessibility.deinit(allocator);
@@ -197,6 +198,25 @@ fn writeClipboard(raw: *anyopaque, bytes: []const u8) !void {
 }
 
 pub fn draw(
+    comptime Host: type,
+    state: *State,
+    initial: Cursor,
+    line_count: usize,
+    editor_font: dvui.Font,
+    tab_size: usize,
+    highlight_zig: bool,
+    allow_input: bool,
+    show_minimap: bool,
+    hover: []const u8,
+) !dvui.Id {
+    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both });
+    defer row.deinit();
+    const id = try drawText(Host, state, initial, line_count, editor_font, tab_size, highlight_zig, allow_input, hover);
+    if (show_minimap and row.data().contentRect().w >= 300) state.minimap.draw(Host, &state.scroll, initial, line_count, tab_size, allow_input);
+    return id;
+}
+
+fn drawText(
     comptime Host: type,
     state: *State,
     initial: Cursor,
@@ -892,3 +912,139 @@ fn paintAccessibility(row: Text, source: []const u8, options: dvui.AccessKit.Tex
         }
     }
 }
+
+const Minimap = struct {
+    document: ?u64 = null,
+    version: u64 = 0,
+    length: usize = 0,
+    tab_size: usize = 0,
+    smoke_bounds: dvui.Rect.Physical = .{},
+    rows: [ui.viewport.minimap_rows]ui.viewport.MinimapRow = undefined,
+
+    fn draw(self: *Minimap, comptime Host: type, scroll: *dvui.ScrollInfo, cursor: Cursor, line_count: usize, tab_size: usize, allow_input: bool) void {
+        var map = dvui.overlay(@src(), .{
+            .expand = .vertical,
+            .min_size_content = .width(70),
+            .background = true,
+            .color_fill = .{ .color = theme.colors.sunken },
+            .border = .{ .x = 1 },
+            .padding = .{ .x = 3, .w = 3, .y = 2 },
+            .label = .{ .text = "Editor minimap" },
+            .role = .slider,
+        });
+        defer map.deinit();
+        const wd = map.data();
+        const clip = wd.contentRectScale();
+        const line_pixels = 2 * clip.s;
+        if (clip.r.empty() or line_pixels <= 0 or line_count == 0) return;
+        const count = @min(line_count, ui.viewport.minimap_rows, @as(usize, @intFromFloat(@max(1, @floor(clip.r.h / line_pixels)))));
+        const height = @min(clip.r.h, @as(f32, @floatFromInt(line_count)) * line_pixels);
+        if (Host.smoke()) {
+            self.smoke_bounds = clip.r;
+            self.smoke_bounds.h = height;
+        }
+        const extent = scroll.virtual_size.h;
+        if (extent <= 0) return;
+        const thumb = height * @min(1, scroll.viewport.h / extent);
+        if (allow_input) interact(scroll, wd, clip, height, thumb, extent);
+        if (wd.accesskit_node()) |node| {
+            const ax = dvui.AccessKit;
+            ax.nodeAddAction(node, ax.Action.focus);
+            ax.nodeSetMinNumericValue(node, 0);
+            ax.nodeSetMaxNumericValue(node, scroll.scrollMax(.vertical));
+            ax.nodeSetNumericValue(node, scroll.viewport.y);
+        }
+
+        const top = clip.r.y + height * scroll.viewport.y / extent;
+        const highlight: dvui.Rect.Physical = .{ .x = clip.r.x, .y = top, .w = clip.r.w, .h = thumb };
+        highlight.intersect(clip.r).fill(.square, .{ .color = .{ .color = theme.colors.current_line } });
+        if (self.document != cursor.id or self.version != cursor.version or self.length != count or self.tab_size != tab_size) {
+            self.length = if (Host.sampleMinimap(cursor.id, self.rows[0..count], tab_size)) count else 0;
+            self.document = cursor.id;
+            self.version = cursor.version;
+            self.tab_size = tab_size;
+        }
+        if (self.length != 0) {
+            var map_rect = clip;
+            map_rect.r.h = height;
+            self.paint(map_rect) catch {};
+        }
+        if (dvui.focusedWidgetId() == wd.id) wd.focusBorder();
+    }
+
+    fn paint(self: *const Minimap, rect: dvui.RectScale) !void {
+        const width = ui.viewport.minimap_columns;
+        const win = dvui.currentWindow();
+        var hash = std.hash.Wyhash.init(0x4d696e696d6170);
+        hash.update(std.mem.asBytes(&self.document.?));
+        hash.update(std.mem.asBytes(&self.version));
+        hash.update(std.mem.asBytes(&self.length));
+        hash.update(std.mem.asBytes(&self.tab_size));
+        hash.update(std.mem.asBytes(&theme.colors.muted));
+        hash.update(std.mem.asBytes(&theme.colors.code_type));
+        const id = hash.final();
+        const texture = win.texture_cache.get(id) orelse blk: {
+            const pixels = try win.arena().alloc(dvui.Color.PMA, width * self.length * 2);
+            @memset(std.mem.sliceAsBytes(pixels), 0);
+            for (self.rows[0..self.length], 0..) |row, index| {
+                const color = dvui.Color.PMA.fromColor(if (row.comment) theme.colors.muted else theme.colors.code_type);
+                var bits = row.ink;
+                while (bits != 0) {
+                    const column = @ctz(bits);
+                    pixels[index * width * 2 + column] = color;
+                    bits &= bits - 1;
+                }
+            }
+            const created = try dvui.Texture.create(pixels, .{ .width = width, .height = @intCast(self.length * 2), .interpolation = .nearest });
+            win.texture_cache.add(win.gpa, id, created) catch created.destroyLater();
+            break :blk created;
+        };
+        try dvui.renderTexture(texture, rect, .{});
+    }
+
+    fn interact(scroll: *dvui.ScrollInfo, wd: *dvui.WidgetData, clip: dvui.RectScale, height: f32, thumb: f32, extent: f32) void {
+        dvui.tabIndexSet(wd.id, 3, clip.r);
+        for (dvui.events()) |*event| {
+            if (!dvui.eventMatch(event, .{ .id = wd.id, .r = clip.r })) continue;
+            switch (event.evt) {
+                .mouse => |mouse| {
+                    switch (mouse.action) {
+                        .focus => dvui.focusWidget(wd.id, null, event.num),
+                        .press => {
+                            if (mouse.button != .left) continue;
+                            dvui.captureMouse(wd, event.num);
+                            jump(scroll, mouse.p.y - clip.r.y, height, thumb, extent);
+                        },
+                        .motion => {
+                            if (!dvui.captured(wd.id)) continue;
+                            jump(scroll, mouse.p.y - clip.r.y, height, thumb, extent);
+                        },
+                        .release => {
+                            if (mouse.button != .left or !dvui.captured(wd.id)) continue;
+                            dvui.captureMouse(null, event.num);
+                        },
+                        else => continue,
+                    }
+                },
+                .key => |key| {
+                    if (key.action == .up or dvui.focusedWidgetId() != wd.id) continue;
+                    const y = switch (key.code) {
+                        .up, .page_up => scroll.viewport.y - scroll.viewport.h,
+                        .down, .page_down => scroll.viewport.y + scroll.viewport.h,
+                        .home => 0,
+                        .end => extent,
+                        else => continue,
+                    };
+                    scroll.scrollToOffset(.vertical, y);
+                },
+                else => continue,
+            }
+            event.handle(@src(), wd);
+            dvui.refresh(null, @src(), wd.id);
+        }
+    }
+
+    fn jump(scroll: *dvui.ScrollInfo, y: f32, height: f32, thumb: f32, extent: f32) void {
+        scroll.scrollToOffset(.vertical, (y - thumb / 2) / height * extent);
+    }
+};

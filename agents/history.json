@@ -3926,6 +3926,51 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "a305f7ca-6456-42c0-ac63-aa26c7e97827",
+      "timestamp": "2026-12-08T13:35:28Z",
+      "kind": "zig-workbench-terminal-minimap",
+      "summary": "Adds a workspace PTY terminal and a navigable editor minimap, with native Arabic and process lifecycle verification.",
+      "intentTags": [
+        "Zig",
+        "terminal",
+        "minimap",
+        "DVUI",
+        "Arabic",
+        "macOS"
+      ],
+      "conversation": "conversations/2026-12-08-13-35-28-a305f7ca-6456-42c0-ac63-aa26c7e97827.md",
+      "research": "researches/2026-12-08-13-35-28-a305f7ca-6456-42c0-ac63-aa26c7e97827.md",
+      "commands": "commands/2026-12-08-13-35-28-a305f7ca-6456-42c0-ac63-aa26c7e97827.md",
+      "artifacts": [
+        "build.zig",
+        "build.zig.zon",
+        "src/adapters/macos_terminal.zig",
+        "src/adapters/terminal_cells.c",
+        "src/application/viewport.zig",
+        "src/composition/native_main.zig",
+        "src/ui/macos/editor.zig",
+        "src/ui/macos/terminal.zig",
+        "src/ui/macos/shell.zig",
+        "tools/macos_release.zig",
+        "docs/user-guide.md"
+      ],
+      "decisions": [
+        "Pin and statically link libvterm for VT emulation",
+        "Keep the terminal session separate from structured Zig tasks",
+        "Sample and cache document columns for the minimap"
+      ],
+      "verification": [
+        "Built, tested and ran the Arabic fixture inside the native terminal",
+        "Verified paste, Git, less, Ctrl+C, scrollback, PTY resize and shell and foreground process cleanup",
+        "Verified the native minimap click scrolls without moving the caret",
+        "Ran native and repository verification and real ZLS preflight"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }

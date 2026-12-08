@@ -38,6 +38,21 @@ build is running.
 The [Arabic diagnostic walkthrough](../tests/fixtures/zig-work-loop/README.md#arabic-diagnostics-and-problems)
 provides a deliberate compile error with Arabic text and an Arabic filename.
 
+## Use the integrated terminal
+
+Open a workspace and choose **View → Terminal** or **Open Terminal** from
+the Command Palette. Zigide starts your login shell in the workspace folder.
+Use Command-V to paste, Control-C to interrupt a foreground command, and
+Shift-Page Up or the mouse wheel to look through scrollback. The terminal
+follows the panel size. **Close Terminal Session** ends the session. Hiding
+the panel keeps it running, and closing the workspace ends it.
+
+## Navigate with the minimap
+
+Click or drag the minimap to scroll through the active document. With the
+minimap focused, use the arrow keys, Page Up, Page Down, Home, or End. The
+**Minimap** setting under **Editor** controls its visibility.
+
 ## Use ZLS
 
 Click **ZLS stopped** in the status bar or choose **Show Language Server**

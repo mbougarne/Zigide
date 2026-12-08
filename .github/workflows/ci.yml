@@ -90,7 +90,7 @@ jobs:
       - name: Pinned DVUI and AccessKit candidate build
         run: python3 tools/prepare_ui_native.py
       - name: Native Zigide shell
-        run: zig build native-shell native-shaping-test -Dnative-shell --system .zig-cache/ui-packages -fno-sys=accesskit -Doptimize=ReleaseSafe -j2 --summary all
+        run: zig build native-shell native-shaping-test native-terminal-test -Dnative-shell --system .zig-cache/ui-packages -fno-sys=accesskit -Doptimize=ReleaseSafe -j2 --summary all
       - name: Bundle all candidates
         run: |
           python3 tools/ui_spike.py bundle appkit

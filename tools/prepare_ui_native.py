@@ -13,6 +13,8 @@ PACKAGES = (
      "dvui-0.5.0-dev-AQFJmT37AwF2P5ABWwg6ly8f-HangicVtNDRZSE4hZoC"),
     ("accesskit", "https://github.com/AccessKit/accesskit-c/releases/download/0.23.0/accesskit-c-0.23.0.zip",
      "N-V-__8AAEFGZhErLHq9UH3Pw21WPLBLfjYaqLIboPjbQHTB"),
+    ("libvterm", "https://www.leonerd.org.uk/code/libvterm/libvterm-0.3.3.tar.gz",
+     "N-V-__8AAFwIBQAS1j3S14ozuJ18ebNtLQ-c5Kl6W4J7PoJt"),
 )
 
 
@@ -53,7 +55,7 @@ def main():
         if actual != expected:
             raise RuntimeError(f"{name} package hash mismatch: {actual}")
         destination = packages / expected
-        marker = "build.zig" if name == "dvui" else "include/accesskit.h"
+        marker = {"dvui": "build.zig", "accesskit": "include/accesskit.h", "libvterm": "include/vterm.h"}[name]
         if destination.exists() and not (destination / marker).is_file():
             # Preserve a previously generated nested layout while repairing it.
             destination.rename(storage / f"{name}-old-layout-{time.monotonic_ns()}")

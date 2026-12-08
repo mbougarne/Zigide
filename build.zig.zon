@@ -9,6 +9,11 @@
         .extension_sdk = .{ .path = "extensions/sdk" },
         .extension_example_command = .{ .path = "extensions/examples/command" },
         .extension_example_arabic = .{ .path = "extensions/examples/arabic-diagnostics" },
+        .libvterm = .{
+            .url = "https://www.leonerd.org.uk/code/libvterm/libvterm-0.3.3.tar.gz",
+            .hash = "N-V-__8AAFwIBQAS1j3S14ozuJ18ebNtLQ-c5Kl6W4J7PoJt",
+            .lazy = true,
+        },
         .dvui = .{
             .url = "https://github.com/david-vanderson/dvui/archive/475280a68b79aa1fae2be08c5726367b5e560943.tar.gz",
             .hash = "dvui-0.5.0-dev-AQFJmT37AwF2P5ABWwg6ly8f-HangicVtNDRZSE4hZoC",
