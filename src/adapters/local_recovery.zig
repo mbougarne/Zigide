@@ -1,5 +1,6 @@
 //! Recovery names are generated from typed identities, relative to one open dir.
 const std = @import("std");
+const builtin = @import("builtin");
 const ports = @import("ports");
 const LocalFiles = @import("safe_files.zig").LocalFiles;
 
@@ -14,6 +15,8 @@ pub const LocalRecovery = struct {
 
     /// The parent of path is chosen by composition and already exists.
     pub fn open(io: std.Io, path: []const u8, max_bytes: usize, create: bool) !LocalRecovery {
+        // Private-directory checks rely on POSIX modes (ADR-0006).
+        if (builtin.os.tag == .windows) return error.UnsupportedPlatform;
         if (create) std.Io.Dir.createDirAbsolute(io, path, .fromMode(0o700)) catch |err| switch (err) {
             error.PathAlreadyExists => {},
             else => return err,

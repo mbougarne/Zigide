@@ -61,7 +61,9 @@ test "ZIT-052 resolver aliases symlinks dot paths case and escapes" {
     try temp.dir.writeFile(io, .{ .sub_path = "Folder/Mixed.zig", .data = "text" });
     try temp.dir.writeFile(io, .{ .sub_path = "Folder/é.zig", .data = "unicode" });
     try temp.dir.writeFile(io, .{ .sub_path = "outside/other.zig", .data = "outside" });
-    try temp.dir.symLink(io, "Folder", "alias", .{ .is_directory = true });
+    // Windows needs Developer Mode or elevation to create symbolic links.
+    temp.dir.symLink(io, "Folder", "alias", .{ .is_directory = true }) catch |err|
+        return if (@import("builtin").os.tag == .windows and err == error.PermissionDenied) error.SkipZigTest else err;
     try temp.dir.symLink(io, "../outside", "Folder/escape", .{ .is_directory = true });
     try temp.dir.symLink(io, "missing", "dangling", .{});
     try temp.dir.symLink(io, "outside/nested", "nested-alias", .{ .is_directory = true });

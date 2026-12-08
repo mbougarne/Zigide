@@ -1,5 +1,7 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const posix = std.posix;
+const is_windows = builtin.os.tag == .windows;
 
 pub fn main(init: std.process.Init) !void {
     const a = init.arena.allocator();
@@ -27,9 +29,11 @@ pub fn main(init: std.process.Init) !void {
     } else if (std.mem.eql(u8, mode, "descendant")) {
         _ = try spawn(io, args[0], "ignore-term");
     } else if (std.mem.eql(u8, mode, "ignore-term")) {
-        posix.sigaction(.TERM, &.{ .handler = .{ .handler = ignore }, .mask = posix.sigemptyset(), .flags = 0 }, null);
+        // Windows has no SIGTERM; ending the job stops this process regardless.
+        if (!is_windows) posix.sigaction(.TERM, &.{ .handler = .{ .handler = ignore }, .mask = posix.sigemptyset(), .flags = 0 }, null);
         var buffer: [64]u8 = undefined;
-        const ready = try std.fmt.bufPrint(&buffer, "descendant ready {d}\n", .{std.c.getpid()});
+        const pid = if (is_windows) std.os.windows.GetCurrentProcessId() else std.c.getpid();
+        const ready = try std.fmt.bufPrint(&buffer, "descendant ready {d}\n", .{pid});
         try stdout.writeStreamingAll(io, ready);
         stdout.close(io);
         stderr.close(io);
@@ -37,7 +41,11 @@ pub fn main(init: std.process.Init) !void {
     } else if (std.mem.eql(u8, mode, "hold")) {
         try stdout.writeStreamingAll(io, "task ready\n");
         try std.Io.sleep(io, .fromSeconds(25), .awake);
+    } else if (std.mem.eql(u8, mode, "print")) {
+        try stdout.writeStreamingAll(io, "العربية");
     } else if (std.mem.eql(u8, mode, "signal")) {
+        // STATUS_CONTROL_C_EXIT is how Windows reports an interrupted process.
+        if (is_windows) ExitProcess(0xC000013A);
         try posix.kill(std.c.getpid(), .TERM);
     } else if (std.mem.eql(u8, mode, "exit")) {
         std.process.exit(7);
@@ -60,3 +68,5 @@ fn flood(io: std.Io, file: std.Io.File) !void {
 }
 
 fn ignore(_: posix.SIG) callconv(.c) void {}
+
+extern "kernel32" fn ExitProcess(code: u32) callconv(.winapi) noreturn;

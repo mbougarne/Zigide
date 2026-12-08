@@ -8,11 +8,14 @@ const Launch = ports.extension_process.Launch;
 const Pipe = @import("protocol/live_pipe.zig").Pipe;
 const LocalFiles = @import("safe_files.zig").LocalFiles;
 const macho = @import("extension_macho.zig");
+/// Descriptor-relative, no-follow opens have no Windows port yet (ADR-0006).
+pub const unsupported_os = builtin.os.tag == .windows;
 
 pub const LocalExtensionPackages = struct {
     io: std.Io,
 
     pub fn launch(self: *LocalExtensionPackages, a: std.mem.Allocator, target: Launch) !Pipe {
+        if (unsupported_os) return error.UnsupportedPlatform;
         if (self.port().platform != .macos_arm64) return error.UnsupportedPlatform;
         const root = try open(self, a, target.root);
         defer root.close(root.context);
@@ -39,6 +42,7 @@ pub const LocalExtensionPackages = struct {
     }
 
     fn open(raw: *anyopaque, a: std.mem.Allocator, path: []const u8) !Packages.Directory {
+        if (unsupported_os) return error.UnsupportedPlatform;
         const self: *LocalExtensionPackages = @ptrCast(@alignCast(raw));
         const io = self.io;
         if (!std.fs.path.isAbsolute(path) or path[0] != '/' or std.mem.indexOfScalar(u8, path, 0) != null) return error.InvalidPath;
