@@ -5,6 +5,8 @@ const UserData = @import("user_data.zig");
 const recovery = application.recovery;
 
 pub fn discover(init: std.process.Init) !?recovery.Catalogue {
+    // No Windows profile location or private-directory check yet (ADR-0006).
+    if (@import("builtin").os.tag == .windows) return null;
     const allocator = init.arena.allocator();
     const profile = (try UserData.resolve(allocator, init.environ_map.get("HOME"))) orelse return null;
     const path = try profile.path(allocator, .recovery);

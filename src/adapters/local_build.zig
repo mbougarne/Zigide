@@ -1,8 +1,13 @@
-//! Built-in Zig task process on the first-release POSIX target. The caller
-//! polls from the application thread. Pipes are read only when ready.
+//! Built-in Zig task process. POSIX uses a process group and Windows a Job
+//! Object (ADR-0006). The caller polls from the application thread. Pipes are
+//! read only when ready.
 const std = @import("std");
 const builtin = @import("builtin");
 const posix = std.posix;
+const is_windows = builtin.os.tag == .windows;
+const windows_process = @import("windows_process.zig");
+/// The process group on POSIX and the Job Object on Windows.
+const Group = if (is_windows) std.os.windows.HANDLE else posix.pid_t;
 const TaskOutput = @import("ports").TaskOutput;
 
 pub const Task = @import("ports").ZigTask;
@@ -23,6 +28,8 @@ pub const Output = struct {
 pub const Build = struct {
     io: std.Io,
     child: ?std.process.Child = null,
+    /// Kept after the task finishes until the next spawn or `deinit`.
+    job: if (is_windows) ?windows_process.Job else void = if (is_windows) null else {},
     deadline: ?i96 = null,
     stopping: ?Stop = null,
     forced: bool = false,
@@ -60,7 +67,7 @@ pub const Build = struct {
         if (!std.fs.path.isAbsolute(executable)) return error.InvalidBuildPath;
         var env = std.process.Environ.Map.init(std.heap.page_allocator);
         defer env.deinit();
-        try self.spawn(&.{ executable, argument }, .{ .path = "/" }, &env, 3 * std.time.ns_per_s);
+        try self.spawn(&.{ executable, argument }, .{ .path = if (is_windows) "\\" else "/" }, &env, 3 * std.time.ns_per_s);
     }
 
     pub fn start(self: *Build, allocator: std.mem.Allocator, executable: []const u8, root: []const u8, parent: *const std.process.Environ.Map, timeout_ns: ?i96) !void {
@@ -87,10 +94,19 @@ pub const Build = struct {
         if (build_file.kind != .file) return error.NoBuildFile;
         var env = std.process.Environ.Map.init(allocator);
         defer env.deinit();
-        for ([_][]const u8{ "HOME", "TMPDIR", "LANG", "LC_ALL" }) |key| {
+        const inherited: []const []const u8 = if (is_windows)
+            &.{ "SystemRoot", "SystemDrive", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA", "APPDATA" }
+        else
+            &.{ "HOME", "TMPDIR", "LANG", "LC_ALL" };
+        for (inherited) |key| {
             if (parent.get(key)) |value| try env.put(key, value);
         }
-        try env.put("PATH", "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin");
+        if (is_windows) {
+            const system_root = parent.get("SystemRoot") orelse "C:\\Windows";
+            const path = try std.fmt.allocPrint(allocator, "{0s}\\System32;{0s};{0s}\\System32\\Wbem", .{system_root});
+            defer allocator.free(path);
+            try env.put("PATH", path);
+        } else try env.put("PATH", "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin");
         try env.put("NO_COLOR", "1");
         try env.put("TERM", "dumb");
         const argv = [_][]const u8{ executable, "build", "-j2", @tagName(task) };
@@ -104,18 +120,26 @@ pub const Build = struct {
     }
 
     fn spawn(self: *Build, argv: []const []const u8, cwd: std.process.Child.Cwd, env: ?*const std.process.Environ.Map, timeout_ns: ?i96) !void {
+        self.closeJob();
         self.child = try std.process.spawn(self.io, .{
             .argv = argv,
             .cwd = cwd,
             .environ_map = env,
-            .pgid = 0,
+            .pgid = if (is_windows) null else 0,
+            // The job must own the child before it can start descendants.
+            .start_suspended = is_windows,
             .stdin = .ignore,
             .stdout = .pipe,
             .stderr = .pipe,
         });
         errdefer self.deinit();
-        try setNonblocking(self.child.?.stdout.?.handle);
-        try setNonblocking(self.child.?.stderr.?.handle);
+        if (is_windows) {
+            self.job = try windows_process.Job.create();
+            try self.job.?.adopt(&self.child.?);
+        } else {
+            try setNonblocking(self.child.?.stdout.?.handle);
+            try setNonblocking(self.child.?.stderr.?.handle);
+        }
         self.stdout = .{};
         self.stderr = .{};
         self.line_count = 0;
@@ -148,9 +172,14 @@ pub const Build = struct {
         self.signalGroup(.TERM) catch |err| self.fail(err);
     }
 
-    fn signalGroup(self: *const Build, signal: posix.SIG) !void {
+    const Signal = enum { TERM, KILL };
+
+    /// Windows has no graceful stop for a windowless child, so both signals
+    /// end the job at once.
+    fn signalGroup(self: *const Build, signal: Signal) !void {
+        if (is_windows) return if (self.job) |job| job.terminate(1);
         const id = self.child.?.id.?;
-        posix.kill(-id, signal) catch |err| switch (err) {
+        posix.kill(-id, if (signal == .TERM) .TERM else .KILL) catch |err| switch (err) {
             error.ProcessNotFound => {},
             else => return err,
         };
@@ -162,7 +191,13 @@ pub const Build = struct {
 
     fn step(self: *Build) !void {
         const child = if (self.child) |*active| active else return;
-        for (0..8) |_| {
+        if (is_windows) {
+            for (0..8) |_| {
+                const out = try self.drainAvailable(&child.stdout, .stdout);
+                const err = try self.drainAvailable(&child.stderr, .stderr);
+                if (!out and !err) break;
+            }
+        } else for (0..8) |_| {
             var fds = [_]posix.pollfd{
                 .{ .fd = if (child.stdout) |file| file.handle else -1, .events = posix.POLL.IN, .revents = 0 },
                 .{ .fd = if (child.stderr) |file| file.handle else -1, .events = posix.POLL.IN, .revents = 0 },
@@ -171,7 +206,7 @@ pub const Build = struct {
             if (fds[0].revents != 0) try self.drain(&child.stdout, .stdout, fds[0].revents);
             if (fds[1].revents != 0) try self.drain(&child.stderr, .stderr, fds[1].revents);
         }
-        if (child.stdout == null and child.stderr == null and !try groupAlive(child.id.?) and try self.reap()) return;
+        if (child.stdout == null and child.stderr == null and !try groupAlive(self.group()) and try self.reap()) return;
         const deadline = self.deadline orelse return;
         const instant = self.now();
         if (instant < deadline) return;
@@ -180,12 +215,12 @@ pub const Build = struct {
         } else if (!self.forced) {
             // The grace period also bounds draining an inherited pipe held by
             // a process that left the task group.
-            if (builtin.os.tag == .macos and !try groupAlive(child.id.?)) {
+            if ((builtin.os.tag == .macos or is_windows) and !try groupAlive(self.group())) {
                 self.closePipes(child);
                 if (try self.reap()) return;
             }
             try self.signalGroup(.KILL);
-            posix.kill(child.id.?, .KILL) catch |err| switch (err) {
+            if (!is_windows) posix.kill(child.id.?, .KILL) catch |err| switch (err) {
                 error.ProcessNotFound => {},
                 else => return err,
             };
@@ -197,9 +232,20 @@ pub const Build = struct {
         }
     }
 
-    fn groupAlive(id: posix.pid_t) !bool {
+    fn group(self: *const Build) Group {
+        return if (is_windows) self.job.?.handle else self.child.?.id.?;
+    }
+
+    fn groupAlive(id: Group) !bool {
+        if (is_windows) return try (windows_process.Job{ .handle = id }).activeProcesses() != 0;
         if (builtin.os.tag == .macos) return @import("macos_process_group.zig").hasLiveMember(id);
         return false;
+    }
+
+    fn closeJob(self: *Build) void {
+        if (!is_windows) return;
+        if (self.job) |job| job.close();
+        self.job = null;
     }
 
     fn closePipes(self: *Build, child: *std.process.Child) void {
@@ -213,11 +259,33 @@ pub const Build = struct {
     }
 
     fn reap(self: *Build) !bool {
+        const exit = (if (is_windows) try self.reapWindows() else try self.reapPosix()) orelse return false;
+        self.completion = if (self.stopping) |reason| switch (reason) {
+            .cancel => .{ .cancelled = self.forced },
+            .timeout => .{ .timed_out = self.forced },
+        } else exit;
+        self.state = .finished;
+        self.deadline = null;
+        return true;
+    }
+
+    /// Exit codes above 255 are usually NTSTATUS values such as 0xC000013A
+    /// for Ctrl+C, so they report as `signal` with the raw code.
+    fn reapWindows(self: *Build) !?Completion {
+        const child = &self.child.?;
+        const code = try windows_process.exitCode(child.id.?) orelse return null;
+        // The process has exited, so waiting only releases its handles.
+        _ = child.wait(self.io) catch {};
+        self.child = null;
+        return if (code <= std.math.maxInt(u8)) .{ .exited = @intCast(code) } else .{ .signal = code };
+    }
+
+    fn reapPosix(self: *Build) !?Completion {
         var status: c_int = 0;
         const result = posix.system.waitpid(self.child.?.id.?, &status, posix.W.NOHANG);
-        if (result == 0) return false;
+        if (result == 0) return null;
         if (result < 0) switch (posix.errno(result)) {
-            .INTR => return false,
+            .INTR => return null,
             .CHILD => {
                 self.closePipes(&self.child.?);
                 self.child = null;
@@ -227,13 +295,21 @@ pub const Build = struct {
         };
         self.child = null;
         const value: u32 = @bitCast(status);
-        self.completion = if (self.stopping) |reason| switch (reason) {
-            .cancel => .{ .cancelled = self.forced },
-            .timeout => .{ .timed_out = self.forced },
-        } else if (posix.W.IFEXITED(value)) .{ .exited = posix.W.EXITSTATUS(value) } else if (posix.W.IFSIGNALED(value)) .{ .signal = @intFromEnum(posix.W.TERMSIG(value)) } else .{ .failed = error.UnknownProcessStatus };
-        self.state = .finished;
-        self.deadline = null;
-        return true;
+        return if (posix.W.IFEXITED(value)) .{ .exited = posix.W.EXITSTATUS(value) } else if (posix.W.IFSIGNALED(value)) .{ .signal = @intFromEnum(posix.W.TERMSIG(value)) } else .{ .failed = error.UnknownProcessStatus };
+    }
+
+    /// Reads only the bytes a pipe already holds, so a tick never blocks.
+    /// Returns whether the pipe made progress.
+    fn drainAvailable(self: *Build, file: *?std.Io.File, stream_name: TaskOutput.Stream) !bool {
+        const stream = file.* orelse return false;
+        var buffer: [4096]u8 = undefined;
+        const count = try windows_process.readReady(self.io, stream, &buffer) orelse {
+            stream.close(self.io);
+            file.* = null;
+            return true;
+        };
+        self.capture(stream_name, buffer[0..count]);
+        return count != 0;
     }
 
     fn drain(self: *Build, file: *?std.Io.File, stream_name: TaskOutput.Stream, events: i16) !void {
@@ -298,6 +374,7 @@ pub const Build = struct {
             child.kill(self.io);
             self.child = null;
         }
+        self.closeJob();
     }
 };
 
@@ -310,19 +387,20 @@ pub fn setNonblocking(fd: posix.fd_t) !void {
 }
 
 pub fn findZig(allocator: std.mem.Allocator, io: std.Io, parent: *const std.process.Environ.Map) ![]u8 {
-    var paths = std.mem.tokenizeScalar(u8, parent.get("PATH") orelse "", ':');
+    var paths = std.mem.tokenizeScalar(u8, parent.get("PATH") orelse "", std.fs.path.delimiter);
     while (paths.next()) |directory| {
         if (!std.fs.path.isAbsolute(directory)) continue;
         if (try resolveExecutable(allocator, io, directory)) |path| return path;
     }
-    for ([_][]const u8{ "/opt/homebrew/bin", "/usr/local/bin" }) |directory| {
+    const fallbacks: []const []const u8 = if (is_windows) &.{} else &.{ "/opt/homebrew/bin", "/usr/local/bin" };
+    for (fallbacks) |directory| {
         if (try resolveExecutable(allocator, io, directory)) |path| return path;
     }
     return error.ZigNotFound;
 }
 
 fn resolveExecutable(allocator: std.mem.Allocator, io: std.Io, directory: []const u8) !?[]u8 {
-    const candidate = try std.fs.path.join(allocator, &.{ directory, "zig" });
+    const candidate = try std.fs.path.join(allocator, &.{ directory, if (is_windows) "zig.exe" else "zig" });
     defer allocator.free(candidate);
     var resolved: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const length = std.Io.Dir.cwd().realPathFile(io, candidate, &resolved) catch return null;
@@ -337,17 +415,20 @@ test "local task reports output, completion, and cancellation while polled" {
     const io = std.testing.io;
     var build: Build = .{ .io = io };
     defer build.deinit();
-    try build.spawn(&.{ "/usr/bin/printf", "%s", "العربية" }, .inherit, null, 3 * std.time.ns_per_s);
+    const fixture = @import("task_test_options").task_child;
+    const print: []const []const u8 = if (is_windows) &.{ fixture, "print" } else &.{ "/usr/bin/printf", "%s", "العربية" };
+    const sleep: []const []const u8 = if (is_windows) &.{ fixture, "hold" } else &.{ "/bin/sleep", "8" };
+    try build.spawn(print, .inherit, null, 3 * std.time.ns_per_s);
     try waitForTest(&build);
     try std.testing.expectEqual(@as(u8, 0), build.completion.?.exited);
     try std.testing.expectEqualStrings("العربية", build.stdout.slice());
-    try build.spawn(&.{ "/bin/sleep", "8" }, .inherit, null, 3 * std.time.ns_per_s);
+    try build.spawn(sleep, .inherit, null, 3 * std.time.ns_per_s);
     build.cancel();
     try waitForTest(&build);
     if (build.completion.? == .failed) return build.completion.?.failed;
     try std.testing.expectEqual(.cancelled, std.meta.activeTag(build.completion.?));
     try std.testing.expect(!build.completion.?.cancelled);
-    try build.spawn(&.{ "/bin/sleep", "8" }, .inherit, null, 25 * std.time.ns_per_ms);
+    try build.spawn(sleep, .inherit, null, 25 * std.time.ns_per_ms);
     try waitForTest(&build);
     if (build.completion.? == .failed) return build.completion.?.failed;
     try std.testing.expectEqual(.timed_out, std.meta.activeTag(build.completion.?));
@@ -399,14 +480,14 @@ test "simultaneous pipe floods remain bounded and yield before completion" {
 }
 
 test "cancel and timeout stop an orphaned same-group descendant with closed pipes" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    if (builtin.os.tag != .macos and !is_windows) return error.SkipZigTest;
     const io = std.testing.io;
     const fixture = @import("task_test_options").task_child;
     var build: Build = .{ .io = io };
     defer build.deinit();
     for ([_]Build.Stop{ .cancel, .timeout }) |reason| {
         try build.spawn(&.{ fixture, "descendant" }, .inherit, null, null);
-        const group = build.child.?.id.?;
+        const group = build.group();
         const until = build.now() + 3 * std.time.ns_per_s;
         while (build.now() < until) {
             build.tick();
@@ -420,7 +501,10 @@ test "cancel and timeout stop an orphaned same-group descendant with closed pipe
         const stop_started = build.now();
         if (reason == .cancel) build.cancel() else build.deadline = build.now() + 25 * std.time.ns_per_ms;
         try waitForTest(&build);
-        const expected: Build.Completion = if (reason == .cancel) .{ .cancelled = true } else .{ .timed_out = true };
+        // The descendant ignores SIGTERM, so POSIX must escalate. Ending a
+        // Windows job needs no escalation.
+        const forced = !is_windows;
+        const expected: Build.Completion = if (reason == .cancel) .{ .cancelled = forced } else .{ .timed_out = forced };
         try std.testing.expectEqual(expected, build.completion.?);
         try std.testing.expect(!try Build.groupAlive(group));
         previewTiming(if (reason == .cancel) "task_cancel_cleanup" else "task_timeout_cleanup", build.now() - stop_started);
@@ -445,7 +529,7 @@ test "spawn failures distinguish executable, directory and permissions and leave
     defer build.deinit();
     try std.testing.expectError(error.InvalidBuildDirectory, build.start(a, "/bin/sleep", missing, &env, null));
     try std.testing.expectError(error.BuildExecutableMissing, build.start(a, missing, root, &env, null));
-    try std.testing.expectError(error.BuildExecutableDenied, build.start(a, unexecutable, root, &env, null));
+    try std.testing.expectError(if (is_windows) error.InvalidBuildExecutable else error.BuildExecutableDenied, build.start(a, unexecutable, root, &env, null));
     try std.testing.expect(build.child == null);
     const fixture = @import("task_test_options").task_child;
     const failure_started = build.now();
@@ -456,7 +540,8 @@ test "spawn failures distinguish executable, directory and permissions and leave
     const recovery_started = build.now();
     try build.spawn(&.{ fixture, "signal" }, .inherit, null, null);
     try waitForTest(&build);
-    try std.testing.expectEqual(Build.Completion{ .signal = @intFromEnum(posix.SIG.TERM) }, build.completion.?);
+    const signal: u32 = if (is_windows) 0xC000013A else @intFromEnum(posix.SIG.TERM);
+    try std.testing.expectEqual(Build.Completion{ .signal = signal }, build.completion.?);
     previewTiming("task_reuse_after_failure", build.now() - recovery_started);
 }
 

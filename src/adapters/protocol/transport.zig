@@ -1,6 +1,9 @@
-//! macOS/POSIX spike: argv-only child launch, concurrent stderr drain, bounded lifetime.
+//! Protocol spike: argv-only child launch, concurrent stderr drain, bounded lifetime.
 const std = @import("std");
+const builtin = @import("builtin");
 const framing = @import("framing.zig");
+const windows_process = @import("../windows_process.zig");
+const is_windows = builtin.os.tag == .windows;
 
 pub const Session = struct {
     io: std.Io,
@@ -139,8 +142,13 @@ fn drainStderr(io: std.Io, file: std.Io.File, result: *Result) !void {
 }
 
 /// Unlike Child.kill's best-effort cleanup, the explicit termination path reports
-/// signal and reap failures. Limited to the first-release POSIX target.
+/// signal and reap failures on POSIX. On Windows, `Child.kill` terminates and
+/// reaps the process.
 pub fn terminate(child: *std.process.Child, io: std.Io) !void {
+    if (is_windows) {
+        if (child.id == null) return error.AlreadyExited;
+        return child.kill(io);
+    }
     return terminateWith(child, io, std.posix.kill);
 }
 
@@ -156,12 +164,16 @@ fn terminateWith(child: *std.process.Child, io: std.Io, signal: *const fn (std.p
 }
 
 test "termination failure and repeated termination are observable" {
+    var child: std.process.Child = undefined;
+    if (is_windows) {
+        child.id = null;
+        return std.testing.expectError(error.AlreadyExited, terminate(&child, std.testing.io));
+    }
     const Denied = struct {
         fn signal(_: std.posix.pid_t, _: std.posix.SIG) std.posix.KillError!void {
             return error.PermissionDenied;
         }
     };
-    var child: std.process.Child = undefined;
     child.id = 123;
     try std.testing.expectError(error.PermissionDenied, terminateWith(&child, std.testing.io, Denied.signal));
     child.id = null;
@@ -171,6 +183,11 @@ test "termination failure and repeated termination are observable" {
 // Zig 0.16 Child.wait closes handles even when cancelled. Polling retains child
 // ownership until a successful reap, so a deadline after pipe EOF can still kill it.
 fn waitExit(child: *std.process.Child, io: std.Io) !std.process.Child.Term {
+    if (is_windows) while (true) {
+        // Once the process has exited, waiting only releases its handles.
+        if (try windows_process.exitCode(child.id.?) != null) return child.wait(io);
+        try std.Io.sleep(io, .fromMilliseconds(2), .awake);
+    };
     while (true) {
         var status: c_int = 0;
         const result = std.posix.system.waitpid(child.id.?, &status, std.posix.W.NOHANG);

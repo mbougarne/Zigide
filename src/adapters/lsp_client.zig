@@ -165,12 +165,14 @@ pub const Client = struct {
         defer env.deinit();
         if (self.home) |home| try env.put("HOME", home);
         if (self.temporary) |temporary| try env.put("TMPDIR", temporary);
-        try env.put("PATH", "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin");
-        self.pipe = try Pipe.start(self.a, self.io, &.{ self.executable.?, "--log-file", "/dev/null", "--enable-stderr-logs" }, &env);
+        const windows = @import("builtin").os.tag == .windows;
+        if (!windows) try env.put("PATH", "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin");
+        const null_device = if (windows) "NUL" else "/dev/null";
+        self.pipe = try Pipe.start(self.a, self.io, &.{ self.executable.?, "--log-file", null_device, "--enable-stderr-logs" }, &env);
         self.phase = .initializing;
         const root = self.root_uri.?;
         self.control = try self.request("initialize", .{
-            .processId = std.c.getpid(),
+            .processId = if (@import("builtin").os.tag == .windows) std.os.windows.GetCurrentProcessId() else std.c.getpid(),
             .clientInfo = .{ .name = "Zigide" },
             .rootUri = root,
             .workspaceFolders = .{.{ .uri = root, .name = "Workspace" }},

@@ -1,7 +1,9 @@
-//! macOS/POSIX local persistence. No user file is opened for truncation.
+//! Local persistence for macOS/POSIX, with reads and new-file saves on
+//! Windows (ADR-0006). No user file is opened for truncation.
 const std = @import("std");
 const ports = @import("ports");
 const builtin = @import("builtin");
+const is_windows = builtin.os.tag == .windows;
 // System copyfile.h: COPYFILE_METADATA = ACL | STAT | XATTR.
 extern "c" fn fcopyfile(c_int, c_int, ?*anyopaque, u32) c_int;
 
@@ -32,7 +34,16 @@ pub const LocalFiles = struct {
         self.last_failure = .{ .stage = self.stage, .cause = err, .committed = self.committed };
     }
     pub fn stamp(stat: std.Io.File.Stat) ports.FileStamp {
-        return .{ .inode = @intCast(stat.inode), .size = stat.size, .mtime = stat.mtime.nanoseconds, .ctime = stat.ctime.nanoseconds, .mode = @intCast(stat.permissions.toMode()) };
+        return .{ .inode = @intCast(stat.inode), .size = stat.size, .mtime = stat.mtime.nanoseconds, .ctime = stat.ctime.nanoseconds, .mode = mode(stat) };
+    }
+    /// File attributes on Windows, mode bits elsewhere.
+    fn mode(stat: std.Io.File.Stat) u32 {
+        return if (is_windows) @intFromEnum(stat.permissions) else @intCast(stat.permissions.toMode());
+    }
+    fn readOnly(stat: std.Io.File.Stat) bool {
+        // Zig 0.16 `Permissions.readOnly` does not compile on Windows.
+        const file_attribute_readonly = 0x1;
+        return if (is_windows) mode(stat) & file_attribute_readonly != 0 else stat.permissions.readOnly();
     }
     fn regular(stat: std.Io.File.Stat) !void {
         if (stat.kind != .file) return error.NotFile;
@@ -49,8 +60,14 @@ pub const LocalFiles = struct {
         try self.at(.read);
         // NONBLOCK prevents a raced-in FIFO from hanging admission. NOFOLLOW
         // rejects a replaced symlink; existing aliases are resolved upstream.
-        const fd = try std.posix.openat(dir.handle, path, .{ .ACCMODE = .RDONLY, .NONBLOCK = true, .NOFOLLOW = true, .CLOEXEC = true }, 0);
-        const file: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = true } };
+        // Windows keeps named pipes out of directories, so only NOFOLLOW applies.
+        const file: std.Io.File = if (is_windows) windows: {
+            var opened = try dir.openFile(self.io, path, .{ .follow_symlinks = false, .allow_directory = false });
+            // Zig 0.16 opens a no-follow Windows handle for asynchronous I/O
+            // but marks it blocking, which makes reads hit `unreachable`.
+            opened.flags.nonblocking = true;
+            break :windows opened;
+        } else .{ .handle = try std.posix.openat(dir.handle, path, .{ .ACCMODE = .RDONLY, .NONBLOCK = true, .NOFOLLOW = true, .CLOEXEC = true }, 0), .flags = .{ .nonblocking = true } };
         defer file.close(self.io);
         const before = try file.stat(self.io);
         try regular(before);
@@ -83,7 +100,7 @@ pub const LocalFiles = struct {
         const joined = if (std.fs.path.isAbsolute(input)) try allocator.dupe(u8, input) else try std.fs.path.join(allocator, &.{ base, input });
         defer allocator.free(joined);
         const leaf = std.fs.path.basename(joined);
-        if (leaf.len == 0 or std.mem.eql(u8, leaf, ".") or std.mem.eql(u8, leaf, "..") or joined[joined.len - 1] == '/') return error.InvalidPath;
+        if (leaf.len == 0 or std.mem.eql(u8, leaf, ".") or std.mem.eql(u8, leaf, "..") or std.fs.path.isSep(joined[joined.len - 1])) return error.InvalidPath;
         const parent = try std.Io.Dir.openDirAbsolute(self.io, std.fs.path.dirname(joined) orelse return error.InvalidPath, .{});
         defer parent.close(self.io);
         var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
@@ -103,7 +120,7 @@ pub const LocalFiles = struct {
         if (expected == null) return error.DestinationExists;
         try regular(current);
         if (!expected.?.eql(stamp(current))) return error.ExternalChange;
-        if (current.permissions.readOnly()) return error.AccessDenied;
+        if (readOnly(current)) return error.AccessDenied;
         if (current.nlink != 1) return error.HardLinkedFile;
         return current;
     }
@@ -126,7 +143,8 @@ pub const LocalFiles = struct {
         var random: [16]u8 = undefined;
         self.io.random(&random);
         const name = ".zigide-save-" ++ std.fmt.bytesToHex(random, .lower);
-        const temp = try dir.createFile(self.io, name, .{ .exclusive = true, .permissions = .fromMode(0o600) });
+        // Windows needs read access on the handle to stat the published file.
+        const temp = try dir.createFile(self.io, name, .{ .exclusive = true, .read = is_windows, .permissions = if (is_windows) .default_file else .fromMode(0o600) });
         defer temp.close(self.io);
         defer dir.deleteFile(self.io, name) catch |err| {
             if (err != error.FileNotFound) self.last_failure = .{ .stage = .create, .cause = err, .committed = self.committed };

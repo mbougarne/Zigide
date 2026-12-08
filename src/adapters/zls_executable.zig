@@ -1,6 +1,9 @@
 //! Resolve and identify an installed server before giving it a workspace.
 const std = @import("std");
+const builtin = @import("builtin");
 const Build = @import("local_build.zig").Build;
+const is_windows = builtin.os.tag == .windows;
+const executable_name = if (is_windows) "zls.exe" else "zls";
 
 pub const supported_version = "0.16.0";
 pub const Identity = struct {
@@ -41,10 +44,10 @@ pub fn resolve(a: std.mem.Allocator, io: std.Io, configured: ?[]const u8, path: 
         return check(a, io, executable, workspace);
     }
     var deferred_error: anyerror = error.ZlsNotFound;
-    var entries = std.mem.tokenizeScalar(u8, path, ':');
+    var entries = std.mem.tokenizeScalar(u8, path, std.fs.path.delimiter);
     while (entries.next()) |directory| {
         if (!std.fs.path.isAbsolute(directory)) continue;
-        const candidate = try std.fs.path.join(a, &.{ directory, "zls" });
+        const candidate = try std.fs.path.join(a, &.{ directory, executable_name });
         defer a.free(candidate);
         return check(a, io, candidate, workspace) catch |err| switch (err) {
             error.ZlsNotFound => continue,
@@ -62,7 +65,7 @@ fn check(a: std.mem.Allocator, io: std.Io, candidate: []const u8, workspace: ?[]
     const executable = std.Io.Dir.cwd().realPathFileAlloc(io, candidate, a) catch |err| return lookupError(err);
     errdefer a.free(executable);
     if (workspace) |root| {
-        if (std.mem.eql(u8, root, executable) or (root.len < executable.len and executable[root.len] == '/' and std.mem.startsWith(u8, executable, root)))
+        if (std.mem.eql(u8, root, executable) or (root.len < executable.len and std.fs.path.isSep(executable[root.len]) and std.mem.startsWith(u8, executable, root)))
             return error.ZlsInsideWorkspace;
     }
     const stat = std.Io.Dir.cwd().statFile(io, executable, .{}) catch |err| return lookupError(err);
@@ -113,14 +116,15 @@ test "explicit and discovered paths cannot select a workspace executable" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.writeFile(io, .{ .sub_path = "zls", .data = "workspace fixture" });
+    try tmp.dir.writeFile(io, .{ .sub_path = executable_name, .data = "workspace fixture" });
     var path: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const root = path[0..try tmp.dir.realPath(io, &path)];
-    const candidate = try std.fs.path.join(a, &.{ root, "zls" });
+    const candidate = try std.fs.path.join(a, &.{ root, executable_name });
     defer a.free(candidate);
     try std.testing.expectError(error.ExpectedAbsoluteZlsPath, resolve(a, io, "./zls", "", root));
     try std.testing.expectError(error.ZlsNotFound, resolve(a, io, null, ".", root));
     try std.testing.expectError(error.ZlsInsideWorkspace, resolve(a, io, candidate, "", root));
     try std.testing.expectError(error.ZlsInsideWorkspace, resolve(a, io, null, root, root));
-    try std.testing.expectError(error.ZlsPermissionDenied, resolve(a, io, candidate, "", null));
+    // Windows has no execute bit; the version probe rejects a non-executable.
+    if (!is_windows) try std.testing.expectError(error.ZlsPermissionDenied, resolve(a, io, candidate, "", null));
 }

@@ -4197,6 +4197,90 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "fdf753aa-5d46-44ff-8a5b-909026baaeee",
+      "timestamp": "2026-12-08T19:46:58Z",
+      "kind": "windows-run-assessment",
+      "summary": "Checked whether the IDE can run on Windows before publishing and found the headless executable blocked by POSIX process adapters.",
+      "intentTags": [
+        "Zig",
+        "Windows",
+        "processes",
+        "architecture"
+      ],
+      "artifacts": [],
+      "decisions": [
+        "Treat the headless executable as the Windows target because the native shell is macOS-only",
+        "Offer a process-adapter port instead of publishing an untested Windows claim"
+      ],
+      "verification": [
+        "zig build failed on Windows at the task adapter's process-group field",
+        "Nothing was changed in this interaction"
+      ],
+      "conversation": "conversations/2026-12-08-19-46-58-fdf753aa-5d46-44ff-8a5b-909026baaeee.md",
+      "research": "researches/2026-12-08-19-46-58-fdf753aa-5d46-44ff-8a5b-909026baaeee.md",
+      "commands": "commands/2026-12-08-19-46-58-fdf753aa-5d46-44ff-8a5b-909026baaeee.md",
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
+    },
+    {
+      "id": "d816a7c6-180e-490a-a12d-2b699ee217cf",
+      "timestamp": "2026-12-08T19:54:11Z",
+      "kind": "windows-process-adapters",
+      "summary": "Ports the task adapter and LSP pipe to Windows with Job Objects and non-blocking pipe access so the headless executable builds and runs there.",
+      "intentTags": [
+        "Zig",
+        "Windows",
+        "processes",
+        "LSP",
+        "files",
+        "architecture"
+      ],
+      "artifacts": [
+        "docs/architecture/decisions/0006-windows-process-supervision.md",
+        "docs/architecture/decisions/README.md",
+        "src/adapters/windows_process.zig",
+        "src/adapters/local_build.zig",
+        "src/adapters/protocol/live_pipe.zig",
+        "src/adapters/protocol/transport.zig",
+        "src/adapters/lsp_client.zig",
+        "src/adapters/zls_executable.zig",
+        "src/adapters/safe_files.zig",
+        "src/adapters/local_recovery.zig",
+        "src/adapters/extension_packages.zig",
+        "src/adapters/extension_process.zig",
+        "src/adapters/local_resources.zig",
+        "src/adapters/local_tree.zig",
+        "src/composition/recovery_startup.zig",
+        "tests/configuration.zig",
+        "tests/fixtures/task-process/child.zig"
+      ],
+      "decisions": [
+        "Propose ADR-0006 for Windows process supervision with Job Objects",
+        "Stop Windows tasks with TerminateJobObject and report forced only when job members outlive the grace period",
+        "Read only the bytes PeekNamedPipe reports and write stdin with PIPE_NOWAIT",
+        "Report extensions as unsupported and recovery as absent on Windows until their own records exist",
+        "Keep overwrites unsupported on Windows, as on Linux, until metadata preservation is decided"
+      ],
+      "verification": [
+        "zig build succeeded on Windows",
+        "The headless executable ran its ZLS probe, extension, recovery, and settings commands on Windows",
+        "unit-test, configuration-test, and workspace-test passed 160 of 163 with 3 skipped on Windows",
+        "One configuration test failed in about one of ten Windows runs because of file-time granularity",
+        "A one-off LSP pipe check against the protocol child fixture passed on Windows",
+        "zig build test still has five steps that fail to compile in extension, recovery, and safe-file fixtures on Windows",
+        "macOS was not run in this interaction"
+      ],
+      "conversation": "conversations/2026-12-08-19-54-11-d816a7c6-180e-490a-a12d-2b699ee217cf.md",
+      "research": "researches/2026-12-08-19-54-11-d816a7c6-180e-490a-a12d-2b699ee217cf.md",
+      "commands": "commands/2026-12-08-19-54-11-d816a7c6-180e-490a-a12d-2b699ee217cf.md",
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }

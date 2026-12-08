@@ -11,6 +11,7 @@ pub const LocalExtensionProcess = struct {
     }
 
     fn start(raw: *anyopaque, a: std.mem.Allocator, target: Process.Launch) !Process.Session {
+        if (@import("extension_packages.zig").unsupported_os) return error.UnsupportedPlatform;
         const self: *LocalExtensionProcess = @ptrCast(@alignCast(raw));
         const pipe = try a.create(Pipe);
         errdefer a.destroy(pipe);

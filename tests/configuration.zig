@@ -219,8 +219,13 @@ test "interrupted configuration writes leave the last valid settings and binding
     try std.testing.expectError(error.Interrupted, f.configuration.save(.user_settings, proposed, settings_stamp));
     try eq(@as(usize, 2), interrupt.hits);
     interrupt = .{ .stage = .rename };
-    try std.testing.expectError(error.Interrupted, f.configuration.save(.user_keybindings, "[]", bindings_stamp));
-    try eq(@as(usize, 1), interrupt.hits);
+    if (@import("builtin").os.tag == .macos) {
+        try std.testing.expectError(error.Interrupted, f.configuration.save(.user_keybindings, "[]", bindings_stamp));
+        try eq(@as(usize, 1), interrupt.hits);
+    } else {
+        // Overwrites stop before rename where metadata cannot be preserved.
+        try std.testing.expectError(error.MetadataCopyUnsupported, f.configuration.save(.user_keybindings, "[]", bindings_stamp));
+    }
     f.files.checkpoint = null;
 
     try f.disk(.user_settings, original_settings);

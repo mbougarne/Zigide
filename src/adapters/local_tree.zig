@@ -106,7 +106,9 @@ test "workspace tree reads Arabic paths and rejects traversal and symlink swaps"
     try tmp.dir.createDir(io, "outside", .default_dir);
     try tmp.dir.writeFile(io, .{ .sub_path = "work/مرحبا.zig", .data = "// السَّلَام ١٢٣\n" });
     try tmp.dir.writeFile(io, .{ .sub_path = "outside/secret.zig", .data = "outside" });
-    try tmp.dir.symLink(io, "../outside", "work/escape", .{ .is_directory = true });
+    // Windows needs Developer Mode or elevation to create symbolic links.
+    tmp.dir.symLink(io, "../outside", "work/escape", .{ .is_directory = true }) catch |err|
+        return if (@import("builtin").os.tag == .windows and err == error.PermissionDenied) error.SkipZigTest else err;
     try tmp.dir.symLink(io, "loop", "work/loop", .{ .is_directory = true });
     try tmp.dir.symLink(io, "../outside/secret.zig", "work/escaped.zig", .{});
     const dir = try tmp.dir.openDir(io, "work", .{});
