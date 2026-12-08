@@ -6,8 +6,8 @@ const Token = std.zig.Token;
 
 pub const max_source_bytes = 128 * 1024;
 
-pub const Kind = enum { keyword, builtin, function, type_name, string, number, comment };
-pub const Span = struct { start: usize, end: usize, kind: Kind };
+pub const Span = @import("ports").SourceHighlight;
+pub const Kind = Span.Kind;
 const TypeNames = std.AutoHashMapUnmanaged(usize, void);
 
 pub fn document(a: std.mem.Allocator, source: [:0]const u8) ![]Span {

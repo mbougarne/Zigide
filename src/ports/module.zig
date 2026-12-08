@@ -4,6 +4,15 @@ const foundation = @import("foundation");
 pub const diagnostics = @import("diagnostics.zig");
 pub const extension_packages = @import("extension_packages.zig");
 
+/// Source styling in original UTF-8 byte coordinates.
+pub const SourceHighlight = struct {
+    start: usize,
+    end: usize,
+    kind: Kind,
+
+    pub const Kind = enum { keyword, builtin, function, type_name, string, number, comment, parameter, member };
+};
+
 pub const Error = error{ NotFound, AccessDenied, Unavailable, OutOfMemory, Cancelled, Pending, DeadlineExceeded, InvalidRequest, Busy };
 pub const Request = struct {
     cancellation: foundation.cancellation.Token,

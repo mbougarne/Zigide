@@ -5,6 +5,7 @@ const ports = @import("ports");
 const wire = @import("lsp_wire.zig");
 const results = @import("lsp_results.zig");
 const diagnostic_wire = @import("lsp_diagnostics.zig");
+const semantic_wire = @import("lsp_semantic.zig");
 const rpc = @import("protocol/rpc.zig");
 const Pipe = @import("protocol/live_pipe.zig").Pipe;
 const Build = @import("local_build.zig").Build;
@@ -35,6 +36,12 @@ pub const Client = struct {
     control_source: foundation.cancellation.Source = .{},
     pending_probe: ?Probe = null,
     probe_source: foundation.cancellation.Source = .{},
+    semantic_target: ?SemanticTarget = null,
+    semantic_pending: ?rpc.Id = null,
+    semantic_source: foundation.cancellation.Source = .{},
+    semantic_due: i96 = 0,
+    semantic_attempted: bool = false,
+    semantic_spans: ?[]ports.SourceHighlight = null,
     outcome: ProbeOutcome = .idle,
     request_info: ?RequestInfo = null,
     result_arena: ?std.heap.ArenaAllocator = null,
@@ -78,6 +85,7 @@ pub const Client = struct {
         end: wire.Position,
         snapshot: ?[]u8 = null,
     };
+    const SemanticTarget = struct { id: u64, revision: u31 };
     const Probe = struct { id: rpc.Id, bytes: []const u8 };
 
     pub fn init(a: std.mem.Allocator, io: std.Io) Client {
@@ -130,6 +138,7 @@ pub const Client = struct {
 
     fn beginShutdown(self: *Client) !void {
         self.cancelProbe();
+        self.clearSemantic();
         try self.drainCancellations();
         for (&self.documents) |*entry| {
             if (entry.*) |doc| {
@@ -165,6 +174,15 @@ pub const Client = struct {
                     .definition = .{ .linkSupport = true },
                     .hover = .{ .contentFormat = .{"plaintext"} },
                     .publishDiagnostics = .{ .versionSupport = true },
+                    .semanticTokens = .{
+                        .requests = .{ .full = true, .range = true },
+                        .tokenTypes = .{ "namespace", "type", "class", "struct", "enum", "typeParameter", "parameter", "enumMember", "function", "method", "errorTag", "builtin" },
+                        .tokenModifiers = .{},
+                        .formats = .{"relative"},
+                        .overlappingTokenSupport = false,
+                        .multilineTokenSupport = false,
+                        .augmentsSyntaxTokens = true,
+                    },
                 },
             },
             .initializationOptions = .{ .zig_exe_path = self.zig, .enable_build_on_save = false },
@@ -191,6 +209,7 @@ pub const Client = struct {
             .initializing, .ready, .stopping => {},
         }
         try self.drainCancellations();
+        self.requestSemantic() catch {};
         self.pipe.?.advance() catch |err| switch (err) {
             error.BrokenPipe => return error.ZlsExited,
             else => return err,
@@ -294,6 +313,16 @@ pub const Client = struct {
             }
             return;
         }
+        if (self.semantic_pending == id) {
+            self.semantic_pending = null;
+            self.semantic_source = .{};
+            if (disposition != .result or self.phase != .ready) return;
+            const doc = self.semanticDocument() orelse return;
+            const provider = self.capability.semantic orelse return;
+            const snapshot = doc.snapshot orelse return;
+            self.semantic_spans = semantic_wire.read(self.a, wire.field(value, "result").?, provider, snapshot, self.capability.encoding) catch null;
+            return;
+        }
         const probe = self.pending_probe orelse return;
         if (probe.id != id) return;
         self.pending_probe = null;
@@ -355,14 +384,73 @@ pub const Client = struct {
             self.control = null;
             return if (self.phase == .stopping) error.ZlsShutdownTimeout else error.ZlsStartupTimeout;
         }
+        if (self.semantic_pending == id) {
+            self.semantic_pending = null;
+            self.semantic_source = .{};
+            try self.sendCancellation(id);
+            return;
+        }
         if (self.pending_probe) |probe| if (probe.id == id) {
             self.pending_probe = null;
             self.probe_source = .{};
             self.outcome = if (outcome == .cancelled) .cancelled else .timed_out;
-            const bytes = try rpc.cancelPayload(self.a, id);
-            defer self.a.free(bytes);
-            try self.pipe.?.send(bytes);
+            try self.sendCancellation(id);
             self.counters.cancelled +|= 1;
+        };
+    }
+
+    fn sendCancellation(self: *Client, id: rpc.Id) !void {
+        const bytes = try rpc.cancelPayload(self.a, id);
+        defer self.a.free(bytes);
+        try self.pipe.?.send(bytes);
+    }
+
+    /// Background highlighting is independent of completion and navigation.
+    pub fn highlightDocument(self: *Client, id: ?u64, version: u64) void {
+        const doc = if (id) |document| self.find(document) else null;
+        if (self.phase != .ready or self.capability.semantic == null or doc == null or doc.?.version != version) {
+            self.clearSemantic();
+            return;
+        }
+        const tracked = doc.?;
+        if (self.semantic_target) |target| {
+            if (target.id == tracked.id and target.revision == tracked.revision) return;
+        }
+        self.clearSemantic();
+        self.semantic_target = .{ .id = tracked.id, .revision = tracked.revision };
+        self.semantic_due = self.now() + 120 * std.time.ns_per_ms;
+    }
+
+    pub fn semanticHighlights(self: *Client, id: u64, version: u64) ?[]const ports.SourceHighlight {
+        const doc = self.semanticDocument() orelse return null;
+        if (self.phase != .ready or doc.id != id or doc.version != version) return null;
+        return self.semantic_spans;
+    }
+
+    fn semanticDocument(self: *Client) ?*Tracked {
+        const target = self.semantic_target orelse return null;
+        const doc = self.find(target.id) orelse return null;
+        return if (doc.revision == target.revision) doc else null;
+    }
+
+    fn clearSemantic(self: *Client) void {
+        if (self.semantic_pending != null) _ = self.semantic_source.cancel();
+        if (self.semantic_spans) |spans| self.a.free(spans);
+        self.semantic_spans = null;
+        self.semantic_target = null;
+        self.semantic_attempted = false;
+    }
+
+    fn requestSemantic(self: *Client) !void {
+        if (self.phase != .ready or self.semantic_pending != null or self.semantic_attempted) return;
+        const doc = self.semanticDocument() orelse return;
+        if (self.now() < self.semantic_due or self.pipe.?.queued() > 512 * 1024) return;
+        const provider = self.capability.semantic orelse return;
+        const document = .{ .uri = doc.uri };
+        self.semantic_attempted = true;
+        self.semantic_pending = switch (provider.mode) {
+            .full => try self.request("textDocument/semanticTokens/full", .{ .textDocument = document }, &self.semantic_source, 5),
+            .range => try self.request("textDocument/semanticTokens/range", .{ .textDocument = document, .range = wire.Range{ .start = .{}, .end = doc.end } }, &self.semantic_source, 5),
         };
     }
 
@@ -371,6 +459,8 @@ pub const Client = struct {
     }
 
     fn cancelFor(self: *Client, document: u64) void {
+        // Imports can change the roles in the active buffer.
+        self.clearSemantic();
         const info = self.request_info orelse return;
         if (info.document == document) {
             if (self.pending_probe == null) self.clearResult() else self.cancelProbe();
@@ -503,7 +593,7 @@ pub const Client = struct {
                 self.cancelFor(doc.id);
                 try self.drainCancellations();
                 const revision = try std.math.add(u31, self.wire_revision, 1);
-                const snapshot = if (self.diagnostic_sink != null) try self.a.dupe(u8, doc.bytes) else null;
+                const snapshot = if (self.diagnostic_sink != null or self.capability.semantic != null) try self.a.dupe(u8, doc.bytes) else null;
                 errdefer if (snapshot) |bytes| self.a.free(bytes);
                 if (self.capability.change == .none) {
                     // A server without change notifications cannot safely
@@ -561,7 +651,7 @@ pub const Client = struct {
             const path = try self.a.dupe(u8, doc.path);
             errdefer self.a.free(path);
             const revision = try std.math.add(u31, self.wire_revision, 1);
-            const snapshot = if (self.diagnostic_sink != null) try self.a.dupe(u8, doc.bytes) else null;
+            const snapshot = if (self.diagnostic_sink != null or self.capability.semantic != null) try self.a.dupe(u8, doc.bytes) else null;
             errdefer if (snapshot) |bytes| self.a.free(bytes);
             try self.note("textDocument/didOpen", .{ .textDocument = .{ .uri = uri, .languageId = language(doc.path), .version = revision, .text = doc.bytes } });
             entry.* = .{ .id = doc.id, .path = path, .uri = uri, .version = doc.version, .saved = doc.saved, .revision = revision, .end = end, .snapshot = snapshot };
@@ -608,6 +698,9 @@ pub const Client = struct {
         self.pipe = null;
         self.clearDocuments();
         self.requests.disconnect();
+        self.semantic_pending = null;
+        self.semantic_source = .{};
+        self.clearSemantic();
         self.control = null;
         self.pending_probe = null;
         self.probe_source = .{};

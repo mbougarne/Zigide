@@ -1,6 +1,7 @@
 //! Keep LSP URI, position and capability rules at the protocol boundary.
 const std = @import("std");
 const Value = std.json.Value;
+const HighlightKind = @import("ports").SourceHighlight.Kind;
 
 pub const Position = struct { line: u31 = 0, character: u31 = 0 };
 pub const Range = struct { start: Position, end: Position };
@@ -41,12 +42,46 @@ pub const Feature = enum {
     }
 };
 
+pub const SemanticProvider = struct {
+    mode: enum { full, range },
+    legend: [64]?HighlightKind = @splat(null),
+    length: usize = 0,
+
+    fn read(provider: Value) ?SemanticProvider {
+        const legend = field(provider, "legend") orelse return null;
+        const names = field(legend, "tokenTypes") orelse return null;
+        if (names != .array or names.array.items.len == 0 or names.array.items.len > 64) return null;
+        var result: SemanticProvider = .{
+            .mode = if (option(provider, "full")) .full else if (option(provider, "range")) .range else return null,
+            .length = names.array.items.len,
+        };
+        for (names.array.items, 0..) |name, index| {
+            if (name != .string) return null;
+            result.legend[index] = roles.get(name.string);
+        }
+        return result;
+    }
+
+    fn option(provider: Value, name: []const u8) bool {
+        const value = field(provider, name) orelse return false;
+        return value == .object or (value == .bool and value.bool);
+    }
+
+    const roles = std.StaticStringMap(HighlightKind).initComptime(.{
+        .{ "namespace", .type_name }, .{ "type", .type_name },      .{ "class", .type_name },
+        .{ "struct", .type_name },    .{ "enum", .type_name },      .{ "typeParameter", .type_name },
+        .{ "errorTag", .type_name },  .{ "parameter", .parameter }, .{ "enumMember", .member },
+        .{ "function", .function },   .{ "method", .function },     .{ "builtin", .builtin },
+    });
+};
+
 pub const Capabilities = struct {
     encoding: Encoding = .utf16,
     open_close: bool = false,
     change: Sync = .none,
     save: Save = .none,
     features: std.EnumSet(Feature) = .{},
+    semantic: ?SemanticProvider = null,
 };
 
 pub fn field(value: Value, name: []const u8) ?Value {
@@ -85,6 +120,7 @@ pub fn capabilities(result: Value) !Capabilities {
             else => return error.InvalidInitializeResult,
         };
     }
+    if (field(caps, "semanticTokensProvider")) |provider| value.semantic = SemanticProvider.read(provider);
     return value;
 }
 
@@ -123,6 +159,33 @@ pub fn endPosition(text: []const u8, encoding: Encoding) !Position {
     }
     return result;
 }
+
+/// Move through UTF-8 source in wire order without rescanning earlier lines.
+pub const ByteCursor = struct {
+    position: Position = .{},
+    index: usize = 0,
+
+    pub fn advance(self: *ByteCursor, bytes: []const u8, encoding: Encoding, target: Position) !usize {
+        while (true) {
+            if (self.position.line == target.line and self.position.character == target.character) return self.index;
+            if (self.index == bytes.len or before(target, self.position)) return error.InvalidLanguageRange;
+            const byte = bytes[self.index];
+            if (byte == '\n' or byte == '\r') {
+                if (self.position.line == target.line) return error.InvalidLanguageRange;
+                if (byte == '\r' and self.index + 1 < bytes.len and bytes[self.index + 1] == '\n') self.index += 1;
+                self.index += 1;
+                self.position.line += 1;
+                self.position.character = 0;
+                continue;
+            }
+            const width = try std.unicode.utf8ByteSequenceLength(byte);
+            if (self.index + width > bytes.len) return error.InvalidLanguageRange;
+            const scalar = try std.unicode.utf8Decode(bytes[self.index..][0..width]);
+            self.position.character += if (encoding == .utf8) width else if (scalar > 0xffff) @as(u31, 2) else 1;
+            self.index += width;
+        }
+    }
+};
 
 fn position(raw: ?Value) !Position {
     const value = raw orelse return error.InvalidLanguageRange;

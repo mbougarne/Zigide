@@ -213,6 +213,7 @@ pub fn draw(
     const visible = ui.shell.visibleLines(line_count, state.scroll.viewport.y, state.scroll.viewport.h, line_height);
     const snapshot = Host.viewportFrame(current.id, visible, state.column, arena) orelse return wd.id;
     const syntax_spans = if (highlight_zig) Host.syntaxHighlights(current.id) else null;
+    const semantic_spans = if (highlight_zig) Host.semanticHighlights(current.id, snapshot.version) else &.{};
     const rendered = try arena.alloc(Text, snapshot.lines.len);
     var prepared: usize = 0;
     defer for (rendered[0..prepared]) |row| if (row.shaped) |line| line.deinit();
@@ -222,7 +223,7 @@ pub fn draw(
         out.* = try Text.prepare(arena, line.text, fontFor(font, line.text), tab_size);
         if (highlight_zig) {
             const highlights: []syntax.Span = if (syntax_spans) |spans|
-                syntax.row(arena, spans, line.start, line.end) catch &.{}
+                syntax.styledRow(arena, spans, semantic_spans, line.start, line.end) catch &.{}
             else if (state.column == 0)
                 syntax.spans(arena, line.text) catch &.{}
             else

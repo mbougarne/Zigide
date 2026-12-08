@@ -3818,6 +3818,41 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "1ec604a4-234b-4dd4-a299-00203b958f78",
+      "timestamp": "2026-12-08T12:00:41Z",
+      "kind": "zig-semantic-highlighting",
+      "summary": "Overlays ZLS semantic colors for resolved Zig symbols and tracks inlay hints separately.",
+      "intentTags": [
+        "Zig",
+        "ZLS",
+        "semantic highlighting",
+        "Arabic"
+      ],
+      "conversation": "conversations/2026-12-08-12-00-41-1ec604a4-234b-4dd4-a299-00203b958f78.md",
+      "research": "researches/2026-12-08-12-00-41-1ec604a4-234b-4dd4-a299-00203b958f78.md",
+      "commands": "commands/2026-12-08-12-00-41-1ec604a4-234b-4dd4-a299-00203b958f78.md",
+      "artifacts": [
+        "src/adapters/lsp_client.zig",
+        "src/adapters/lsp_semantic.zig",
+        "src/ui/macos/syntax.zig",
+        "tools/zls_spike.zig",
+        "tickets/zig-developer-workflow.md"
+      ],
+      "decisions": [
+        "Preserve local lexical styling while semantic results are unavailable",
+        "Run semantic requests independently of interactive language commands",
+        "Validate legend indices, positions, and document revisions before drawing"
+      ],
+      "verification": [
+        "Repository checks, Mac shell smoke, Arabic Core Text and real ZLS preflight passed",
+        "Real ZLS distinguished type and error symbols across an Arabic source edit and preserved hover"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }
