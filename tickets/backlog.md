@@ -2,6 +2,8 @@
 
 This is the canonical flat index of every Zigide ticket. Each entry links to its full details in the owning feature or epic file.
 
+Current product priority is the [Zig developer workflow](zig-developer-workflow.md), including an interactive terminal and toolchain setup.
+
 ## Milestone 0: Foundations and Spikes
 
 ### [Foundations and Spikes](foundations-and-spikes.md)

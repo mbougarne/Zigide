@@ -212,6 +212,7 @@ pub fn draw(
     const arena = dvui.currentWindow().arena();
     const visible = ui.shell.visibleLines(line_count, state.scroll.viewport.y, state.scroll.viewport.h, line_height);
     const snapshot = Host.viewportFrame(current.id, visible, state.column, arena) orelse return wd.id;
+    const syntax_spans = if (highlight_zig) Host.syntaxHighlights(current.id) else null;
     const rendered = try arena.alloc(Text, snapshot.lines.len);
     var prepared: usize = 0;
     defer for (rendered[0..prepared]) |row| if (row.shaped) |line| line.deinit();
@@ -219,7 +220,19 @@ pub fn draw(
     var can_page = false;
     for (snapshot.lines, rendered) |line, *out| {
         out.* = try Text.prepare(arena, line.text, fontFor(font, line.text), tab_size);
-        if (highlight_zig and state.column == 0) out.highlights = syntax.spans(arena, out.bytes) catch &.{};
+        if (highlight_zig) {
+            const highlights: []syntax.Span = if (syntax_spans) |spans|
+                syntax.row(arena, spans, line.start, line.end) catch &.{}
+            else if (state.column == 0)
+                syntax.spans(arena, line.text) catch &.{}
+            else
+                &.{};
+            for (highlights) |*span| {
+                span.start = out.rendered(span.start);
+                span.end = out.rendered(span.end);
+            }
+            out.highlights = highlights;
+        }
         if (clip.s > 0 and shaping.needsShaping(out.bytes)) {
             out.shaped = shaping.Line.sourceStyled(out.bytes, editor_font.size * clip.s, out.highlights) catch
                 shaping.Line.source(out.bytes, editor_font.size * clip.s) catch null;

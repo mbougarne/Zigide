@@ -82,6 +82,16 @@ const OutlineCache = struct {
     }
 };
 
+const SyntaxCache = struct {
+    document: application.DocumentId,
+    revision: u64,
+    spans: ?[]application.zig_highlight.Span = null,
+
+    fn deinit(self: SyntaxCache, a: std.mem.Allocator) void {
+        if (self.spans) |spans| a.free(spans);
+    }
+};
+
 const State = struct {
     allocator: std.mem.Allocator,
     clock: adapters.SystemClock,
@@ -117,6 +127,7 @@ const State = struct {
     language_feedback: ?[]const u8 = null,
     searching_symbols: bool = false,
     outline_cache: ?OutlineCache = null,
+    syntax_cache: ?SyntaxCache = null,
     previous_lsp_phase: Lsp.Phase = .stopped,
     selected_zls: ?[]u8 = null,
     watch: adapters.macos_watch.Watch,
@@ -471,6 +482,7 @@ const State = struct {
         if (self.extension_catalog) |*catalogue| catalogue.deinit();
         self.workbench.deinit();
         if (self.outline_cache) |cache| cache.deinit(self.allocator);
+        if (self.syntax_cache) |cache| cache.deinit(self.allocator);
         if (self.selected_zls) |path| self.allocator.free(path);
         self.editor.dispose();
         self.explorer.deinit();
@@ -1786,6 +1798,28 @@ const Host = struct {
             else
                 "",
         };
+    }
+
+    pub fn syntaxHighlights(id: u64) ?[]const application.zig_highlight.Span {
+        const session = &state.workspace.session;
+        const document = session.active orelse return null;
+        if (@intFromEnum(document) != id) return null;
+        const view = session.view(document) catch return null;
+        if (state.syntax_cache) |cache| {
+            if (cache.document == document and cache.revision == view.revision) return cache.spans;
+            cache.deinit(state.allocator);
+        }
+
+        state.syntax_cache = .{ .document = document, .revision = view.revision };
+        if (!std.ascii.endsWithIgnoreCase(view.resource, ".zig") or view.model.len() > application.zig_highlight.max_source_bytes)
+            return null;
+        const a = state.allocator;
+        const source = a.allocSentinel(u8, view.model.len(), 0) catch return null;
+        defer a.free(source);
+        view.model.read(.{ .start = 0, .end = source.len }, source) catch return null;
+        const spans = application.zig_highlight.document(a, source) catch return null;
+        state.syntax_cache.?.spans = spans;
+        return spans;
     }
 
     pub fn viewportFrame(id: u64, visible: ui.VisibleLines, column: usize, arena: std.mem.Allocator) ?application.viewport.Snapshot {

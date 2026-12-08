@@ -3784,6 +3784,40 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "e824492c-5247-470a-aac4-22b9f2e4631f",
+      "timestamp": "2026-12-08T11:34:27Z",
+      "kind": "zig-developer-workflow-highlighting",
+      "summary": "Adds local Zig function and type highlighting and prioritizes terminal and language tooling over layout parity.",
+      "intentTags": [
+        "Zig",
+        "syntax highlighting",
+        "macOS",
+        "developer workflow"
+      ],
+      "conversation": "conversations/2026-12-08-11-34-27-e824492c-5247-470a-aac4-22b9f2e4631f.md",
+      "research": "researches/2026-12-08-11-34-27-e824492c-5247-470a-aac4-22b9f2e4631f.md",
+      "commands": "commands/2026-12-08-11-34-27-e824492c-5247-470a-aac4-22b9f2e4631f.md",
+      "artifacts": [
+        "src/application/zig_highlight.zig",
+        "src/ui/macos/editor.zig",
+        "src/ui/macos/shaping.zig",
+        "tickets/zig-developer-workflow.md"
+      ],
+      "decisions": [
+        "Use the Zig tokenizer and AST for feedback on unsaved buffers",
+        "Cache syntax roles by revision and retain a bounded lexical path for large files",
+        "Prioritize an interactive workspace terminal, toolchain setup, and a complete Zig workflow"
+      ],
+      "verification": [
+        "Repository checks, syntax roles, native shell smoke, and Arabic Core Text tests passed",
+        "Interactive capture timed out"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }
