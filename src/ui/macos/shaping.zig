@@ -11,6 +11,7 @@ const Range = extern struct { location: c_long, length: c_long };
 const ParagraphSetting = extern struct { specifier: u32, size: usize, value: *const anyopaque };
 const BaseDirection = enum(i8) { natural = -1, left_to_right = 0 };
 const base_direction_specifier: u32 = 13;
+extern fn CTFontCreateCopyWithSymbolicTraits(Ref, f64, ?*const anyopaque, u32, u32) ?Ref;
 const utf8: u32 = 0x08000100;
 const rgba_premultiplied: u32 = (4 << 12) | 1;
 
@@ -111,7 +112,7 @@ pub const Line = struct {
         defer CFRelease(traits);
         const attributed = CFAttributedStringCreate(null, content, traits) orelse return error.TextLayoutUnavailable;
         defer CFRelease(attributed);
-        const styled = if (highlights.len != 0) try styledText(attributed, text, highlights) else null;
+        const styled = if (highlights.len != 0) try styledText(attributed, text, highlights, font) else null;
         defer if (styled) |value| CFRelease(value);
         const line = CTLineCreateWithAttributedString(styled orelse attributed) orelse return error.TextLayoutUnavailable;
         var ascent: f64 = 0;
@@ -209,15 +210,36 @@ pub const Line = struct {
     }
 
     fn raster(self: Line, pixels: []dvui.Color.PMA, width: u32, height: u32, x: f32, y: f32) !void {
+        const bitmap = try Bitmap.init(pixels, width, height);
+        defer bitmap.deinit();
+        bitmap.draw(self, x, y, .white);
+    }
+};
+
+pub const Bitmap = struct {
+    context: Ref,
+
+    pub fn init(pixels: []dvui.Color.PMA, width: u32, height: u32) !Bitmap {
         const bytes = std.mem.sliceAsBytes(pixels);
         @memset(bytes, 0);
         const colorspace = CGColorSpaceCreateDeviceRGB() orelse return error.TextRasterUnavailable;
         defer CGColorSpaceRelease(colorspace);
         const context = CGBitmapContextCreate(bytes.ptr, width, height, 8, @as(usize, width) * 4, colorspace, rgba_premultiplied) orelse return error.TextRasterUnavailable;
-        defer CGContextRelease(context);
-        CGContextSetRGBFillColor(context, 1, 1, 1, 1);
-        CGContextSetTextPosition(context, x, y);
-        CTLineDraw(self.ref, context);
+        return .{ .context = context };
+    }
+
+    pub fn deinit(self: Bitmap) void {
+        CGContextRelease(self.context);
+    }
+
+    pub fn draw(self: Bitmap, line: Line, x: f32, y: f32, color: dvui.Color) void {
+        CGContextSetRGBFillColor(self.context, fraction(color.r), fraction(color.g), fraction(color.b), fraction(color.a));
+        CGContextSetTextPosition(self.context, x, y);
+        CTLineDraw(line.ref, self.context);
+    }
+
+    fn fraction(byte: u8) f64 {
+        return @as(f64, @floatFromInt(byte)) / 255;
     }
 };
 
@@ -228,11 +250,12 @@ fn styleKey(highlights: []const syntax.Span) u64 {
         hash.update(std.mem.asBytes(&span.start));
         hash.update(std.mem.asBytes(&span.end));
         hash.update(std.mem.asBytes(&span.color));
+        hash.update(&.{ @intFromBool(span.bold), @intFromBool(span.italic) });
     }
     return hash.final();
 }
 
-fn styledText(attributed: Ref, text: []const u8, highlights: []const syntax.Span) !Ref {
+fn styledText(attributed: Ref, text: []const u8, highlights: []const syntax.Span, font: Ref) !Ref {
     const result = CFAttributedStringCreateMutableCopy(null, 0, attributed) orelse return error.TextLayoutUnavailable;
     errdefer CFRelease(result);
     const full: Range = .{ .location = 0, .length = utf16Offset(text) };
@@ -240,10 +263,18 @@ fn styledText(attributed: Ref, text: []const u8, highlights: []const syntax.Span
     try setForeground(result, full, theme.colors.text);
     var end: usize = 0;
     var units: c_long = 0;
+    var variants: [4]?Ref = @splat(null);
+    defer for (variants) |variant| if (variant) |ref| CFRelease(ref);
     for (highlights) |span| {
         const start = units + utf16Offset(text[end..span.start]);
         const length = utf16Offset(text[span.start..span.end]);
-        try setForeground(result, .{ .location = start, .length = length }, span.color);
+        const range: Range = .{ .location = start, .length = length };
+        try setForeground(result, range, span.color);
+        const traits = @as(u32, @intFromBool(span.italic)) | @as(u32, @intFromBool(span.bold)) << 1;
+        if (traits != 0) {
+            if (variants[traits] == null) variants[traits] = CTFontCreateCopyWithSymbolicTraits(font, 0, null, traits, traits);
+            if (variants[traits]) |variant| CFAttributedStringSetAttribute(result, range, kCTFontAttributeName, variant);
+        }
         end = span.end;
         units = start + length;
     }

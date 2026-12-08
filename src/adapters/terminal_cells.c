@@ -6,6 +6,10 @@ size_t zigide_vterm_cell_size(void) {
     return sizeof(VTermScreenCell);
 }
 
+int zigide_vterm_property_number(VTermProp property, const VTermValue *value) {
+    return property == VTERM_PROP_CURSORVISIBLE ? value->boolean : value->number;
+}
+
 static uint32_t color(VTermScreen *screen, VTermColor value, uint8_t default_flag) {
     if (value.type & default_flag) return UINT32_MAX;
     vterm_screen_convert_color_to_rgb(screen, &value);
@@ -21,6 +25,8 @@ void zigide_vterm_cell(VTermScreen *screen, const void *history, int row, int co
     }
     memcpy(out->chars, cell.chars, sizeof(out->chars));
     out->width = cell.width;
+    out->rendition = (cell.attrs.bold ? 1 : 0) | (cell.attrs.italic ? 2 : 0) |
+        (cell.attrs.underline ? 4 : 0) | (cell.attrs.strike ? 8 : 0);
     out->foreground = color(screen, cell.fg, VTERM_COLOR_DEFAULT_FG);
     out->background = color(screen, cell.bg, VTERM_COLOR_DEFAULT_BG);
     if (cell.attrs.reverse) {

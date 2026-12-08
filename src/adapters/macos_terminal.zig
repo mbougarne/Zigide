@@ -20,10 +20,17 @@ pub const CellStyle = struct {
     width: usize,
     foreground: u32,
     background: u32,
+    rendition: packed struct(u8) { bold: bool, italic: bool, underline: bool, strike: bool, reserved: u4 = 0 },
 };
 
 pub const Row = struct { text: []const u8, styles: []const CellStyle };
-pub const Cursor = struct { row: usize, column: usize };
+pub const Cursor = struct {
+    row: usize,
+    column: usize,
+    shape: Shape = .block,
+
+    pub const Shape = enum { block, underline, bar };
+};
 pub const Key = enum { enter, backspace, tab, escape, up, down, left, right, home, end, delete, insert, page_up, page_down };
 
 pub const Terminal = struct {
@@ -36,6 +43,8 @@ pub const Terminal = struct {
     rows: u16 = 12,
     columns: u16 = 80,
     cursor_visible: bool = true,
+    cursor_shape: Cursor.Shape = .block,
+    palette: ?[16]u32 = null,
     history: [history_limit]HistoryLine = undefined,
     history_head: usize = 0,
     history_len: usize = 0,
@@ -73,6 +82,7 @@ pub const Terminal = struct {
         try env.put("TERM", "xterm-256color");
         try env.put("COLORTERM", "truecolor");
         if (!env.contains("LANG")) try env.put("LANG", "en_US.UTF-8");
+        if (!env.contains("CLICOLOR")) try env.put("CLICOLOR", "1");
         const block = try env.createPosixBlock(a, .{});
         defer block.deinit(a);
 
@@ -88,6 +98,7 @@ pub const Terminal = struct {
         c.vterm_screen_enable_reflow(self.screen, true);
         c.vterm_screen_reset(self.screen, 1);
         self.cursor_visible = true;
+        self.cursor_shape = .block;
         var size: c.struct_winsize = .{ .ws_row = self.rows, .ws_col = self.columns, .ws_xpixel = 0, .ws_ypixel = 0 };
         const argv = [_:null]?[*:0]const u8{ exe.ptr, "-l" };
         var fd: c_int = -1;
@@ -157,6 +168,7 @@ pub const Terminal = struct {
         if (self.vt) |vt| c.vterm_free(vt);
         self.vt = null;
         self.screen = null;
+        self.palette = null;
         _ = clearHistory(self);
     }
 
@@ -286,7 +298,19 @@ pub const Terminal = struct {
         if (!self.cursor_visible or self.fd == null) return null;
         var position: c.VTermPos = undefined;
         c.vterm_state_get_cursorpos(c.vterm_obtain_state(vt), &position);
-        return .{ .row = @intCast(position.row), .column = @intCast(position.col) };
+        return .{ .row = @intCast(position.row), .column = @intCast(position.col), .shape = self.cursor_shape };
+    }
+
+    pub fn setPalette(self: *Terminal, colors: [16]u32) void {
+        const vt = self.vt orelse return;
+        if (self.palette) |previous| if (std.mem.eql(u32, &previous, &colors)) return;
+        self.palette = colors;
+        const state = c.vterm_obtain_state(vt);
+        for (colors, 0..) |rgb, index| {
+            var color: c.VTermColor = undefined;
+            c.vterm_color_rgb(&color, @truncate(rgb >> 16), @truncate(rgb >> 8), @truncate(rgb));
+            c.vterm_state_set_palette_color(state, @intCast(index), &color);
+        }
     }
 
     pub fn row(self: *const Terminal, index: usize, a: std.mem.Allocator) !Row {
@@ -315,19 +339,37 @@ pub const Terminal = struct {
                 }
                 text_end = bytes.items.len;
             }
-            if (cell.foreground != std.math.maxInt(u32) or cell.background != std.math.maxInt(u32)) {
+            if (cell.foreground != std.math.maxInt(u32) or cell.background != std.math.maxInt(u32) or cell.rendition != 0) {
                 const last = styles.items.len;
-                if (last != 0 and styles.items[last - 1].foreground == cell.foreground and styles.items[last - 1].background == cell.background and styles.items[last - 1].column + styles.items[last - 1].width == column) {
+                if (last != 0 and styles.items[last - 1].foreground == cell.foreground and
+                    styles.items[last - 1].background == cell.background and
+                    @as(u8, @bitCast(styles.items[last - 1].rendition)) == cell.rendition and
+                    styles.items[last - 1].column + styles.items[last - 1].width == column)
+                {
                     styles.items[last - 1].end = bytes.items.len;
                     styles.items[last - 1].width += width;
-                } else try styles.append(a, .{ .start = byte_start, .end = bytes.items.len, .column = column, .width = width, .foreground = cell.foreground, .background = cell.background });
+                } else try styles.append(a, .{ .start = byte_start, .end = bytes.items.len, .column = column, .width = width, .foreground = cell.foreground, .background = cell.background, .rendition = @bitCast(cell.rendition) });
             }
             column += width;
         }
         return .{ .text = bytes.items[0..text_end], .styles = styles.items };
     }
 
-    const callbacks: c.VTermScreenCallbacks = .{ .damage = null, .moverect = null, .movecursor = moveCursor, .settermprop = null, .bell = null, .resize = null, .sb_pushline = pushHistory, .sb_popline = popHistory, .sb_clear = clearHistory };
+    const callbacks: c.VTermScreenCallbacks = .{ .damage = null, .moverect = null, .movecursor = moveCursor, .settermprop = setProperty, .bell = null, .resize = null, .sb_pushline = pushHistory, .sb_popline = popHistory, .sb_clear = clearHistory };
+
+    fn setProperty(property: c.VTermProp, value: ?*c.VTermValue, user: ?*anyopaque) callconv(.c) c_int {
+        const self: *Terminal = @ptrCast(@alignCast(user));
+        switch (property) {
+            c.VTERM_PROP_CURSORVISIBLE => self.cursor_visible = c.zigide_vterm_property_number(property, value) != 0,
+            c.VTERM_PROP_CURSORSHAPE => self.cursor_shape = switch (c.zigide_vterm_property_number(property, value)) {
+                c.VTERM_PROP_CURSORSHAPE_UNDERLINE => .underline,
+                c.VTERM_PROP_CURSORSHAPE_BAR_LEFT => .bar,
+                else => .block,
+            },
+            else => {},
+        }
+        return 1;
+    }
 
     fn writeOutput(bytes: [*c]const u8, len: usize, user: ?*anyopaque) callconv(.c) void {
         const self: *Terminal = @ptrCast(@alignCast(user));
@@ -408,6 +450,26 @@ test "interactive PTY uses workspace cwd, resizes, interrupts and retains Arabic
     term.control('c');
     term.text("printf 'interrupt-%s\\n' ok\r", false);
     try awaitOutput(&term, "interrupt-ok");
+
+    var colors = [_]u32{0} ** 16;
+    colors[1] = 0xce572b;
+    term.setPalette(colors);
+    term.text("printf '\\033[1;3;4;31mstyled-%s\\033[0m\\n\\033[5 q' output\r", false);
+    try awaitOutput(&term, "styled-output");
+    {
+        var arena = std.heap.ArenaAllocator.init(a);
+        defer arena.deinit();
+        for (0..term.history_len + term.rows) |index| {
+            const line = try term.row(index, arena.allocator());
+            if (!std.mem.eql(u8, line.text, "styled-output")) continue;
+            try std.testing.expectEqual(@as(usize, 1), line.styles.len);
+            const style = line.styles[0];
+            try std.testing.expectEqual(colors[1], style.foreground);
+            try std.testing.expect(style.rendition.bold and style.rendition.italic and style.rendition.underline);
+            break;
+        } else return error.MissingStyledTerminalRow;
+        try std.testing.expectEqual(Cursor.Shape.bar, term.cursor().?.shape);
+    }
 
     term.stop();
     for (0..100) |_| {

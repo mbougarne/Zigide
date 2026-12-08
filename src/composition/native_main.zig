@@ -1304,11 +1304,16 @@ const Host = struct {
             .rows = state.terminal.rows,
             .history = state.terminal.history_len,
             .status = state.terminal.status,
+            .shell = std.fs.path.basename(state.workbench.environment.get("SHELL") orelse "/bin/zsh"),
         };
     }
 
     pub fn resizeTerminal(rows: u16, cols: u16) void {
         state.terminal.resize(rows, cols);
+    }
+
+    pub fn terminalPalette(colors: [16]u32) void {
+        state.terminal.setPalette(colors);
     }
 
     pub fn terminalRow(index: usize, arena: std.mem.Allocator) !terminal_adapter.Row {

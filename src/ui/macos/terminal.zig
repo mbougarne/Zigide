@@ -10,7 +10,7 @@ pub const State = struct {
     focus_on_start: bool = false,
 };
 
-pub fn draw(comptime Host: type, state: *State, allow_input: bool) ?dvui.Id {
+pub fn draw(comptime Host: type, state: *State, console: theme.ConsoleColors, allow_input: bool) ?dvui.Id {
     const previous = Host.terminalInfo();
     if (previous.status.len != 0)
         dvui.labelNoFmt(@src(), previous.status, .{}, .{ .role = .status });
@@ -26,8 +26,8 @@ pub fn draw(comptime Host: type, state: *State, allow_input: bool) ?dvui.Id {
     var surface = dvui.overlay(@src(), .{
         .expand = .both,
         .background = true,
-        .color_fill = .{ .color = theme.colors.editor },
-        .padding = .{ .x = 7, .w = 7, .y = 3 },
+        .color_fill = .{ .color = console.background },
+        .padding = .{ .x = 12, .w = 12, .y = 6 },
         .label = .{ .text = "Terminal screen" },
         .role = .multiline_text_input,
     });
@@ -40,7 +40,7 @@ pub fn draw(comptime Host: type, state: *State, allow_input: bool) ?dvui.Id {
         dvui.focusWidget(wd.id, null, null);
         state.focus_on_start = false;
     }
-    const font: f32 = 13 * clip.s;
+    const font: f32 = 12 * clip.s;
     const character = shaping.Line.source("M", font) catch return wd.id;
     defer character.deinit();
     const cell = @max(1, character.width);
@@ -48,6 +48,7 @@ pub fn draw(comptime Host: type, state: *State, allow_input: bool) ?dvui.Id {
     const rows: u16 = @intFromFloat(std.math.clamp(@floor(clip.r.h / line_height), 1, 120));
     const cols: u16 = @intFromFloat(std.math.clamp(@floor((clip.r.w - 2) / cell), 2, 300));
     if (previous.running) Host.resizeTerminal(rows, cols);
+    Host.terminalPalette(ansiPalette(console));
     const info = Host.terminalInfo();
     state.scrollback = @min(state.scrollback, info.history);
     if (allow_input) handleInput(Host, state, wd, clip, info.running, info.history, rows);
@@ -73,16 +74,28 @@ pub fn draw(comptime Host: type, state: *State, allow_input: bool) ?dvui.Id {
             .w = clip.r.w,
             .h = line_height,
         };
-        paintRow(data, .{ .r = row_rect, .s = clip.s }, cell, font, arena) catch {};
+        paintRow(data, .{ .r = row_rect, .s = clip.s }, cell, font, console, arena) catch {};
         if (position) |cursor| {
             if (first + index != info.history + cursor.row) continue;
-            const caret: dvui.Rect.Physical = .{
+            var caret: dvui.Rect.Physical = .{
                 .x = row_rect.x + 2 + @as(f32, @floatFromInt(cursor.column)) * cell,
                 .y = row_rect.y + 1,
-                .w = @max(1, clip.s),
+                .w = cell,
                 .h = row_rect.h - 2,
             };
-            caret.fill(.square, .{ .color = .{ .color = if (focused) theme.colors.text else theme.colors.muted } });
+            switch (cursor.shape) {
+                .block => {},
+                .underline => {
+                    caret.y += caret.h - clip.s;
+                    caret.h = clip.s;
+                },
+                .bar => caret.w = @max(1, clip.s),
+            }
+            if (focused or cursor.shape != .block) {
+                caret.fill(.square, .{ .color = .{ .color = if (focused) console.text.opacity(0.8) else console.muted } });
+            } else {
+                caret.stroke(.square, .{ .thickness = @max(1, clip.s), .color = .{ .color = console.muted } });
+            }
             if (focused and info.running) dvui.wantTextInput(caret.toNatural());
         }
     }
@@ -100,7 +113,7 @@ pub fn draw(comptime Host: type, state: *State, allow_input: bool) ?dvui.Id {
     return wd.id;
 }
 
-fn paintRow(row: anytype, where: dvui.RectScale, cell: f32, size: f32, arena: std.mem.Allocator) !void {
+fn paintRow(row: anytype, where: dvui.RectScale, cell: f32, size: f32, console: theme.ConsoleColors, arena: std.mem.Allocator) !void {
     var highlights: std.ArrayList(syntax.Span) = .empty;
     for (row.styles) |style| {
         if (style.background != std.math.maxInt(u32)) {
@@ -110,20 +123,48 @@ fn paintRow(row: anytype, where: dvui.RectScale, cell: f32, size: f32, arena: st
                 .w = @as(f32, @floatFromInt(style.width)) * cell,
                 .h = where.r.h,
             };
-            rect.fill(.square, .{ .color = .{ .color = color(style.background, theme.colors.text) } });
+            rect.fill(.square, .{ .color = .{ .color = color(style.background, console.text, console.background) } });
         }
-        if (style.foreground == std.math.maxInt(u32) or style.start >= row.text.len) continue;
-        try highlights.append(arena, .{ .start = style.start, .end = @min(row.text.len, style.end), .color = color(style.foreground, theme.colors.editor) });
+        if (style.start >= row.text.len) continue;
+        const foreground = color(style.foreground, console.background, console.text);
+        if (style.rendition.underline or style.rendition.strike) {
+            const decoration: dvui.Rect.Physical = .{
+                .x = where.r.x + 2 + @as(f32, @floatFromInt(style.column)) * cell,
+                .y = where.r.y + if (style.rendition.strike) where.r.h / 2 else where.r.h - 3 * where.s,
+                .w = @as(f32, @floatFromInt(style.width)) * cell,
+                .h = @max(1, where.s),
+            };
+            decoration.fill(.square, .{ .color = .{ .color = foreground } });
+        }
+        try highlights.append(arena, .{ .start = style.start, .end = @min(row.text.len, style.end), .color = foreground, .bold = style.rendition.bold, .italic = style.rendition.italic });
     }
     if (row.text.len == 0) return;
     const line = try shaping.Line.sourceStyled(row.text, size, highlights.items);
     defer line.deinit();
-    try line.draw(where, theme.colors.text);
+    try line.draw(where, console.text);
 }
 
-fn color(rgb: u32, reverse_default: dvui.Color) dvui.Color {
+fn color(rgb: u32, reverse_default: dvui.Color, default: dvui.Color) dvui.Color {
+    if (rgb == std.math.maxInt(u32)) return default;
     if (rgb == std.math.maxInt(u32) - 1) return reverse_default;
     return .{ .r = @truncate(rgb >> 16), .g = @truncate(rgb >> 8), .b = @truncate(rgb), .a = 255 };
+}
+
+fn ansiPalette(console: theme.ConsoleColors) [16]u32 {
+    const normal = [_]dvui.Color{
+        console.background,        console.err,                theme.colors.code_string, theme.colors.code_number,
+        theme.colors.code_builtin, theme.colors.code_function, theme.colors.code_type,   console.text,
+    };
+    var palette: [16]u32 = undefined;
+    for (normal, 0..) |entry, index| {
+        palette[index] = packedColor(entry);
+        palette[index + 8] = packedColor(if (index == 0) console.muted else dvui.Color.lerp(entry, console.text, 0.2));
+    }
+    return palette;
+}
+
+fn packedColor(entry: dvui.Color) u32 {
+    return @as(u32, entry.r) << 16 | @as(u32, entry.g) << 8 | entry.b;
 }
 
 fn handleInput(comptime Host: type, state: *State, wd: *dvui.WidgetData, clip: dvui.RectScale, running: bool, history: usize, rows: u16) void {

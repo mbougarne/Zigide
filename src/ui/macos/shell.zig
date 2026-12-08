@@ -47,6 +47,7 @@ pub const TerminalInfo = struct {
     rows: usize,
     history: usize,
     status: []const u8,
+    shell: []const u8,
 };
 const Sidebar = enum { explorer, search, extensions };
 const EditorPage = enum { document, welcome, settings, shortcuts };
@@ -752,6 +753,7 @@ pub fn App(comptime Host: type) type {
                 1, 2 => return,
                 3 => {
                     const map = editor.minimap.smoke_bounds;
+                    if (editor.minimap.smoke_scrollbar_x < map.x + map.w) return error.SmokeScrollbarDidNotFollowMinimap;
                     try smokeClick(.{ .x = map.x, .y = map.y + map.h * 0.8, .w = map.w, .h = map.h * 0.1 });
                     return;
                 },
@@ -1846,7 +1848,8 @@ pub fn App(comptime Host: type) type {
                 defer body.deinit();
                 var font = dvui.Font.theme(.mono);
                 font.size = model.font_size;
-                const editor_id = try editor_ui.draw(Host, &editor, current, model.line_count, font, model.tab_size, is_zig, allow_input, model.minimap, model.language.hover);
+                const map_language: ?editor_ui.MinimapLanguage = if (!model.minimap) null else if (is_zig) .zig else if (std.ascii.endsWithIgnoreCase(model.active_path, ".md") or std.ascii.endsWithIgnoreCase(model.active_path, ".markdown")) .markdown else .text;
+                const editor_id = try editor_ui.draw(Host, &editor, current, model.line_count, font, model.tab_size, is_zig, allow_input, map_language, model.language.hover);
                 if (find_open and find_needs_focus and find_field != null and allow_input) {
                     find_needs_focus = false;
                     focus.region = .editor;
@@ -2240,12 +2243,16 @@ pub fn App(comptime Host: type) type {
                 if (Host.hasFinishedTasks() and workbenchIcon(@src(), "Clear Finished Runs", .trash, 3, theme.colors.panel, null)) Host.clearFinishedTasks();
             }
             if (panel == .terminal and model.workspace != null) {
-                if (Host.terminalInfo().open and !Host.terminalActive() and workbenchIcon(@src(), "Restart Terminal", .plus, 3, theme.colors.panel, null)) {
+                const info = Host.terminalInfo();
+                if (info.open) {
+                    statusLabel(@src(), if (rect.w >= 840) format("{s} · {s}", .{ info.shell, model.workspace.? }) else info.shell);
+                }
+                if (info.open and !Host.terminalActive() and workbenchIcon(@src(), "Restart Terminal", .plus, 3, theme.colors.panel, null)) {
                     Host.startTerminal();
                     terminal_view.scrollback = 0;
                     move_focus = true;
                 }
-                if (Host.terminalInfo().open and workbenchIcon(@src(), "Close Terminal Session", .trash, 3, theme.colors.panel, null)) {
+                if (info.open and workbenchIcon(@src(), "Close Terminal Session", .trash, 3, theme.colors.panel, null)) {
                     Host.closeTerminal();
                     terminal_view.scrollback = 0;
                 }
@@ -2287,7 +2294,7 @@ pub fn App(comptime Host: type) type {
                 .output => drawOutput(model),
                 .tasks => drawTasks(model, rect.w),
                 .terminal => if (model.workspace != null) {
-                    if (terminal_ui.draw(Host, &terminal_view, allow_input)) |id| anchors.set(.panel, id);
+                    if (terminal_ui.draw(Host, &terminal_view, theme.task_console.get(displayed_appearance), allow_input)) |id| anchors.set(.panel, id);
                 } else label("Open a workspace to start a terminal."),
                 .references => drawReferences(model.language),
                 .language => drawLanguage(model, window),
