@@ -129,7 +129,8 @@ pub const Explorer = struct {
             std.mem.eql(u8, entry.name, ".") or std.mem.eql(u8, entry.name, "..")) return;
         const a = self.arena.allocator();
         const node = self.nodes.items[parent];
-        const relative = if (node.relative.len == 0) try a.dupe(u8, entry.name) else try std.fs.path.join(a, &.{ node.relative, entry.name });
+        // Workspace-relative paths always use "/"; std.fs.path.join would use "\" on Windows.
+        const relative = if (node.relative.len == 0) try a.dupe(u8, entry.name) else try std.mem.join(a, "/", &.{ node.relative, entry.name });
         const name = if (std.unicode.utf8ValidateSlice(entry.name)) std.fs.path.basename(relative) else "(invalid UTF-8 name)";
         const depth = if (parent == 0) 0 else node.depth + 1;
         const kind: Kind = if (depth == max_depth or !std.unicode.utf8ValidateSlice(entry.name)) .blocked else entry.kind;

@@ -4109,6 +4109,94 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "292989ec-4b88-452e-ada4-dd0f2fb12a80",
+      "timestamp": "2026-12-08T19:31:58Z",
+      "kind": "windows-build-assessment",
+      "summary": "Cloned Zigide on Windows 11, switched to the pinned Zig 0.16.0 and found the headless build blocked by POSIX-only adapters.",
+      "intentTags": [
+        "Zig",
+        "Windows",
+        "toolchain",
+        "portability"
+      ],
+      "artifacts": [],
+      "decisions": [
+        "Use the pinned Zig 0.16.0 because Zig 0.17.1 cannot load build.zig",
+        "Leave the POSIX adapters unchanged because Windows adapters are post-preview roadmap work"
+      ],
+      "verification": [
+        "Observed zig build fail at the POSIX process-group field in the build adapter on Windows"
+      ],
+      "conversation": "conversations/2026-12-08-19-31-58-292989ec-4b88-452e-ada4-dd0f2fb12a80.md",
+      "research": "researches/2026-12-08-19-31-58-292989ec-4b88-452e-ada4-dd0f2fb12a80.md",
+      "commands": "commands/2026-12-08-19-31-58-292989ec-4b88-452e-ada4-dd0f2fb12a80.md",
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
+    },
+    {
+      "id": "beaee9dc-0b70-40ab-a5d3-816a3afec315",
+      "timestamp": "2026-12-08T19:39:14Z",
+      "kind": "windows-test-map",
+      "summary": "Mapped which test steps pass on Windows and traced the two real failures to platform-separator joins of workspace-relative paths.",
+      "intentTags": [
+        "Zig",
+        "Windows",
+        "testing",
+        "portability"
+      ],
+      "artifacts": [],
+      "decisions": [
+        "Classify failures as POSIX-only code, Windows test setup, a Zig 0.16.0 standard-library defect, or a real application bug"
+      ],
+      "verification": [
+        "Ran each test step separately with Zig 0.16.0 on Windows 11 x64",
+        "zig build test passed 151 of 156 tests with 3 skipped and 2 failed"
+      ],
+      "conversation": "conversations/2026-12-08-19-39-14-beaee9dc-0b70-40ab-a5d3-816a3afec315.md",
+      "research": "researches/2026-12-08-19-39-14-beaee9dc-0b70-40ab-a5d3-816a3afec315.md",
+      "commands": "commands/2026-12-08-19-39-14-beaee9dc-0b70-40ab-a5d3-816a3afec315.md",
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
+    },
+    {
+      "id": "6134c801-2c0b-4529-ac84-bcafd29ba800",
+      "timestamp": "2026-12-08T19:40:10Z",
+      "kind": "portable-relative-paths",
+      "summary": "Joins workspace-relative paths with a forward slash so the explorer and workspace search behave the same on Windows.",
+      "intentTags": [
+        "Zig",
+        "Windows",
+        "workspace",
+        "search",
+        "Arabic"
+      ],
+      "artifacts": [
+        "src/application/explorer.zig",
+        "src/application/work_loop.zig"
+      ],
+      "decisions": [
+        "Keep workspace-relative paths slash-separated on every platform and leave native joins for file-system paths",
+        "Use std.mem.join because Zig 0.16.0 has no std.fs.path.joinPosix"
+      ],
+      "verification": [
+        "configuration-test passed 44 of 44 tests on Windows",
+        "unit-test passed 125 of 125 tests on Windows",
+        "zig build test passed 153 of 156 tests with 3 skipped and none failed on Windows",
+        "macOS was not run in this interaction"
+      ],
+      "conversation": "conversations/2026-12-08-19-40-10-6134c801-2c0b-4529-ac84-bcafd29ba800.md",
+      "research": "researches/2026-12-08-19-40-10-6134c801-2c0b-4529-ac84-bcafd29ba800.md",
+      "commands": "commands/2026-12-08-19-40-10-6134c801-2c0b-4529-ac84-bcafd29ba800.md",
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }

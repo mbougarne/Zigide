@@ -146,7 +146,8 @@ const Walker = struct {
             }) orelse return;
             self.entries_left -= 1;
             if (!validRelative(entry.name) or std.mem.indexOfScalar(u8, entry.name, '/') != null or hidden(entry.name) or entry.kind == .blocked) continue;
-            const path = if (relative.len == 0) try scratch.dupe(u8, entry.name) else try std.fs.path.join(scratch, &.{ relative, entry.name });
+            // Workspace-relative paths always use "/" so exclude rules match on every platform.
+            const path = if (relative.len == 0) try scratch.dupe(u8, entry.name) else try std.mem.join(scratch, "/", &.{ relative, entry.name });
             defer scratch.free(path);
             if (self.excluded(path)) continue;
             if (entry.kind == .folder) {
