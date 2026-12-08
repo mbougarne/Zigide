@@ -23,6 +23,8 @@ extern var kCFBooleanTrue: Ref;
 extern var kCFTypeDictionaryKeyCallBacks: u8;
 extern var kCFTypeDictionaryValueCallBacks: u8;
 extern fn CFStringCreateWithBytes(?Ref, [*]const u8, c_long, u32, u8) ?Ref;
+extern fn CFDictionaryGetValue(Ref, Ref) ?Ref;
+extern fn CFEqual(Ref, Ref) u8;
 extern fn CFDictionaryCreate(?Ref, [*]const Ref, [*]const Ref, c_long, ?Ref, ?Ref) ?Ref;
 extern fn CFAttributedStringCreate(?Ref, Ref, Ref) ?Ref;
 extern fn CFAttributedStringCreateMutableCopy(?Ref, c_long, Ref) ?Ref;
@@ -38,6 +40,7 @@ extern fn CTLineGetTypographicBounds(Ref, ?*f64, ?*f64, ?*f64) f64;
 extern fn CTLineGetGlyphRuns(Ref) Ref;
 extern fn CTLineGetOffsetForStringIndex(Ref, c_long, ?*f64) f64;
 extern fn CTLineGetStringIndexForPosition(Ref, Point) c_long;
+extern fn CTRunGetAttributes(Ref) Ref;
 extern fn CTRunGetStringRange(Ref) Range;
 extern fn CTRunGetGlyphCount(Ref) c_long;
 extern fn CTRunGetPositions(Ref, Range, *Point) void;
@@ -73,7 +76,7 @@ pub const Line = struct {
     ascent: f32,
     descent: f32,
     direction: BaseDirection,
-    colored: bool,
+    style_key: ?u64,
 
     pub fn init(text: []const u8, size: f32) !Line {
         return create(text, size, .natural, &.{});
@@ -114,7 +117,7 @@ pub const Line = struct {
         var ascent: f64 = 0;
         var descent: f64 = 0;
         const width = CTLineGetTypographicBounds(line, &ascent, &descent, null);
-        return .{ .ref = line, .text = text, .size = size, .width = @floatCast(width), .ascent = @floatCast(ascent), .descent = @floatCast(descent), .direction = direction, .colored = styled != null };
+        return .{ .ref = line, .text = text, .size = size, .width = @floatCast(width), .ascent = @floatCast(ascent), .descent = @floatCast(descent), .direction = direction, .style_key = if (styled != null) styleKey(highlights) else null };
     }
 
     pub fn deinit(self: Line) void {
@@ -185,7 +188,8 @@ pub const Line = struct {
         var hash = std.hash.Wyhash.init(0x436f726554657874);
         hash.update(self.text);
         hash.update(std.mem.asBytes(&self.direction));
-        hash.update(std.mem.asBytes(&self.colored));
+        hash.update(std.mem.asBytes(&(self.style_key != null)));
+        if (self.style_key) |key| hash.update(std.mem.asBytes(&key));
         hash.update(std.mem.asBytes(&self.size));
         hash.update(std.mem.asBytes(&width));
         hash.update(std.mem.asBytes(&height));
@@ -201,7 +205,7 @@ pub const Line = struct {
             win.texture_cache.add(win.gpa, hash.final(), tex) catch tex.destroyLater();
             break :blk tex;
         };
-        try dvui.renderTexture(texture, .{ .r = region, .s = rs.s }, .{ .colormod = if (self.colored) .white else color });
+        try dvui.renderTexture(texture, .{ .r = region, .s = rs.s }, .{ .colormod = if (self.style_key != null) .white else color });
     }
 
     fn raster(self: Line, pixels: []dvui.Color.PMA, width: u32, height: u32, x: f32, y: f32) !void {
@@ -216,6 +220,17 @@ pub const Line = struct {
         CTLineDraw(self.ref, context);
     }
 };
+
+fn styleKey(highlights: []const syntax.Span) u64 {
+    var hash = std.hash.Wyhash.init(0);
+    hash.update(std.mem.asBytes(&theme.colors.text));
+    for (highlights) |span| {
+        hash.update(std.mem.asBytes(&span.start));
+        hash.update(std.mem.asBytes(&span.end));
+        hash.update(std.mem.asBytes(&span.color));
+    }
+    return hash.final();
+}
 
 fn styledText(attributed: Ref, text: []const u8, highlights: []const syntax.Span) !Ref {
     const result = CFAttributedStringCreateMutableCopy(null, 0, attributed) orelse return error.TextLayoutUnavailable;
@@ -293,4 +308,41 @@ test "Arabic shapes right to left and mixed-script selection keeps UTF-8 offsets
     var pixels: [300 * 32]dvui.Color.PMA = undefined;
     try mixed.raster(&pixels, 300, 32, 2, 9);
     try std.testing.expect(std.mem.indexOfNone(u8, std.mem.asBytes(&pixels), &.{0}) != null);
+}
+
+test "Core Text resolves distinct Zig colors around an Arabic function name" {
+    const source = "fn @\"تحية\"() u32 { return @as(u32, 1); }";
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const highlights = try syntax.spans(arena.allocator(), source);
+    const line = try Line.sourceStyled(source, 18, highlights);
+    defer line.deinit();
+
+    const runs = CTLineGetGlyphRuns(line.ref);
+    for (highlights) |span| {
+        const start = utf16Offset(source[0..span.start]);
+        const wanted = CGColorCreateGenericRGB(
+            @as(f64, @floatFromInt(span.color.r)) / 255,
+            @as(f64, @floatFromInt(span.color.g)) / 255,
+            @as(f64, @floatFromInt(span.color.b)) / 255,
+            1,
+        ).?;
+        defer CFRelease(wanted);
+        const found = blk: {
+            for (0..@intCast(CFArrayGetCount(runs))) |i| {
+                const run = CFArrayGetValueAtIndex(runs, @intCast(i));
+                const range = CTRunGetStringRange(run);
+                if (start < range.location or start >= range.location + range.length) continue;
+                const actual = CFDictionaryGetValue(CTRunGetAttributes(run), kCTForegroundColorAttributeName) orelse break :blk false;
+                break :blk CFEqual(actual, wanted) != 0;
+            }
+            break :blk false;
+        };
+        try std.testing.expect(found);
+    }
+
+    highlights[0].color = theme.colors.code_type;
+    const recolored = try Line.sourceStyled(source, 18, highlights);
+    defer recolored.deinit();
+    try std.testing.expect(line.style_key != recolored.style_key);
 }

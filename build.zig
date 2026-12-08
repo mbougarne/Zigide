@@ -99,6 +99,7 @@ pub fn build(b: *std.Build) void {
             native_benchmark.dependOn(&run_benchmark.step);
             const shaping = b.createModule(.{ .root_source_file = b.path("src/ui/macos/shaping.zig"), .target = target, .optimize = optimize });
             shaping.addImport("dvui", dvui.module("dvui_sdl3"));
+            shaping.addImport("ui", modules.get("ui").?);
             shaping.linkFramework("CoreText", .{});
             shaping.linkFramework("Cocoa", .{});
             shaping.linkFramework("CoreFoundation", .{});

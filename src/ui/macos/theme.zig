@@ -91,6 +91,8 @@ const Colors = struct {
     code_string: dvui.Color,
     code_number: dvui.Color,
     code_builtin: dvui.Color,
+    code_function: dvui.Color,
+    code_type: dvui.Color,
     code_comment: dvui.Color,
 };
 
@@ -124,6 +126,8 @@ pub const palettes: std.EnumArray(Palette, Colors) = .init(.{
         .code_string = rgb(0x23783a),
         .code_number = rgb(0xa95400),
         .code_builtin = rgb(0x0e7686),
+        .code_function = rgb(0x7136a0),
+        .code_type = rgb(0x205580),
         .code_comment = rgb(0x7b8494),
     },
     .paper = .{
@@ -155,6 +159,8 @@ pub const palettes: std.EnumArray(Palette, Colors) = .init(.{
         .code_string = rgb(0x3b7631),
         .code_number = rgb(0xa95a00),
         .code_builtin = rgb(0x2a5ca6),
+        .code_function = rgb(0x7f377d),
+        .code_type = rgb(0x15645f),
         .code_comment = rgb(0x8c8274),
     },
     .ember = .{
@@ -186,6 +192,8 @@ pub const palettes: std.EnumArray(Palette, Colors) = .init(.{
         .code_string = rgb(0xa8d398),
         .code_number = rgb(0xf0bd7c),
         .code_builtin = rgb(0x9dbdf6),
+        .code_function = rgb(0xe7c2fe),
+        .code_type = rgb(0x74d8bc),
         .code_comment = rgb(0x9a9185),
     },
     .midnight = .{
@@ -217,6 +225,8 @@ pub const palettes: std.EnumArray(Palette, Colors) = .init(.{
         .code_string = rgb(0xa0d49b),
         .code_number = rgb(0xf0b27b),
         .code_builtin = rgb(0x74c4dd),
+        .code_function = rgb(0xe7a7cf),
+        .code_type = rgb(0x80dcc0),
         .code_comment = rgb(0x6c7587),
     },
 });
