@@ -349,6 +349,7 @@ pub fn App(comptime Host: type) type {
         var previous_filter: c.SDL_EventFilter = null;
         var filter_context: ?*anyopaque = null;
         var frames: usize = 0;
+        var initial_draw = true;
         var previous_choice_prompt = false;
         var palette_open = false;
         var palette_focus = false;
@@ -366,6 +367,7 @@ pub fn App(comptime Host: type) type {
         var welcome_open = false;
         var shortcuts_open = false;
         var welcome_workspace: ?u64 = null;
+        var smoke_toolchain_link: dvui.Rect.Physical = .{};
         var walkthrough_step: usize = 0;
         var welcome_icons_error: ?[]const u8 = null;
         var editor_page: EditorPage = .document;
@@ -747,6 +749,10 @@ pub fn App(comptime Host: type) type {
             if (Host.stopped()) return .close;
             if (!hidden) {
                 const model = Host.model(win.arena());
+                if (initial_draw) {
+                    initial_draw = false;
+                    if (model.workspace == null and model.active == null and model.recovery_prompt == null) openWelcome();
+                }
                 if (pending_menu) |action| {
                     pending_menu = null;
                     const blocked = model.prompt or model.reload_prompt or model.recovery_prompt != null or
@@ -767,6 +773,28 @@ pub fn App(comptime Host: type) type {
             switch (frames) {
                 1, 2 => return,
                 3 => {
+                    if (editor_page != .welcome or !welcome_open) return error.SmokeWelcomeDidNotOpen;
+                    if (smoke_toolchain_link.w <= 0 or smoke_toolchain_link.h <= 0)
+                        return error.SmokeToolchainLinkNotVisible;
+                    try smokeClick(smoke_toolchain_link);
+                    return;
+                },
+                4 => {
+                    const selected_query = std.mem.sliceTo(&settings_query, 0);
+                    if (editor_page != .settings or settings_category != .language_server or settings_scope != .user or
+                        !std.mem.eql(u8, selected_query, SettingsCategory.language_server.title()))
+                        return error.SmokeToolchainSettingsDidNotOpen;
+                    closeSettings();
+                    if (editor_page != .welcome) return error.SmokeWelcomeDidNotResume;
+                    try Host.smokeOpenWorkspace();
+                    return;
+                },
+                else => {},
+            }
+            const smoke_index = frames - 4;
+            switch (smoke_index) {
+                1, 2 => return,
+                3 => {
                     const map = editor.minimap.smoke_bounds;
                     if (editor.minimap.smoke_scrollbar_x < map.x + map.w) return error.SmokeScrollbarDidNotFollowMinimap;
                     try smokeClick(.{ .x = map.x, .y = map.y + map.h * 0.8, .w = map.w, .h = map.h * 0.1 });
@@ -780,7 +808,7 @@ pub fn App(comptime Host: type) type {
                 },
                 else => {},
             }
-            switch (frames - 4) {
+            switch (smoke_index - 4) {
                 1 => {
                     _ = c.SDL_SetWindowSize(window, 680, 450);
                     focus.advance(false);
@@ -1532,13 +1560,18 @@ pub fn App(comptime Host: type) type {
                 });
                 defer start.deinit();
                 welcomeSection(@src(), "START");
-                if (model.workspace != null and welcomeLink(@src(), "New File…", .plus, "", null)) openNewFile(model);
-                if (welcomeLink(@src(), "Go to File…", .document, "⌘P", null)) openPalette(.files);
-                if (welcomeLink(@src(), "Show All Commands", .command, "⇧⌘P", null)) openPalette(.commands);
-                if (welcomeLink(@src(), "Keyboard Shortcuts", .keyboard, "", null)) openShortcuts();
                 var first: dvui.WidgetData = undefined;
                 if (welcomeLink(@src(), "Open Folder…", .folder_open, "", &first)) pick(.folder, window);
                 anchors.set(.editor, first.id);
+                var toolchain_link: dvui.WidgetData = undefined;
+                if (welcomeLink(@src(), "Set Up Zig and ZLS", .settings, "", &toolchain_link)) openToolchainSettings();
+                if (Host.smoke()) smoke_toolchain_link = toolchain_link.borderRectScale().r;
+                if (model.workspace != null) {
+                    if (welcomeLink(@src(), "New File…", .plus, "", null)) openNewFile(model);
+                    if (welcomeLink(@src(), "Go to File…", .document, "⌘P", null)) openPalette(.files);
+                }
+                if (welcomeLink(@src(), "Show All Commands", .command, "⇧⌘P", null)) openPalette(.commands);
+                if (welcomeLink(@src(), "Keyboard Shortcuts", .keyboard, "", null)) openShortcuts();
                 if (model.workspace) |name| {
                     welcomeSection(@src(), "RECENT");
                     if (welcomeLink(@src(), name, .folder, "Current", null)) showSidebar(.explorer, false);
@@ -2584,12 +2617,7 @@ pub fn App(comptime Host: type) type {
             dvui.labelNoFmt(@src(), server.status, .{}, .{ .color_text = fill(theme.colors.text), .gravity_y = 0.5, .role = .status, .data_out = &data });
             if (data.accesskit_node()) |node| dvui.AccessKit.nodeSetLive(node, dvui.AccessKit.Live.polite);
             if (!server.busy) {
-                if (dvui.button(@src(), "Toolchain Settings", .{}, .{ .tab_index = 3 })) {
-                    openSettings();
-                    settings_scope = .user;
-                    settings_category = .language_server;
-                    @memset(&settings_query, 0);
-                }
+                if (dvui.button(@src(), "Toolchain Settings", .{}, .{ .tab_index = 3 })) openToolchainSettings();
                 if (dvui.button(@src(), "Start ZLS", .{}, .{ .tab_index = 3 })) Host.startLanguage();
             }
             if (server.can_stop and dvui.button(@src(), "Stop ZLS", .{}, .{ .tab_index = 3 })) Host.stopLanguage();
@@ -3369,10 +3397,19 @@ pub fn App(comptime Host: type) type {
             dvui.refresh(null, @src(), null);
         }
 
+        fn openToolchainSettings() void {
+            openSettings();
+            settings_scope = .user;
+            settings_category = .language_server;
+            const category = settings_category.title();
+            @memset(&settings_query, 0);
+            @memcpy(settings_query[0..category.len], category);
+        }
+
         fn closeSettings() void {
             if (!settings_open) return;
             settings_open = false;
-            if (editor_page == .settings) editor_page = .document;
+            if (editor_page == .settings) editor_page = if (welcome_open and observed_active == null) .welcome else .document;
             move_focus = true;
             dvui.refresh(null, @src(), null);
         }

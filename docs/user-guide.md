@@ -9,8 +9,9 @@ Use the [macOS packaging guide](macos-packaging.md#verify-and-install) to
 verify the archive, extract it, and open `Zigide.app`. Check the
 [distribution status](macos-packaging.md) before installing.
 
-1. Press Command-Shift-P and choose **Open Folder…**. Select a local Zig
-   project, such as a disposable copy of the [Arabic work-loop sample](../tests/fixtures/zig-work-loop/README.md).
+1. On Welcome, choose **Set Up Zig and ZLS** to check the executables. Close
+   Settings and choose **Open Folder…**. Select a local Zig project, such as
+   a disposable copy of the [Arabic work-loop sample](../tests/fixtures/zig-work-loop/README.md).
 2. Open a file from Explorer, or press Command-P and enter part of its path.
    On the sample, try `نص.zig`. Command-S saves the active editor.
 3. Press Command-Shift-P and choose **Find in Workspace**. Use **Names** for

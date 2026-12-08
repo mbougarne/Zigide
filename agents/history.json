@@ -4075,6 +4075,40 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "75859dae-8dc1-454e-beee-d207c275f904",
+      "timestamp": "2026-12-08T16:29:13Z",
+      "kind": "macos-install-first-run",
+      "summary": "Adds Developer ID release tooling and a fresh-launch Welcome path to the toolchain and folder picker.",
+      "intentTags": [
+        "Zig",
+        "macOS",
+        "packaging",
+        "first run",
+        "Arabic"
+      ],
+      "artifacts": [
+        "tools/macos_release.zig",
+        "src/ui/macos/shell.zig",
+        "docs/macos-packaging.md"
+      ],
+      "decisions": [
+        "Keep the local archive ad-hoc for reproducible CI",
+        "Require an explicit Developer ID Application identity and verify code signatures before publishing a signed output directory"
+      ],
+      "verification": [
+        "Verified native first-run smoke and Arabic editing",
+        "Verified local archive installation, ZLS ready, Arabic search and build",
+        "Rejected missing or wrong-class signing identities and forged signing metadata"
+      ],
+      "conversation": "conversations/2026-12-08-16-29-13-75859dae-8dc1-454e-beee-d207c275f904.md",
+      "research": "researches/2026-12-08-16-29-13-75859dae-8dc1-454e-beee-d207c275f904.md",
+      "commands": "commands/2026-12-08-16-29-13-75859dae-8dc1-454e-beee-d207c275f904.md",
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }

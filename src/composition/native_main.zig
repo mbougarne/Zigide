@@ -120,6 +120,7 @@ const State = struct {
     pending: ?shell.Intent = null,
     just_closed: bool = false,
     smoke: bool = false,
+    smoke_fixture: ?[]const u8 = null,
     preview: ?preview_benchmark.Trial = null,
     message: ?Failure = null,
     pending_picker: ?shell.Pick = null,
@@ -840,13 +841,7 @@ fn runSmoke(init: std.process.Init) !u8 {
     try dir.createDir(init.io, "examples", .default_dir);
     const arabic_source = "// مرحبا في Zigide\n// مرحبا مرة أخرى\n// " ++ "نص طويل في Zigide مع أرقام ١٢٣ وإشارة 👩‍💻. " ** 10 ++ "\n";
     try dir.writeFile(init.io, .{ .sub_path = "examples/نص.zig", .data = arabic_source });
-    try state.openFolder(path);
-    _ = try state.workbench.problems.replace(.{ .owner = .build }, null, &.{
-        .{ .path = "examples/نص.zig", .entry = .{ .severity = .err, .message = "مرحبا" } },
-        .{ .path = "fixture.zig", .entry = .{ .severity = .information, .message = "Related note" } },
-    }, false);
-    const id = try state.workspace.openFile("fixture.zig");
-    try state.workspace.session.edit(id, &.{.{ .start = 0, .end = 6, .inserted = "after" }});
+    state.smoke_fixture = path;
     const status = try shell.run(init, true);
     if (status != 0) return status;
     const bytes = try dir.readFileAlloc(init.io, "fixture.zig", init.gpa, .limited(4096));
@@ -861,6 +856,18 @@ fn runSmoke(init: std.process.Init) !u8 {
 const Host = struct {
     pub fn smoke() bool {
         return state.smoke;
+    }
+
+    pub fn smokeOpenWorkspace() !void {
+        const path = state.smoke_fixture orelse return error.InvalidSmokeState;
+        state.smoke_fixture = null;
+        try state.openFolder(path);
+        _ = try state.workbench.problems.replace(.{ .owner = .build }, null, &.{
+            .{ .path = "examples/نص.zig", .entry = .{ .severity = .err, .message = "مرحبا" } },
+            .{ .path = "fixture.zig", .entry = .{ .severity = .information, .message = "Related note" } },
+        }, false);
+        const id = try state.workspace.openFile("fixture.zig");
+        try state.workspace.session.edit(id, &.{.{ .start = 0, .end = 6, .inserted = "after" }});
     }
 
     pub fn smokeWordWrap(enabled: bool) !void {

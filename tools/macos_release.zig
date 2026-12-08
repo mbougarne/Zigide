@@ -16,6 +16,28 @@ const archive_name = "Zigide-" ++ options.version ++ "-macos-arm64.zip";
 const bundle_sums = "BUNDLE-SHA256SUMS";
 const archive_sums = "SHA256SUMS";
 const build_info = "BUILD-INFO.txt";
+const staple = contents ++ "CodeResources";
+const developer_id_requirement = "anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists";
+
+const Signing = enum {
+    ad_hoc,
+    developer_id,
+    notarized,
+
+    fn metadata(self: Signing) []const u8 {
+        return switch (self) {
+            .ad_hoc => "signing=ad-hoc\nnotarization=unverified\n",
+            .developer_id => "signing=developer-id\nnotarization=unverified\n",
+            .notarized => "signing=developer-id\nnotarization=stapled\n",
+        };
+    }
+
+    fn fromInfo(info: []const u8) !Signing {
+        inline for (std.enums.values(Signing)) |state|
+            if (std.mem.endsWith(u8, info, comptime "\n" ++ state.metadata())) return state;
+        return error.InvalidSigningMetadata;
+    }
+};
 const minimum_macos = "14.0";
 const default_output = "zig-out/macos-release";
 const max_release_file = 64 * 1024 * 1024;
@@ -78,24 +100,21 @@ pub fn main(init: std.process.Init) !void {
     const root = try std.process.currentPathAlloc(init.io, a);
     if (args.len >= 3 and eql(u8, args[2], "verify")) {
         if (args.len != 4) return error.ExpectedReleaseDirectory;
-        try verify(ctx, try std.fs.path.resolve(a, &.{ root, args[3] }));
+        _ = try verify(ctx, try std.fs.path.resolve(a, &.{ root, args[3] }));
+    } else if (args.len == 5 and eql(u8, args[2], "sign")) {
+        try signRelease(ctx, try std.fs.path.resolve(a, &.{ root, args[3] }), try std.fs.path.resolve(a, &.{ root, args[4] }));
     } else if (args.len == 2 or args.len == 3) {
         const out = try std.fs.path.resolve(a, &.{ root, if (args.len == 3) args[2] else default_output });
         try buildRelease(ctx, root, out);
     } else {
-        std.log.err("usage: zig build macos-release -- [output-directory | verify output-directory]", .{});
+        std.log.err("usage: zig build macos-release -- [output-directory | verify output-directory | sign input-directory output-directory]", .{});
         return error.InvalidReleaseArguments;
     }
 }
 
 fn buildRelease(ctx: Context, root: []const u8, output: []const u8) !void {
     if (!eql(u8, try ctx.run(&.{ ctx.zig, "version" }, .inherit), options.zig_version)) return error.UnpinnedZigVersion;
-    if (cwd.access(ctx.io, output, .{})) |_| {
-        return error.OutputAlreadyExists;
-    } else |err| switch (err) {
-        error.FileNotFound => {},
-        else => return err,
-    }
+    try requireNewOutput(ctx, output);
     const output_parent = std.fs.path.dirname(output) orelse return error.InvalidOutputDirectory;
     const work_parent = try join(ctx.a, &.{ root, ".zig-cache" });
     const work = try createTemporary(ctx, work_parent);
@@ -133,19 +152,109 @@ fn buildRelease(ctx: Context, root: []const u8, output: []const u8) !void {
 
     std.debug.print("Assembling, auditing and sealing the preview bundle\n", .{});
     try assemble(ctx, staging, work, packages, prefix, sdl_source);
-    const paths = try bundlePaths(ctx, staging);
-    try normalizeArchiveFiles(ctx, staging, paths);
-    const zip_path = try join(ctx.a, &.{ staging, archive_name });
+    try buildInfo(ctx, staging);
+    try packageRelease(ctx, staging, .ad_hoc);
+    _ = try verify(ctx, staging);
+    try publishDirectory(ctx.a, staging, output);
+    std.debug.print("Release output: {s}\n", .{output});
+}
+
+fn requireNewOutput(ctx: Context, output: []const u8) !void {
+    if (cwd.access(ctx.io, output, .{})) |_| {
+        return error.OutputAlreadyExists;
+    } else |err| switch (err) {
+        error.FileNotFound => {},
+        else => return err,
+    }
+}
+
+fn signRelease(ctx: Context, input: []const u8, output: []const u8) !void {
+    const identity = ctx.env.get("ZIGIDE_DEVELOPER_ID_SHA1") orelse return error.DeveloperIdIdentityRequired;
+    try requireDeveloperId(ctx, identity);
+    try requireNewOutput(ctx, output);
+    const source = try verify(ctx, input);
+    if (source.signing != .ad_hoc) return error.ExpectedAdHocInput;
+    const output_parent = std.fs.path.dirname(output) orelse return error.InvalidOutputDirectory;
+    const parent = try cwd.realPathFileAlloc(ctx.io, output_parent, ctx.a);
+    const source_root = try cwd.realPathFileAlloc(ctx.io, input, ctx.a);
+    if (eql(u8, parent, source_root) or
+        (std.mem.startsWith(u8, parent, source_root) and parent[source_root.len] == '/'))
+        return error.OutputInsideInput;
+    const staging = try createTemporary(ctx, parent);
+    defer cwd.deleteTree(ctx.io, staging) catch {};
+
+    const source_bundle = try join(ctx.a, &.{ input, app });
+    const bundle = try join(ctx.a, &.{ staging, app });
+    try ctx.command(&.{ "/usr/bin/ditto", source_bundle, bundle });
+    const copied = try bundlePaths(ctx, staging, .ad_hoc);
+    if (!eql(u8, source.files, try inventory(ctx, staging, copied))) return error.BundleChecksumMismatch;
+    const library = try join(ctx.a, &.{ staging, sdl });
+    for ([_][]const u8{ library, bundle }) |path| {
+        try ctx.command(&.{ "/usr/bin/codesign", "--force", "--sign", identity, "--timestamp", "--options", "runtime", path });
+    }
+
+    const signing: Signing = if (ctx.env.get("ZIGIDE_NOTARY_PROFILE")) |profile| accepted: {
+        if (profile.len == 0) return error.EmptyNotaryProfile;
+        try notarize(ctx, staging, bundle, profile);
+        break :accepted .notarized;
+    } else .developer_id;
+    const prefix = source.info[0 .. source.info.len - Signing.ad_hoc.metadata().len];
+    try write(ctx, staging, build_info, try std.mem.concat(ctx.a, u8, &.{ prefix, signing.metadata() }));
+    try packageRelease(ctx, staging, signing);
+    _ = try verify(ctx, staging);
+    try publishDirectory(ctx.a, staging, output);
+    std.debug.print("Release output: {s} ({s})\n", .{ output, @tagName(signing) });
+}
+
+fn requireDeveloperId(ctx: Context, identity: []const u8) !void {
+    if (identity.len != 40) return error.InvalidDeveloperIdFingerprint;
+    for (identity) |byte| if (!std.ascii.isHex(byte)) return error.InvalidDeveloperIdFingerprint;
+    const identities = try ctx.run(&.{ "/usr/bin/security", "find-identity", "-v", "-p", "codesigning" }, .inherit);
+    if (!isDeveloperId(identities, identity)) return error.DeveloperIdIdentityUnavailable;
+}
+
+fn isDeveloperId(identities: []const u8, identity: []const u8) bool {
+    var lines = std.mem.splitScalar(u8, identities, '\n');
+    while (lines.next()) |line| {
+        var fields = std.mem.tokenizeAny(u8, line, " \t");
+        _ = fields.next() orelse continue;
+        const fingerprint = fields.next() orelse continue;
+        const name = std.mem.trimStart(u8, fields.rest(), " \t");
+        if (std.ascii.eqlIgnoreCase(fingerprint, identity) and std.mem.startsWith(u8, name, "\"Developer ID Application: ")) return true;
+    }
+    return false;
+}
+
+fn notarize(ctx: Context, stage: []const u8, bundle: []const u8, profile: []const u8) !void {
+    const submission = "notary-submission.zip";
+    try createArchive(ctx, stage, submission, try bundlePaths(ctx, stage, .developer_id));
+    const archive = try join(ctx.a, &.{ stage, submission });
+    defer cwd.deleteFile(ctx.io, archive) catch {};
+    const result = try ctx.run(&.{ "/usr/bin/xcrun", "notarytool", "submit", archive, "--keychain-profile", profile, "--wait", "--timeout", "10m", "--output-format", "json" }, .inherit);
+    const Submission = struct { id: []const u8, status: []const u8 };
+    const report = try std.json.parseFromSlice(Submission, ctx.a, result, .{ .ignore_unknown_fields = true });
+    defer report.deinit();
+    if (!eql(u8, report.value.status, "Accepted")) {
+        std.log.err("Apple notarization did not accept submission {s} ({s})", .{ report.value.id, report.value.status });
+        return error.NotarizationNotAccepted;
+    }
+    try ctx.command(&.{ "/usr/bin/xcrun", "stapler", "staple", bundle });
+}
+
+fn packageRelease(ctx: Context, stage: []const u8, signing: Signing) !void {
+    const paths = try bundlePaths(ctx, stage, signing);
+    try normalizeArchiveFiles(ctx, stage, paths);
+    try createArchive(ctx, stage, archive_name, paths);
+    try write(ctx, stage, bundle_sums, try inventory(ctx, stage, paths));
+    try write(ctx, stage, archive_sums, try checksumLine(ctx, stage, archive_name));
+}
+
+fn createArchive(ctx: Context, stage: []const u8, name: []const u8, paths: []const []const u8) !void {
+    const zip_path = try join(ctx.a, &.{ stage, name });
     var zip_args: std.ArrayList([]const u8) = .empty;
     try zip_args.appendSlice(ctx.a, &.{ "/usr/bin/zip", "-q", "-X", zip_path });
     try zip_args.appendSlice(ctx.a, paths);
-    _ = try ctx.run(zip_args.items, .{ .path = staging });
-    try write(ctx, staging, bundle_sums, try inventory(ctx, staging, paths));
-    try write(ctx, staging, archive_sums, try checksumLine(ctx, staging, archive_name));
-    try buildInfo(ctx, staging);
-    try verify(ctx, staging);
-    try publishDirectory(ctx.a, staging, output);
-    std.debug.print("Release output: {s}\n", .{output});
+    _ = try ctx.run(zip_args.items, .{ .path = stage });
 }
 
 fn publishDirectory(allocator: std.mem.Allocator, staging: []const u8, output: []const u8) !void {
@@ -365,7 +474,7 @@ fn auditPayload(ctx: Context, path: []const u8, checkout: []const u8) !void {
     }
 }
 
-fn bundlePaths(ctx: Context, root: []const u8) ![][]const u8 {
+fn bundlePaths(ctx: Context, root: []const u8, signing: Signing) ![][]const u8 {
     const dir = try cwd.openDir(ctx.io, root, .{});
     defer dir.close(ctx.io);
     var bundle = try dir.openDir(ctx.io, app, .{ .iterate = true, .follow_symlinks = false });
@@ -380,6 +489,7 @@ fn bundlePaths(ctx: Context, root: []const u8) ![][]const u8 {
     }
     var expected: std.ArrayList([]const u8) = .empty;
     try expected.appendSlice(ctx.a, &.{ exe, sdl, plist, resources ++ "LICENSE", resources ++ "Zigide.icns", contents ++ "_CodeSignature/CodeResources" });
+    if (signing == .notarized) try expected.append(ctx.a, staple);
     for ([_][]const u8{ "DVUI", "AccessKit", "libvterm", "SDL3", "Zig" }, [_][]const []const u8{ &dvui_notices, &accesskit_notices, &.{"LICENSE"}, &.{"LICENSE.txt"}, &.{"LICENSE"} }) |name, files| {
         for (files) |file| try expected.append(ctx.a, try join(ctx.a, &.{ resources ++ "ThirdPartyNotices", name, file }));
     }
@@ -434,20 +544,29 @@ fn write(ctx: Context, root: []const u8, path: []const u8, bytes: []const u8) !v
     try cwd.writeFile(ctx.io, .{ .sub_path = try join(ctx.a, &.{ root, path }), .data = bytes });
 }
 
-fn verify(ctx: Context, root: []const u8) !void {
+fn readBuildInfo(ctx: Context, root: []const u8) ![]const u8 {
+    return cwd.readFileAlloc(ctx.io, try join(ctx.a, &.{ root, build_info }), ctx.a, .limited(4096));
+}
+
+const VerifiedRelease = struct { signing: Signing, info: []const u8, files: []const u8 };
+
+fn verify(ctx: Context, root: []const u8) !VerifiedRelease {
     const expected_zip = try cwd.readFileAlloc(ctx.io, try join(ctx.a, &.{ root, archive_sums }), ctx.a, .limited(4096));
     if (!eql(u8, expected_zip, try checksumLine(ctx, root, archive_name))) return error.ArchiveChecksumMismatch;
     const bundle = try join(ctx.a, &.{ root, app });
-    const paths = try bundlePaths(ctx, root);
+    const checkout = try std.process.currentPathAlloc(ctx.io, ctx.a);
+    try auditPayload(ctx, try join(ctx.a, &.{ root, build_info }), checkout);
+    const build_metadata = try readBuildInfo(ctx, root);
+    const signing = try Signing.fromInfo(build_metadata);
+    const paths = try bundlePaths(ctx, root, signing);
     const expected_files = try cwd.readFileAlloc(ctx.io, try join(ctx.a, &.{ root, bundle_sums }), ctx.a, .limited(32768));
     if (!eql(u8, expected_files, try inventory(ctx, root, paths))) return error.BundleChecksumMismatch;
     const info = try join(ctx.a, &.{ root, plist });
     for ([_][]const u8{ "CFBundleIdentifier", "CFBundleExecutable", "CFBundleShortVersionString", "CFBundleDisplayName", "CFBundleIconFile", "LSMinimumSystemVersion" }, [_][]const u8{ "org.zigide.editor", "zigide-native", options.version, "Zigide", "Zigide.icns", minimum_macos }) |key, value| {
         if (!eql(u8, try ctx.run(&.{ "/usr/bin/plutil", "-extract", key, "raw", info }, .inherit), value)) return error.BundleMetadataMismatch;
     }
-    const checkout = try std.process.currentPathAlloc(ctx.io, ctx.a);
     for (paths) |path| try auditPayload(ctx, try join(ctx.a, &.{ root, path }), checkout);
-    for ([_][]const u8{ build_info, bundle_sums, archive_sums }) |path| {
+    for ([_][]const u8{ bundle_sums, archive_sums }) |path| {
         try auditPayload(ctx, try join(ctx.a, &.{ root, path }), checkout);
     }
     try auditBinary(ctx, try join(ctx.a, &.{ root, exe }));
@@ -455,7 +574,15 @@ fn verify(ctx: Context, root: []const u8) !void {
     try verifyArchiveContents(ctx, root, checkout, paths);
     try ctx.command(&.{ "/usr/bin/unzip", "-tq", try join(ctx.a, &.{ root, archive_name }) });
     try ctx.command(&.{ "/usr/bin/codesign", "--verify", "--deep", "--strict", bundle });
-    std.debug.print("Verified preview archive contents, bundle inventory, local-data checks and ad-hoc seal\n", .{});
+    if (signing != .ad_hoc) {
+        const library = try join(ctx.a, &.{ root, sdl });
+        for ([_][]const u8{ library, bundle }) |path| {
+            try ctx.command(&.{ "/usr/bin/codesign", "--verify", "--strict", "-R=" ++ developer_id_requirement, path });
+        }
+    }
+    if (signing == .notarized) try ctx.command(&.{ "/usr/bin/xcrun", "stapler", "validate", bundle });
+    std.debug.print("Verified preview archive contents, bundle inventory, local-data checks and {s} seal\n", .{@tagName(signing)});
+    return .{ .signing = signing, .info = build_metadata, .files = expected_files };
 }
 
 fn verifyArchiveContents(ctx: Context, root: []const u8, checkout: []const u8, paths: []const []const u8) !void {
@@ -506,7 +633,7 @@ fn buildInfo(ctx: Context, stage: []const u8) !void {
     const renderer = try ctx.run(&.{ "rsvg-convert", "--version" }, .inherit);
     try write(ctx, stage, build_info, try allocPrint(
         ctx.a,
-        "version={s}\nsource={s}\ncheckout={s}\ntarget=arm64-macos-{s}\nmacos_build={s}\nsdk={s}\nzig={s}\n{s}\n{s}\n{s}\nsdl3_source_sha256={s}\ndvui={s}\naccesskit={s}\nsigning=ad-hoc\nnotarization=unverified\n",
+        "version={s}\nsource={s}\ncheckout={s}\ntarget=arm64-macos-{s}\nmacos_build={s}\nsdk={s}\nzig={s}\n{s}\n{s}\n{s}\nsdl3_source_sha256={s}\ndvui={s}\naccesskit={s}\n" ++ Signing.ad_hoc.metadata(),
         .{ options.version, revision, if (status.len == 0) "clean" else "modified", minimum_macos, os, sdk, options.zig_version, xcode, cmake[0 .. std.mem.indexOfScalar(u8, cmake, '\n') orelse cmake.len], renderer, sdl_sha, options.dvui_hash, accesskit_hash },
     ));
 }
