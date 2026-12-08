@@ -4,7 +4,13 @@ const dvui = @import("dvui");
 const roles = @import("ui").zig_highlight;
 const theme = @import("theme.zig");
 
-pub const Span = struct { start: usize, end: usize, color: dvui.Color };
+pub const Span = struct {
+    start: usize,
+    end: usize,
+    color: dvui.Color,
+    bold: bool = false,
+    italic: bool = false,
+};
 
 pub fn spans(a: std.mem.Allocator, bytes: []const u8) ![]Span {
     if (bytes.len == 0) return &.{};

@@ -7,6 +7,7 @@ const ui = @import("ui").shell;
 const Workbench = @import("workbench.zig").Workbench;
 const UserData = @import("user_data.zig");
 const preview_benchmark = @import("preview_benchmark.zig");
+const terminal_adapter = @import("terminal");
 const diagnostics = application.diagnostics;
 const contributions = application.extension_contributions;
 
@@ -121,6 +122,7 @@ const State = struct {
     pending_picker: ?shell.Pick = null,
     pending_workbench: ?shell.WorkAction = null,
     workbench: Workbench,
+    terminal: terminal_adapter.Terminal,
     lsp: adapters.LspClient,
     language_targets: [Lsp.max_results]?LanguageTarget = @splat(null),
     language_received: bool = false,
@@ -149,6 +151,7 @@ const State = struct {
             .config_files = .{ .io = init_data.io, .max_bytes = Configuration.json.max_bytes },
             .smoke = test_mode,
             .workbench = Workbench.init(init_data.gpa, init_data.io, init_data.environ_map),
+            .terminal = .init(init_data.gpa, init_data.io),
             .lsp = adapters.LspClient.init(init_data.gpa, init_data.io),
             .watch = .{ .allocator = init_data.gpa },
             .extension_process = .{ .io = init_data.io },
@@ -258,6 +261,10 @@ const State = struct {
                 const self_ptr: *State = @ptrCast(@alignCast(raw));
                 self_ptr.pending_workbench = .output;
             }
+            fn terminal(raw: *anyopaque, _: application.CommandArguments, _: foundation.cancellation.Token) !void {
+                const self_ptr: *State = @ptrCast(@alignCast(raw));
+                self_ptr.pending_workbench = .terminal;
+            }
             fn hasWorkspace(raw: *anyopaque) bool {
                 const self_ptr: *State = @ptrCast(@alignCast(raw));
                 return self_ptr.workspace.session.root != null and self_ptr.pending == null and !self_ptr.workbench.approval;
@@ -284,6 +291,7 @@ const State = struct {
         _ = try self.context.commands.register("zigide.language.show", .{ .context = self, .title = "Show Language Server", .call = Nav.language, .enabled = Nav.hasWorkspace });
         _ = try self.context.commands.register("zigide.workspace.problems", .{ .context = self, .title = "Show Problems", .call = Nav.problems, .enabled = Nav.hasWorkspace });
         _ = try self.context.commands.register("zigide.workspace.output", .{ .context = self, .title = "Show Output", .call = Nav.output, .enabled = Nav.hasWorkspace });
+        _ = try self.context.commands.register("zigide.workspace.terminal", .{ .context = self, .title = "Open Terminal", .call = Nav.terminal, .enabled = Nav.hasWorkspace });
         _ = try self.context.commands.register("zigide.theme.select", .{ .context = self, .title = "Color Theme…", .call = Nav.appearance });
         _ = try self.context.commands.register("zigide.theme.toggle", .{ .context = self, .title = "Toggle Light and Dark Theme", .call = Nav.toggleAppearance });
         _ = try self.context.commands.register("zigide.configuration.editUser", .{ .context = self, .title = "Settings…", .call = Nav.settings });
@@ -476,6 +484,7 @@ const State = struct {
     }
 
     fn deinit(self: *State) void {
+        self.terminal.deinit();
         self.watch.stop();
         self.lsp.deinit();
         self.extensions.deinit();
@@ -604,6 +613,7 @@ const State = struct {
         self.rescan_at = null;
         self.observe_documents = null;
         self.workbench.reset(self.workspace.session.generation);
+        self.terminal.stop();
         self.extension_build = null;
         self.lsp.stop();
         self.searching_symbols = false;
@@ -629,6 +639,7 @@ const State = struct {
         try self.workspace.open(cwd, path, null);
         if (self.workbench.generation != self.workspace.session.generation) {
             self.workbench.reset(self.workspace.session.generation);
+            self.terminal.stop();
             self.lsp.stop();
             self.searching_symbols = false;
             self.language_feedback = null;
@@ -814,7 +825,8 @@ fn runSmoke(init: std.process.Init) !u8 {
     defer std.Io.Dir.cwd().deleteTree(init.io, path) catch {};
     const dir = try std.Io.Dir.openDirAbsolute(init.io, path, .{});
     defer dir.close(init.io);
-    try dir.writeFile(init.io, .{ .sub_path = "fixture.zig", .data = "before\n" });
+    const longer_document = "// minimap\n" ** 100;
+    try dir.writeFile(init.io, .{ .sub_path = "fixture.zig", .data = "before\n" ++ longer_document });
     try dir.createDir(init.io, "examples", .default_dir);
     try dir.writeFile(init.io, .{ .sub_path = "examples/نص.zig", .data = "// مرحبا في Zigide\n// مرحبا مرة أخرى\n" });
     try state.openFolder(path);
@@ -826,9 +838,9 @@ fn runSmoke(init: std.process.Init) !u8 {
     try state.workspace.session.edit(id, &.{.{ .start = 0, .end = 6, .inserted = "after" }});
     const status = try shell.run(init, true);
     if (status != 0) return status;
-    const bytes = try dir.readFileAlloc(init.io, "fixture.zig", init.gpa, .limited(128));
+    const bytes = try dir.readFileAlloc(init.io, "fixture.zig", init.gpa, .limited(4096));
     defer init.gpa.free(bytes);
-    if (!std.mem.eql(u8, bytes, "after\n")) return error.SmokeDirtySaveDidNotPersist;
+    if (!std.mem.eql(u8, bytes, "after\n" ++ longer_document)) return error.SmokeDirtySaveDidNotPersist;
     const arabic = try dir.readFileAlloc(init.io, "examples/نص.zig", init.gpa, .limited(4096));
     defer init.gpa.free(arabic);
     if (!std.mem.startsWith(u8, arabic, "// toolbar save\n")) return error.SmokeToolbarSaveDidNotPersist;
@@ -933,6 +945,7 @@ const Host = struct {
 
     pub fn tick(focus_lost: bool) void {
         state.queue.drain();
+        state.terminal.tick();
         state.explorer.tick();
         state.workbench.tick(&state.tree_files, if (state.workspace.session.root) |root| root.path else null);
         const now = state.clock.clock().monotonic();
@@ -1011,7 +1024,7 @@ const Host = struct {
     }
 
     pub fn stopped() bool {
-        return state.context.state == .stopped and !state.lsp.busy();
+        return state.context.state == .stopped and !state.lsp.busy() and state.terminal.pid == null;
     }
 
     pub fn hasPrompt() bool {
@@ -1255,6 +1268,7 @@ const Host = struct {
             .format => language_commands.get(.formatting).id,
             .problems => "zigide.workspace.problems",
             .output => "zigide.workspace.output",
+            .terminal => "zigide.workspace.terminal",
         };
         state.context.commands.dispatch(id, .none, cancellation.token()) catch {};
     }
@@ -1263,6 +1277,63 @@ const Host = struct {
         const result = state.pending_workbench;
         state.pending_workbench = null;
         return result;
+    }
+
+    pub const TerminalKey = terminal_adapter.Key;
+
+    pub fn startTerminal() void {
+        if (state.terminal.pid != null) return;
+        const root = state.workspace.session.root orelse return;
+        state.terminal.start(root.path, state.workbench.environment) catch {
+            state.terminal.status = "Could not start the terminal shell.";
+        };
+    }
+
+    pub fn closeTerminal() void {
+        state.terminal.stop();
+    }
+
+    pub fn terminalActive() bool {
+        return state.terminal.pid != null;
+    }
+
+    pub fn terminalInfo() shell.TerminalInfo {
+        return .{
+            .open = state.terminal.vt != null,
+            .running = state.terminal.fd != null,
+            .rows = state.terminal.rows,
+            .history = state.terminal.history_len,
+            .status = state.terminal.status,
+            .shell = std.fs.path.basename(state.workbench.environment.get("SHELL") orelse "/bin/zsh"),
+        };
+    }
+
+    pub fn resizeTerminal(rows: u16, cols: u16) void {
+        state.terminal.resize(rows, cols);
+    }
+
+    pub fn terminalPalette(colors: [16]u32) void {
+        state.terminal.setPalette(colors);
+    }
+
+    pub fn terminalRow(index: usize, arena: std.mem.Allocator) !terminal_adapter.Row {
+        return state.terminal.row(index, arena);
+    }
+
+    pub fn terminalCursor() ?terminal_adapter.Cursor {
+        return state.terminal.cursor();
+    }
+
+    pub fn terminalText(bytes: []const u8, paste: bool) void {
+        state.terminal.text(bytes, paste);
+    }
+
+    pub fn terminalControl(letter: u8) void {
+        state.terminal.control(letter);
+    }
+
+    pub fn terminalKey(key: TerminalKey, shift: bool, alt: bool, ctrl: bool) void {
+        state.terminal.key(key, shift, alt, ctrl);
     }
 
     pub fn find(query: []const u8, mode: application.work_loop.SearchMode) void {
@@ -1684,6 +1755,7 @@ const Host = struct {
             .font_size = @floatFromInt(state.configuration.settings.get(.font_size).value.integer),
             .file_icon_theme = state.configuration.settings.get(.file_icon_theme).value.file_icon_theme,
             .tab_size = state.editor.tab_size,
+            .minimap = state.configuration.settings.get(.minimap).value.boolean,
             .message = if (state.message) |status| status.message() else null,
             .status = state.status.document,
             .tree = state.explorer.rows(arena) catch &.{},
@@ -1883,6 +1955,15 @@ const Host = struct {
         const spans = application.zig_highlight.document(a, source) catch return null;
         state.syntax_cache.?.spans = spans;
         return spans;
+    }
+
+    pub fn sampleMinimap(id: u64, rows: []application.viewport.MinimapRow, tab_size: usize) bool {
+        const session = &state.workspace.session;
+        const document = session.active orelse return false;
+        if (@intFromEnum(document) != id) return false;
+        const view = session.view(document) catch return false;
+        application.viewport.sampleMinimap(view, rows, tab_size) catch return false;
+        return true;
     }
 
     pub fn viewportFrame(id: u64, visible: ui.VisibleLines, column: usize, arena: std.mem.Allocator) ?application.viewport.Snapshot {

@@ -3,6 +3,48 @@ const workspace = @import("workspace");
 
 pub const max_lines = 1024;
 pub const max_line_bytes = 2048;
+pub const minimap_columns = 120;
+pub const minimap_rows = 480;
+
+pub const MinimapRow = struct {
+    bytes: [minimap_columns * 4]u8 = undefined,
+    len: usize = 0,
+
+    pub fn text(self: *const MinimapRow) []const u8 {
+        return self.bytes[0..self.len];
+    }
+};
+
+/// Sample the current document across its full height in a bounded amount of
+/// work. The editor caches these rows until the document or map size changes.
+pub fn sampleMinimap(view: workspace.lifecycle.View, rows: []MinimapRow, tab_size: usize) !void {
+    const model = view.model;
+    const count = model.lineCount();
+    std.debug.assert(rows.len <= count and rows.len <= minimap_rows);
+    for (rows, 0..) |*row, i| {
+        const range = try model.lineRange(i * count / rows.len);
+        var buffer: [minimap_columns * 4]u8 = undefined;
+        const end = model.scalarBoundary(@min(range.end, range.start + buffer.len), false);
+        const text = buffer[0 .. end - range.start];
+        try model.read(.{ .start = range.start, .end = end }, text);
+        row.len = 0;
+        var column: usize = 0;
+        var scalars = (try std.unicode.Utf8View.init(text)).iterator();
+        while (scalars.nextCodepointSlice()) |scalar| {
+            if (column >= minimap_columns) break;
+            if (scalar[0] == '\t') {
+                const next = @min(minimap_columns, (column / tab_size + 1) * tab_size);
+                @memset(row.bytes[row.len..][0 .. next - column], ' ');
+                row.len += next - column;
+                column = next;
+                continue;
+            }
+            @memcpy(row.bytes[row.len..][0..scalar.len], scalar);
+            row.len += scalar.len;
+            column += 1;
+        }
+    }
+}
 
 pub const Line = struct {
     text: []const u8,
@@ -66,6 +108,29 @@ test "viewport captures only requested rows from a large document" {
     const edited = try capture(frame.allocator(), try session.view(id), 99_980, 1);
     try std.testing.expectEqual(snapshot.version + 1, edited.version);
     try std.testing.expectEqualStrings("other", edited.lines[0].text);
+}
+
+test "minimap sampling follows indentation, UTF-8 scalars and document revisions" {
+    const a = std.testing.allocator;
+    var session = workspace.Session.init(a);
+    defer session.deinit();
+    var root = try workspace.Resource.initCanonical(a, "/viewport");
+    defer root.deinit();
+    try session.openWorkspace(root, null);
+    defer session.closeWorkspace(.workspace_close, .{ .context = &session, .decide = discard }) catch unreachable;
+    var file = try workspace.Resource.initCanonical(a, "/viewport/outline.zig");
+    defer file.deinit();
+    const id = try session.openDocument(file, "  fn\n// نص\n\t42\n");
+    var rows: [4]MinimapRow = undefined;
+    try sampleMinimap(try session.view(id), &rows, 4);
+    try std.testing.expectEqualStrings("  fn", rows[0].text());
+    try std.testing.expectEqualStrings("// نص", rows[1].text());
+    try std.testing.expectEqualStrings("    42", rows[2].text());
+    try std.testing.expectEqualStrings("", rows[3].text());
+    try session.edit(id, &.{.{ .start = 0, .end = 2, .inserted = "" }});
+    try sampleMinimap(try session.view(id), rows[0..2], 4);
+    try std.testing.expectEqualStrings("fn", rows[0].text());
+    try std.testing.expectEqualStrings("    42", rows[1].text());
 }
 
 test "viewport handles empty documents, mixed endings and a UTF-8 clipping edge" {

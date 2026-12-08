@@ -45,7 +45,8 @@ void zigide_install_menu(void (*callback)(const char *)) {
     ], target);
     zigide_add_menu(bar, @"View", @[
         @[@"Explorer", @"explorer"], @[@"Extensions", @"extensions"], @[@"Problems", @"problems"],
-        @[@"Output", @"output"], @[@"Command Palette…", @"commands"], @[@"Settings", @"settings"]
+        @[@"Output", @"output"], @[@"Terminal", @"terminal"],
+        @[@"Command Palette…", @"commands"], @[@"Settings", @"settings"]
     ], target);
     zigide_add_menu(bar, @"Help", @[
         @[@"Welcome and Walkthrough", @"welcome"]

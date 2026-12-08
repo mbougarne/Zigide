@@ -110,6 +110,7 @@ fn buildRelease(ctx: Context, root: []const u8, output: []const u8) !void {
     std.debug.print("Preparing pinned DVUI, AccessKit and SDL3 inputs\n", .{});
     try fetchPackage(ctx, packages, try join(ctx.a, &.{ downloads, "dvui.tar.gz" }), options.dvui_url, options.dvui_hash);
     try fetchPackage(ctx, packages, try join(ctx.a, &.{ downloads, "accesskit.zip" }), accesskit_url, accesskit_hash);
+    try fetchPackage(ctx, packages, try join(ctx.a, &.{ downloads, "libvterm.tar.gz" }), options.vterm_url, options.vterm_hash);
     const sdk = try ctx.run(&.{ "/usr/bin/xcrun", "--sdk", "macosx", "--show-sdk-path" }, .inherit);
     const sdl_source = try prepareSdl(ctx, work, downloads, sdk);
     const prefix = try join(ctx.a, &.{ work, "zig-prefix" });
@@ -230,6 +231,7 @@ fn assemble(ctx: Context, stage: []const u8, work: []const u8, packages: []const
     try createIcon(ctx, stage, work);
     try copyNotices(ctx, stage, try join(ctx.a, &.{ packages, options.dvui_hash }), "DVUI", &dvui_notices);
     try copyNotices(ctx, stage, try join(ctx.a, &.{ packages, accesskit_hash }), "AccessKit", &accesskit_notices);
+    try copyNotices(ctx, stage, try join(ctx.a, &.{ packages, options.vterm_hash }), "libvterm", &.{"LICENSE"});
     try copyNotices(ctx, stage, sdl_source, "SDL3", &.{"LICENSE.txt"});
     try copyNotices(ctx, stage, try zigDistribution(ctx), "Zig", &.{"LICENSE"});
     try relocate(ctx, exe_path, sdl_path);
@@ -378,7 +380,7 @@ fn bundlePaths(ctx: Context, root: []const u8) ![][]const u8 {
     }
     var expected: std.ArrayList([]const u8) = .empty;
     try expected.appendSlice(ctx.a, &.{ exe, sdl, plist, resources ++ "LICENSE", resources ++ "Zigide.icns", contents ++ "_CodeSignature/CodeResources" });
-    for ([_][]const u8{ "DVUI", "AccessKit", "SDL3", "Zig" }, [_][]const []const u8{ &dvui_notices, &accesskit_notices, &.{"LICENSE.txt"}, &.{"LICENSE"} }) |name, files| {
+    for ([_][]const u8{ "DVUI", "AccessKit", "libvterm", "SDL3", "Zig" }, [_][]const []const u8{ &dvui_notices, &accesskit_notices, &.{"LICENSE"}, &.{"LICENSE.txt"}, &.{"LICENSE"} }) |name, files| {
         for (files) |file| try expected.append(ctx.a, try join(ctx.a, &.{ resources ++ "ThirdPartyNotices", name, file }));
     }
     std.mem.sort([]const u8, paths.items, {}, lessThan);

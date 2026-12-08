@@ -27,6 +27,7 @@ override. Use Open JSON to edit the scoped file directly.
 | `editor.tabSize` | Integer | `4` | `1`–`16` | User, workspace |
 | `editor.insertSpaces` | Boolean | `true` | `true`, `false` | User, workspace |
 | `editor.fontSize` | Integer | `14` | `8`–`72` | User |
+| `editor.minimap` | Boolean | `true` | `true` or `false` | User |
 | `editor.wordWrap` | Boolean | `false` | `true`, `false` | User, workspace |
 | `tasks.buildTimeoutSeconds` | Integer | `120` | `0`–`3600`, with `0` disabling the deadline | User, workspace |
 | `workbench.iconTheme` | String | `"minimal"` | `"minimal"` for line icons, `"colorful"` for filled badges | User |

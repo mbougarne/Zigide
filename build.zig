@@ -57,6 +57,7 @@ pub fn build(b: *std.Build) void {
     const native_smoke = b.step("native-shell-smoke", "Run the offscreen native shell lifecycle smoke test");
     const native_benchmark = b.step("preview-native-benchmark", "Record native preview startup, rendering, and memory samples");
     const shaping_test = b.step("native-shaping-test", "Test macOS Arabic layout and rasterization");
+    const terminal_test = b.step("native-terminal-test", "Test the macOS terminal emulator and pseudoterminal");
     const native_sdk = b.option([]const u8, "native-sdk", "macOS SDK path for a deployment-targeted native build");
     if (b.option(bool, "native-shell", "Enable the macOS DVUI build") orelse false) {
         if (target.result.os.tag != .macos or target.result.cpu.arch != .aarch64) @panic("The native shell targets macOS arm64");
@@ -70,6 +71,18 @@ pub fn build(b: *std.Build) void {
             .@"tiny-file-dialogs" = false,
             .@"tree-sitter" = false,
         })) |dvui| {
+            const vterm = b.lazyDependency("libvterm", .{}) orelse return;
+            const terminal = b.createModule(.{ .root_source_file = b.path("src/adapters/macos_terminal.zig"), .target = target, .optimize = optimize, .link_libc = true });
+            terminal.addIncludePath(vterm.path("include"));
+            terminal.addIncludePath(b.path("src/adapters"));
+            if (native_sdk) |sdk| terminal.addSystemIncludePath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "usr/include" }) });
+            terminal.addCSourceFiles(.{
+                .root = vterm.path("src"),
+                .files = &.{ "encoding.c", "keyboard.c", "mouse.c", "parser.c", "pen.c", "screen.c", "state.c", "unicode.c", "vterm.c" },
+                .flags = &.{"-std=c99"},
+            });
+            terminal.addCSourceFile(.{ .file = b.path("src/adapters/terminal_cells.c") });
+            terminal_test.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = terminal })).step);
             const native = b.createModule(.{ .root_source_file = b.path("src/ui/macos/shell.zig"), .target = target, .optimize = optimize, .link_libc = true });
             native.addImport("ui", modules.get("ui").?);
             native.addImport("dvui", dvui.module("dvui_sdl3"));
@@ -87,6 +100,7 @@ pub fn build(b: *std.Build) void {
             const main = b.createModule(.{ .root_source_file = b.path("src/composition/native_main.zig"), .target = target, .optimize = optimize, .strip = if (release_native) true else null });
             for ([_][]const u8{ "application", "adapters", "foundation", "ui" }) |name| main.addImport(name, modules.get(name).?);
             main.addImport("native_shell", native);
+            main.addImport("terminal", terminal);
             main.addImport("project", project_module);
             const exe = b.addExecutable(.{ .name = "zigide-native", .root_module = main });
             exe.headerpad_max_install_names = release_native;
@@ -112,6 +126,7 @@ pub fn build(b: *std.Build) void {
         native_smoke.dependOn(&disabled.step);
         native_benchmark.dependOn(&disabled.step);
         shaping_test.dependOn(&disabled.step);
+        terminal_test.dependOn(&disabled.step);
     }
 
     const release_step = b.step("macos-release", "Build or verify a macOS arm64 preview archive and its integrity files");
@@ -122,6 +137,9 @@ pub fn build(b: *std.Build) void {
         release_options.addOption([]const u8, "zig_version", @import("build.zig.zon").minimum_zig_version);
         release_options.addOption([]const u8, "dvui_url", dvui.url);
         release_options.addOption([]const u8, "dvui_hash", dvui.hash);
+        const vterm = @import("build.zig.zon").dependencies.libvterm;
+        release_options.addOption([]const u8, "vterm_url", vterm.url);
+        release_options.addOption([]const u8, "vterm_hash", vterm.hash);
         const release_tool = b.addExecutable(.{ .name = "zigide-macos-release", .root_module = b.createModule(.{
             .root_source_file = b.path("tools/macos_release.zig"),
             .target = b.graph.host,

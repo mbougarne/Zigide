@@ -3,6 +3,7 @@ const dvui = @import("dvui");
 const ui_mod = @import("ui");
 const ui = ui_mod.shell;
 const editor_ui = @import("editor.zig");
+const terminal_ui = @import("terminal.zig");
 const icons = @import("icons.zig");
 const Icon = icons.Icon;
 const shaping = @import("shaping.zig");
@@ -38,8 +39,16 @@ pub const OutlineView = struct {
     caret: usize = 0,
 };
 
-pub const WorkAction = enum { find, build, language, definition, hover, format, problems, output, references, appearance, toggle_appearance, settings };
-const Panel = enum { problems, output, tasks, references, language };
+pub const WorkAction = enum { find, build, language, definition, hover, format, problems, output, terminal, references, appearance, toggle_appearance, settings };
+const Panel = enum { problems, output, tasks, terminal, references, language };
+pub const TerminalInfo = struct {
+    open: bool,
+    running: bool,
+    rows: usize,
+    history: usize,
+    status: []const u8,
+    shell: []const u8,
+};
 const Sidebar = enum { explorer, search, extensions };
 const EditorPage = enum { document, welcome, settings, shortcuts };
 const MenuAction = enum {
@@ -54,6 +63,7 @@ const MenuAction = enum {
     extensions,
     problems,
     output,
+    terminal,
     commands,
     settings,
     welcome,
@@ -100,6 +110,7 @@ const SettingRow = struct {
 const setting_rows = [_]SettingRow{
     .{ .category = .editor, .title = "Font Size", .detail = "Editor font size in points.", .control = .{ .config = .font_size } },
     .{ .category = .editor, .title = "Tab Size", .detail = "Number of columns in one indentation step.", .control = .{ .config = .tab_size } },
+    .{ .category = .editor, .title = "Minimap", .detail = "Show a clickable overview of the document beside the editor.", .control = .{ .config = .minimap } },
     .{ .category = .editor, .title = "Insert Spaces", .detail = "Insert spaces when Tab is pressed.", .control = .{ .config = .insert_spaces } },
     .{ .category = .editor, .title = "Word Wrap", .detail = "Wrap long lines at the editor width.", .control = .{ .planned = "editor.wordWrap" } },
     .{ .category = .editor, .title = "Indent Guides", .detail = "Draw a vertical guide at each indentation step.", .control = .{ .planned = "editor.indentGuides" } },
@@ -230,6 +241,7 @@ pub const ExtensionRow = struct {
 };
 
 pub const Model = struct {
+    minimap: bool = true,
     workspace: ?[]const u8 = null,
     workspace_path: ?[]const u8 = null,
     files: []const File = &.{},
@@ -334,6 +346,7 @@ pub fn App(comptime Host: type) type {
         var palette_pending: ?struct { command: ui_mod.palette.Command, presented: bool = false } = null;
         var palette_message: ?[]const u8 = null;
         var panel: Panel = .output;
+        var terminal_view: terminal_ui.State = .{};
         var sidebar: Sidebar = .explorer;
         var welcome_open = false;
         var shortcuts_open = false;
@@ -514,6 +527,10 @@ pub fn App(comptime Host: type) type {
                 .extensions => showSidebar(.extensions, false),
                 .problems => showPanel(.problems),
                 .output => showPanel(.output),
+                .terminal => {
+                    Host.startTerminal();
+                    showPanel(.terminal);
+                },
                 .commands => openPalette(.commands),
                 .settings => openSettings(),
                 .welcome => openWelcome(),
@@ -676,6 +693,10 @@ pub fn App(comptime Host: type) type {
                         showPanel(.output);
                         move_focus = true;
                     },
+                    .terminal => {
+                        Host.startTerminal();
+                        showPanel(.terminal);
+                    },
                     .appearance => openAppearance(),
                     .settings => openSettings(),
                     .toggle_appearance => {
@@ -721,7 +742,7 @@ pub fn App(comptime Host: type) type {
             }
             try Host.previewDrawn();
             // Wake periodically for watch and recovery results even without input.
-            const poll_us: i32 = if (Host.extensionPollFast()) 8_000 else 120_000;
+            const poll_us: i32 = if (Host.extensionPollFast()) 8_000 else if (Host.terminalActive() and focus.panel_visible and panel == .terminal) 20_000 else 120_000;
             dvui.animation(win.data().id, "shell-poll", .{ .start_time = poll_us, .end_time = poll_us + 1 });
             if (Host.smoke()) dvui.refresh(null, @src(), null);
             return .ok;
@@ -729,6 +750,22 @@ pub fn App(comptime Host: type) type {
 
         fn smokeFrame(window: *c.SDL_Window) !void {
             switch (frames) {
+                1, 2 => return,
+                3 => {
+                    const map = editor.minimap.smoke_bounds;
+                    if (editor.minimap.smoke_scrollbar_x < map.x + map.w) return error.SmokeScrollbarDidNotFollowMinimap;
+                    try smokeClick(.{ .x = map.x, .y = map.y + map.h * 0.8, .w = map.w, .h = map.h * 0.1 });
+                    return;
+                },
+                4 => {
+                    if (editor.scroll.viewport.y < 100 or (Host.cursor() orelse return error.SmokeMissingDocument).line != 0)
+                        return error.SmokeMinimapDidNotScroll;
+                    editor.scroll.scrollToOffset(.vertical, 0);
+                    return;
+                },
+                else => {},
+            }
+            switch (frames - 4) {
                 1 => {
                     _ = c.SDL_SetWindowSize(window, 680, 450);
                     focus.advance(false);
@@ -940,7 +977,7 @@ pub fn App(comptime Host: type) type {
             };
             const drawer = layout.inspector != null and viewport.w < ui.inspector_breakpoint;
             try drawEditor(model, window, layout.editor, !prompted and !palette_open and !new_file_open and appearance_preview == null and !drawer);
-            if (layout.panel) |rect| drawPanel(model, window, rect);
+            if (layout.panel) |rect| drawPanel(model, window, rect, !prompted and !palette_open and !new_file_open and appearance_preview == null);
             drawStatus(model, layout.status);
             if (layout.inspector) |rect| drawInspector(model, rect, drawer);
             if (model.reload_prompt) {
@@ -1811,7 +1848,8 @@ pub fn App(comptime Host: type) type {
                 defer body.deinit();
                 var font = dvui.Font.theme(.mono);
                 font.size = model.font_size;
-                const editor_id = try editor_ui.draw(Host, &editor, current, model.line_count, font, model.tab_size, is_zig, allow_input, model.language.hover);
+                const map_language: ?editor_ui.MinimapLanguage = if (!model.minimap) null else if (is_zig) .zig else if (std.ascii.endsWithIgnoreCase(model.active_path, ".md") or std.ascii.endsWithIgnoreCase(model.active_path, ".markdown")) .markdown else .text;
+                const editor_id = try editor_ui.draw(Host, &editor, current, model.line_count, font, model.tab_size, is_zig, allow_input, map_language, model.language.hover);
                 if (find_open and find_needs_focus and find_field != null and allow_input) {
                     find_needs_focus = false;
                     focus.region = .editor;
@@ -2118,7 +2156,7 @@ pub fn App(comptime Host: type) type {
             return tab.clicked();
         }
 
-        fn drawPanel(model: Model, window: *c.SDL_Window, rect: ui.Rect) void {
+        fn drawPanel(model: Model, window: *c.SDL_Window, rect: ui.Rect, allow_input: bool) void {
             if (viewed_workspace != model.workspace_generation) {
                 viewed_workspace = model.workspace_generation;
                 show_task_stream = false;
@@ -2133,6 +2171,7 @@ pub fn App(comptime Host: type) type {
                 .problems = if (model.problem_count == 0) "Problems" else format("Problems {d}", .{model.problem_count}),
                 .output = "Output",
                 .tasks = "Tasks",
+                .terminal = "Terminal",
                 .references = "References",
                 .language = "Language Server",
             });
@@ -2203,6 +2242,21 @@ pub fn App(comptime Host: type) type {
                 if (model.build_running and workbenchIcon(@src(), "Stop Zig Task", .stop, 3, theme.colors.panel, null)) Host.cancelBuild();
                 if (Host.hasFinishedTasks() and workbenchIcon(@src(), "Clear Finished Runs", .trash, 3, theme.colors.panel, null)) Host.clearFinishedTasks();
             }
+            if (panel == .terminal and model.workspace != null) {
+                const info = Host.terminalInfo();
+                if (info.open) {
+                    statusLabel(@src(), if (rect.w >= 840) format("{s} · {s}", .{ info.shell, model.workspace.? }) else info.shell);
+                }
+                if (info.open and !Host.terminalActive() and workbenchIcon(@src(), "Restart Terminal", .plus, 3, theme.colors.panel, null)) {
+                    Host.startTerminal();
+                    terminal_view.scrollback = 0;
+                    move_focus = true;
+                }
+                if (info.open and workbenchIcon(@src(), "Close Terminal Session", .trash, 3, theme.colors.panel, null)) {
+                    Host.closeTerminal();
+                    terminal_view.scrollback = 0;
+                }
+            }
             if (panel == .output) compactDropdown(@src(), "Output channel", &.{ "Task", "ZLS", "Extensions", "Application" }, &output_choice, 3, .standard);
             if (workbenchIcon(@src(), if (panel_maximized) "Restore Panel Size" else "Maximize Panel", if (panel_maximized) .restore else .maximize, 3, theme.colors.panel, null)) {
                 panel_maximized = !panel_maximized;
@@ -2239,6 +2293,9 @@ pub fn App(comptime Host: type) type {
                 .problems => drawProblems(model),
                 .output => drawOutput(model),
                 .tasks => drawTasks(model, rect.w),
+                .terminal => if (model.workspace != null) {
+                    if (terminal_ui.draw(Host, &terminal_view, theme.task_console.get(displayed_appearance), allow_input)) |id| anchors.set(.panel, id);
+                } else label("Open a workspace to start a terminal."),
                 .references => drawReferences(model.language),
                 .language => drawLanguage(model, window),
             }
@@ -2599,6 +2656,7 @@ pub fn App(comptime Host: type) type {
             panel = target;
             focus.panel_visible = true;
             focus.region = .panel;
+            if (target == .terminal) move_focus = true;
             dvui.refresh(null, @src(), null);
         }
 

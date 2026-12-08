@@ -2,7 +2,7 @@ const std = @import("std");
 const foundation = @import("foundation");
 const json = @import("json.zig");
 
-pub const Key = enum { tab_size, insert_spaces, font_size, word_wrap, build_timeout_seconds, file_icon_theme, inlay_hints };
+pub const Key = enum { tab_size, insert_spaces, font_size, word_wrap, build_timeout_seconds, file_icon_theme, inlay_hints, minimap };
 pub const Layer = enum { user, workspace };
 pub const Source = enum { default, user, workspace };
 pub const FileIconTheme = enum { minimal, colorful };
@@ -28,6 +28,7 @@ pub const descriptors: std.EnumArray(Key, Descriptor) = .init(.{
     .insert_spaces = .{ .name = "editor.insertSpaces", .default = .{ .boolean = true }, .scope = .workspace },
     .font_size = .{ .name = "editor.fontSize", .default = .{ .integer = 14 }, .scope = .user, .range = .{ .min = 8, .max = 72 } },
     .inlay_hints = .{ .name = "editor.inlayHints", .default = .{ .boolean = false }, .scope = .user },
+    .minimap = .{ .name = "editor.minimap", .default = .{ .boolean = true }, .scope = .user },
     .word_wrap = .{ .name = "editor.wordWrap", .default = .{ .boolean = false }, .scope = .workspace },
     .file_icon_theme = .{ .name = "workbench.iconTheme", .default = .{ .file_icon_theme = .minimal }, .scope = .user },
     .build_timeout_seconds = .{ .name = "tasks.buildTimeoutSeconds", .default = .{ .integer = 120 }, .scope = .workspace, .range = .{ .min = 0, .max = 3600 } },

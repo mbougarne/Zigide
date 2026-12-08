@@ -3926,6 +3926,119 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "a305f7ca-6456-42c0-ac63-aa26c7e97827",
+      "timestamp": "2026-12-08T13:35:28Z",
+      "kind": "zig-workbench-terminal-minimap",
+      "summary": "Adds a workspace PTY terminal and a navigable editor minimap, with native Arabic and process lifecycle verification.",
+      "intentTags": [
+        "Zig",
+        "terminal",
+        "minimap",
+        "DVUI",
+        "Arabic",
+        "macOS"
+      ],
+      "conversation": "conversations/2026-12-08-13-35-28-a305f7ca-6456-42c0-ac63-aa26c7e97827.md",
+      "research": "researches/2026-12-08-13-35-28-a305f7ca-6456-42c0-ac63-aa26c7e97827.md",
+      "commands": "commands/2026-12-08-13-35-28-a305f7ca-6456-42c0-ac63-aa26c7e97827.md",
+      "artifacts": [
+        "build.zig",
+        "build.zig.zon",
+        "src/adapters/macos_terminal.zig",
+        "src/adapters/terminal_cells.c",
+        "src/application/viewport.zig",
+        "src/composition/native_main.zig",
+        "src/ui/macos/editor.zig",
+        "src/ui/macos/terminal.zig",
+        "src/ui/macos/shell.zig",
+        "tools/macos_release.zig",
+        "docs/user-guide.md"
+      ],
+      "decisions": [
+        "Pin and statically link libvterm for VT emulation",
+        "Keep the terminal session separate from structured Zig tasks",
+        "Sample and cache document columns for the minimap"
+      ],
+      "verification": [
+        "Built, tested and ran the Arabic fixture inside the native terminal",
+        "Verified paste, Git, less, Ctrl+C, scrollback, PTY resize and shell and foreground process cleanup",
+        "Verified the native minimap click scrolls without moving the caret",
+        "Ran native and repository verification and real ZLS preflight"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
+    },
+    {
+      "id": "161bc7fc-2811-47b7-8d33-683d652fbaeb",
+      "timestamp": "2026-12-08T14:04:30Z",
+      "kind": "zig-workbench-visual-refinement",
+      "summary": "Uses miniature text and syntax colors in the minimap and preserves ANSI terminal rendition and cursor shape.",
+      "intentTags": [
+        "Zig",
+        "terminal",
+        "minimap",
+        "visual comparison",
+        "Arabic"
+      ],
+      "artifacts": [
+        "src/application/viewport.zig",
+        "src/ui/macos/editor.zig",
+        "src/ui/macos/shaping.zig",
+        "src/ui/macos/terminal.zig",
+        "src/adapters/macos_terminal.zig"
+      ],
+      "decisions": [
+        "Use photographed behavior as a comparison for the native workbench",
+        "Render the login shell’s existing prompt and verify it with a temporary styled prompt"
+      ],
+      "verification": [
+        "Observed colored zsh prompt, block cursor and directory colors in the native Mac app",
+        "Observed miniature Markdown text and a viewport indicator",
+        "Passed native application smoke, shaping tests and ANSI rendition regression test",
+        "Single native performance sample measured 13.1 ms p95 edit and 11.3 ms p95 scroll"
+      ],
+      "conversation": "conversations/2026-12-08-14-04-30-161bc7fc-2811-47b7-8d33-683d652fbaeb.md",
+      "research": "researches/2026-12-08-14-04-30-161bc7fc-2811-47b7-8d33-683d652fbaeb.md",
+      "commands": "commands/2026-12-08-14-04-30-161bc7fc-2811-47b7-8d33-683d652fbaeb.md",
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
+    },
+    {
+      "id": "7a1d4313-7829-4b7c-a0f6-e716443600a2",
+      "timestamp": "2026-12-08T14:15:56Z",
+      "kind": "zig-workbench-minimap-scrollbar-placement",
+      "summary": "Removes the minimap border and places the document scrollbar after it at the far right.",
+      "intentTags": [
+        "Zig",
+        "DVUI",
+        "minimap",
+        "scrollbar"
+      ],
+      "artifacts": [
+        "src/ui/macos/editor.zig",
+        "src/ui/macos/shell.zig"
+      ],
+      "decisions": [
+        "Interpret left as relative to the scrollbar based on the supplied comparison",
+        "Reuse the native DVUI scrollbar with the existing editor scroll state"
+      ],
+      "verification": [
+        "Passed native shell smoke with the scrollbar to the right of the minimap and minimap click scrolling",
+        "Passed native terminal and shaping tests"
+      ],
+      "conversation": "conversations/2026-12-08-14-15-56-7a1d4313-7829-4b7c-a0f6-e716443600a2.md",
+      "research": "researches/2026-12-08-14-15-56-7a1d4313-7829-4b7c-a0f6-e716443600a2.md",
+      "commands": "commands/2026-12-08-14-15-56-7a1d4313-7829-4b7c-a0f6-e716443600a2.md",
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }
