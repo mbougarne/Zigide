@@ -70,24 +70,31 @@ pub const Workbench = struct {
         self.quick_open.invalidateSearch();
     }
 
-    pub fn beginBuild(self: *Workbench, root: []const u8, has_unsaved_files: bool, timeout_seconds: u16, task: adapters.LocalBuild.Task) void {
-        self.prepareBuild(root, has_unsaved_files, timeout_seconds, false, task);
+    pub fn beginBuild(self: *Workbench, root: []const u8, has_unsaved_files: bool, timeout_seconds: u16, task: adapters.LocalBuild.Task, compiler: anyerror![]const u8) void {
+        self.prepareBuild(root, has_unsaved_files, timeout_seconds, false, task, compiler);
     }
 
-    pub fn beginExtensionBuild(self: *Workbench, root: []const u8, has_unsaved_files: bool, timeout_seconds: u16) void {
-        self.prepareBuild(root, has_unsaved_files, timeout_seconds, true, .build);
+    pub fn beginExtensionBuild(self: *Workbench, root: []const u8, has_unsaved_files: bool, timeout_seconds: u16, compiler: anyerror![]const u8) void {
+        self.prepareBuild(root, has_unsaved_files, timeout_seconds, true, .build, compiler);
     }
 
-    fn prepareBuild(self: *Workbench, root: []const u8, has_unsaved_files: bool, timeout_seconds: u16, ask: bool, task: adapters.LocalBuild.Task) void {
+    fn prepareBuild(self: *Workbench, root: []const u8, has_unsaved_files: bool, timeout_seconds: u16, ask: bool, task: adapters.LocalBuild.Task, compiler: anyerror![]const u8) void {
         if (self.build.child != null or self.approval) return;
         self.build_failure = null;
         self.requested_task = task;
         self.build_timeout_seconds = timeout_seconds;
-        if (self.executable == null) {
-            self.executable = adapters.LocalBuild.findZig(self.allocator, self.io, self.environment) catch |err| {
+        const detected = compiler catch |err| {
+            self.build_failure = err;
+            return;
+        };
+        if (self.executable == null or !std.mem.eql(u8, self.executable.?, detected)) {
+            const replacement = self.allocator.dupe(u8, detected) catch |err| {
                 self.build_failure = err;
                 return;
             };
+            if (self.executable) |old| self.allocator.free(old);
+            self.executable = replacement;
+            self.trusted = null;
         }
         if (loop.relativePath(root, self.executable.?) != null) {
             self.build_failure = error.ExecutableInsideWorkspace;
@@ -226,6 +233,10 @@ pub const Workbench = struct {
     pub fn buildStatus(self: *const Workbench, a: std.mem.Allocator) []const u8 {
         if (self.build_failure) |err| return switch (err) {
             error.ZigNotFound, error.BuildExecutableMissing => "Zig executable not found.",
+            error.ToolchainChecking => "Checking Zig. Try again when it is ready.",
+            error.ToolchainMissing => "Zig is missing. Choose it in Toolchain Settings.",
+            error.ToolchainIncompatible => "Use Zig 0.16.0. Change the executable in Toolchain Settings.",
+            error.ToolchainUnusable => "Zig could not be verified. Choose a runnable executable outside the workspace.",
             error.ExecutableInsideWorkspace => "Use a Zig executable installed outside the workspace.",
             error.NoBuildFile => "The workspace needs a regular build.zig file.",
             error.InvalidBuildDirectory, error.WorkspaceMoved => "The build directory moved or is unavailable. Reopen the workspace.",

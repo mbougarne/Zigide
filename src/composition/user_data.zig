@@ -6,7 +6,7 @@ const profile_subdirectory = "Library" ++ std.fs.path.sep_str ++ "Application Su
 home: []const u8,
 directory: []const u8,
 
-pub const Entry = enum { settings, keybindings, recovery, extensions };
+pub const Entry = enum { settings, keybindings, recovery, extensions, toolchain };
 
 pub fn resolve(allocator: std.mem.Allocator, home: ?[]const u8) !?UserData {
     const home_path = home orelse return null;
@@ -48,6 +48,7 @@ pub fn path(self: UserData, allocator: std.mem.Allocator, entry: Entry) ![]const
         .keybindings => "keybindings.json",
         .recovery => "Recovery",
         .extensions => "Extensions",
+        .toolchain => "toolchain.json",
     };
     return std.fs.path.join(allocator, &.{ self.directory, name });
 }

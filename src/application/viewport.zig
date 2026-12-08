@@ -1,6 +1,17 @@
 const std = @import("std");
 const workspace = @import("workspace");
 
+pub const Source = workspace.lifecycle.View;
+
+/// Byte ranges share the source line number across soft continuations.
+pub const Segment = struct {
+    number: usize,
+    start: usize,
+    end: usize,
+    first: bool = true,
+    last: bool = true,
+};
+
 pub const max_lines = 1024;
 pub const max_line_bytes = 2048;
 pub const minimap_columns = 120;
@@ -51,6 +62,13 @@ pub const Line = struct {
     clipped: bool,
     start: usize,
     end: usize,
+    number: usize,
+    first_segment: bool = true,
+    last_segment: bool = true,
+
+    pub fn contains(self: Line, byte: usize) bool {
+        return self.start <= byte and (byte < self.end or (self.last_segment and byte == self.end));
+    }
 };
 
 /// A frame-owned view of a single document version. The supplied arena owns
@@ -76,9 +94,29 @@ pub fn captureColumns(arena: std.mem.Allocator, view: workspace.lifecycle.View, 
         const end = model.scalarBoundary(@min(range.end, start + max_line_bytes), false);
         const bytes = try arena.alloc(u8, end - start);
         try model.read(.{ .start = start, .end = end }, bytes);
-        line.* = .{ .text = bytes, .clipped = end != range.end, .start = start, .end = end };
+        line.* = .{ .text = bytes, .clipped = end != range.end, .start = start, .end = end, .number = index };
     }
     return .{ .version = model.version, .first = first, .lines = lines };
+}
+
+pub fn captureWrapped(arena: std.mem.Allocator, view: Source, segments: []const Segment, first: usize, count: usize) !Snapshot {
+    const start_row = @min(first, segments.len);
+    const length = @min(count, max_lines, segments.len - start_row);
+    const lines = try arena.alloc(Line, length);
+    for (lines, segments[start_row..][0..length]) |*line, row| {
+        const bytes = try arena.alloc(u8, row.end - row.start);
+        try view.model.read(.{ .start = row.start, .end = row.end }, bytes);
+        line.* = .{
+            .text = bytes,
+            .clipped = false,
+            .start = row.start,
+            .end = row.end,
+            .number = row.number,
+            .first_segment = row.first,
+            .last_segment = row.last,
+        };
+    }
+    return .{ .version = view.model.version, .first = start_row, .lines = lines };
 }
 
 test "viewport captures only requested rows from a large document" {

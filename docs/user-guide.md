@@ -21,6 +21,18 @@ The editor prompts on close when there are unsaved changes. If a file changed
 on disk, keep a separate copy of it before deciding whether to reload or
 overwrite it. See the [file conflict rules](safe-file-io.md#conflicts-failure-context-and-recovery).
 
+## Configure Zig and ZLS
+
+Open **Settings → Toolchain** under **User**. Zigide searches the launch
+PATH, then the usual Homebrew and local binary directories. The settings
+show the version of each executable and whether it is ready. For this
+preview use Zig 0.16.0 and ZLS 0.16.0.
+
+Use **Choose…** to save either executable for future launches, **Use Automatic**
+to clear its saved path, and **Recheck** after installing or replacing a tool.
+Builds use the verified Zig executable. Starting ZLS also requires a verified
+ZLS executable.
+
 ## Build and fix a problem
 
 Press Command-B or choose **Run Zig Build** from the Command Palette. On the
@@ -51,13 +63,15 @@ the panel keeps it running, and closing the workspace ends it.
 
 Click or drag the minimap to scroll through the active document. With the
 minimap focused, use the arrow keys, Page Up, Page Down, Home, or End. The
-**Minimap** setting under **Editor** controls its visibility.
+**Minimap** setting under **Editor** controls its visibility. Enable **Word
+Wrap** in the same section to fit long lines to the editor width. Saving,
+search, and diagnostics still use the original source lines.
 
 ## Use ZLS
 
 Click **ZLS stopped** in the status bar or choose **Show Language Server**
-from the Command Palette. In a trusted workspace, use **Choose ZLS…** if you
-need to point Zigide to the ZLS 0.16.0 executable. Click **Start ZLS** and
+from the Command Palette. Use **Toolchain Settings** to review both executables.
+In a trusted workspace, click **Start ZLS** and
 wait for **ZLS ready**. ZLS may evaluate the workspace build configuration.
 
 For a trusted workspace, the native executable can open a specific file and

@@ -400,6 +400,10 @@ pub fn build(b: *std.Build) void {
         .root_module = b.createModule(.{ .root_source_file = b.path("src/composition/user_data.zig"), .target = target, .optimize = optimize }),
     });
     test_step.dependOn(&b.addRunArtifact(user_data_tests).step);
+    const toolchain = b.createModule(.{ .root_source_file = b.path("src/composition/toolchain.zig"), .target = target, .optimize = optimize });
+    for ([_][]const u8{ "application", "adapters" }) |name| toolchain.addImport(name, modules.get(name).?);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = toolchain })).step);
+
     test_step.dependOn(&run_tests.step);
     test_step.dependOn(&run_file_io_tests.step);
     test_step.dependOn(&run_unit_tests.step);
