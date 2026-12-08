@@ -910,6 +910,12 @@ const Host = struct {
             return;
         }
         state.syncLanguage() catch |err| state.lsp.reportSyncFailure(err);
+        const session = &state.workspace.session;
+        const active_view = if (session.active) |id| session.view(id) catch null else null;
+        if (active_view) |active|
+            state.lsp.highlightDocument(@intFromEnum(active.id), active.model.version)
+        else
+            state.lsp.highlightDocument(null, 0);
         state.receiveLanguage();
         state.lsp.tick();
         if (state.previous_lsp_phase != state.lsp.phase) {
@@ -1798,6 +1804,10 @@ const Host = struct {
             else
                 "",
         };
+    }
+
+    pub fn semanticHighlights(id: u64, version: u64) []const application.zig_highlight.Span {
+        return state.lsp.semanticHighlights(id, version) orelse &.{};
     }
 
     pub fn syntaxHighlights(id: u64) ?[]const application.zig_highlight.Span {

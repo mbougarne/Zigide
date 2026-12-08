@@ -89,6 +89,7 @@ pub fn main(init: std.process.Init) !void {
     try waitPhase(&client, .ready);
     try verifyFeatures(&client, file_arena.allocator(), fixture, root, arabic);
     try verifyDiagnostics(&client, file_arena.allocator(), arabic);
+    try verifySemanticHighlighting(&client, file_arena.allocator(), workspace, root);
     const old_pid = client.pipe.?.child.id.?;
     measured = std.Io.Clock.awake.now(io).nanoseconds;
     try std.posix.kill(old_pid, .KILL);
@@ -279,4 +280,61 @@ fn verifyFeatures(client: *Client, a: std.mem.Allocator, fixture: std.Io.Dir, ro
     try rendered.appendSlice(a, document.bytes[cursor..]);
     if (!std.mem.eql(u8, rendered.items, "const arabic = @import(\"نص.zig\");\npub const message = arabic.message;\n")) return error.InvalidArabicFormatting;
     std.debug.print("ZLS features PASS: Arabic hover, definition, references, completion, formatting, and workspace symbols; superseded hover, stale completion, and empty results\n", .{});
+}
+
+fn verifySemanticHighlighting(client: *Client, a: std.mem.Allocator, fixture: std.Io.Dir, root: []const u8) !void {
+    const path = try std.fs.path.join(a, &.{ root, "src", "semantic.zig" });
+    const source =
+        \\const std = @import("std");
+        \\const Sample = struct { value: usize };
+        \\pub fn @"تحية"(count: usize) !std.ArrayList(Sample) {
+        \\    if (count == 0) return error.MissingField;
+        \\    return .empty; // تعليق
+        \\}
+    ;
+    try fixture.writeFile(client.io, .{ .sub_path = "src/semantic.zig", .data = source });
+    var doc: Client.Document = .{ .id = 55, .path = path, .version = 1, .saved = 1, .bytes = source };
+    try client.sync(doc);
+    client.highlightDocument(doc.id, doc.version);
+    const reference = std.mem.indexOf(u8, doc.bytes, "ArrayList") orelse unreachable;
+    try client.query(.{ .feature = .hover, .document = doc, .caret = reference });
+    if (try waitResult(client) != .hover) return error.MissingSemanticFixtureHover;
+    try expectSemanticRoles(client, doc);
+    if (client.outcome != .result or client.outcome.result != .hover) return error.SemanticRequestDisplacedHover;
+
+    doc.version += 1;
+    doc.bytes = "// إضافة 😀\n" ++ source;
+    try client.sync(doc);
+    if (client.semanticHighlights(doc.id, doc.version - 1) != null or client.semanticHighlights(doc.id, doc.version) != null)
+        return error.StaleSemanticHighlight;
+    client.highlightDocument(doc.id, doc.version);
+    try expectSemanticRoles(client, doc);
+    client.highlightDocument(null, 0);
+    if (client.semanticHighlights(doc.id, doc.version) != null) return error.ClosedSemanticHighlight;
+    std.debug.print("ZLS semantic highlighting PASS: resolved types, parameters and errors, Arabic source, fresh revision and independent hover\n", .{});
+}
+
+fn expectSemanticRoles(client: *Client, doc: Client.Document) !void {
+    const spans = for (0..1000) |_| {
+        client.tick();
+        if (client.phase != .ready) return client.failure orelse error.SemanticConnectionLost;
+        if (client.semanticHighlights(doc.id, doc.version)) |result| break result;
+        try std.Io.sleep(client.io, .fromMilliseconds(5), .awake);
+    } else return error.SemanticHighlightDeadline;
+
+    const expected = .{
+        .{ "Sample", .type_name },
+        .{ "ArrayList", .type_name },
+        .{ "count", .parameter },
+        .{ "MissingField", .type_name },
+    };
+    inline for (expected) |pair| {
+        const found = for (spans) |span| {
+            if (span.kind == pair[1] and std.mem.eql(u8, doc.bytes[span.start..span.end], pair[0])) break true;
+        } else false;
+        if (!found) {
+            std.debug.print("ZLS did not classify {s} as {s}\n", .{ pair[0], @tagName(pair[1]) });
+            return error.MissingSemanticRole;
+        }
+    }
 }

@@ -259,27 +259,8 @@ pub fn span(bytes: []const u8, encoding: wire.Encoding, value: wire.Range) !Span
 }
 
 fn offset(bytes: []const u8, encoding: wire.Encoding, target: wire.Position) !usize {
-    var at: wire.Position = .{};
-    var index: usize = 0;
-    while (index < bytes.len) {
-        if (at.line == target.line and at.character == target.character) return index;
-        if (wire.before(target, at)) return invalid;
-        if (bytes[index] == '\n' or bytes[index] == '\r') {
-            if (at.line == target.line) return invalid;
-            if (bytes[index] == '\r' and index + 1 < bytes.len and bytes[index + 1] == '\n') index += 1;
-            index += 1;
-            at.line += 1;
-            at.character = 0;
-            continue;
-        }
-        const width = try std.unicode.utf8ByteSequenceLength(bytes[index]);
-        if (index + width > bytes.len) return invalid;
-        const scalar = try std.unicode.utf8Decode(bytes[index..][0..width]);
-        at.character += if (encoding == .utf8) width else if (scalar > 0xffff) @as(u31, 2) else 1;
-        index += width;
-    }
-    if (at.line == target.line and at.character == target.character) return index;
-    return invalid;
+    var cursor: wire.ByteCursor = .{};
+    return cursor.advance(bytes, encoding, target) catch invalid;
 }
 
 test "completion converts UTF-16 ranges, includes additional edits, and ignores snippets" {
