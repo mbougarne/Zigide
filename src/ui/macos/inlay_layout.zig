@@ -19,11 +19,14 @@ pub const Display = struct {
             try text.appendSlice(a, source[at..hint.offset]);
             at = hint.offset;
             const begin = text.items.len;
-            if (bidi) try text.appendSlice(a, "\u{2068}");
+            // Keep each hint isolated and mark its boundaries LTR. This
+            // separates preceding RTL source from following punctuation and
+            // numbers, whose direction otherwise depends on that source.
+            if (bidi) try text.appendSlice(a, "\u{200e}\u{2068}");
             if (hint.padding_left) try text.append(a, ' ');
             try text.appendSlice(a, hint.label);
             if (hint.padding_right) try text.append(a, ' ');
-            if (bidi) try text.appendSlice(a, "\u{2069}");
+            if (bidi) try text.appendSlice(a, "\u{2069}\u{200e}");
             try inserts.append(a, .{ .offset = at, .display = .{ .start = begin, .end = text.items.len } });
         }
         try text.appendSlice(a, source[at..]);
