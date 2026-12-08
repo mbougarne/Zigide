@@ -358,9 +358,9 @@ test "clicking a shaped hint returns its source boundary on a mixed Arabic row" 
     }, true);
     const line = try Line.source(text.bytes, 18);
     defer line.deinit();
-    const insertion = text.insertions[0].display;
     // Measure interior glyphs. The isolate boundary itself can have two valid caret positions.
-    const boxes = try line.boxes(arena.allocator(), insertion.start + "\u{2068}: ".len, insertion.end - "8\u{2069}".len);
+    const letters = std.mem.indexOf(u8, text.bytes, "[]const").?;
+    const boxes = try line.boxes(arena.allocator(), letters, letters + "[]const".len);
     var hits: usize = 0;
     for (boxes) |box| {
         if (box.right - box.left < 1) continue;
@@ -368,4 +368,26 @@ test "clicking a shaped hint returns its source boundary on a mixed Arabic row" 
         hits += 1;
     }
     try std.testing.expect(hits != 0);
+}
+
+test "Arabic string arguments stay before the next parameter hint and number" {
+    const layout = @import("inlay_layout.zig");
+    const source = "greet(\"أهلًا 😀\", 42);";
+    const first = std.mem.indexOfScalar(u8, source, '"').?;
+    const second = std.mem.indexOf(u8, source, "42").?;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const display = try layout.Display.create(arena.allocator(), source, &.{
+        .{ .offset = first, .label = "first:", .padding_right = true },
+        .{ .offset = second, .label = "second:", .padding_right = true },
+    }, true);
+    const line = try Line.source(display.bytes, 18);
+    defer line.deinit();
+    const marker = std.mem.indexOf(u8, display.bytes, "second:").?;
+    const hint_middle = line.caret(marker + "sec".len);
+    const number_middle = line.caret(display.toDisplay(second, true) + 1);
+    const string_end = std.mem.lastIndexOfScalar(u8, source, '"').?;
+    const punctuation = line.caret(display.toDisplay(string_end + 1, true));
+    try std.testing.expect(punctuation < hint_middle);
+    try std.testing.expect(hint_middle < number_middle);
 }

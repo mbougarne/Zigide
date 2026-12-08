@@ -722,13 +722,53 @@ const State = struct {
 
 var state: State = undefined;
 
+const WorkspaceLaunch = struct {
+    folder: []const u8,
+    file: ?[]const u8 = null,
+    start_zls: bool = false,
+
+    fn parse(args: []const [:0]const u8) !WorkspaceLaunch {
+        if (args.len < 2 or args[1].len == 0 or std.mem.startsWith(u8, args[1], "--")) return error.InvalidWorkspaceLaunch;
+        var result: WorkspaceLaunch = .{ .folder = args[1] };
+        var index: usize = 2;
+        while (index < args.len) : (index += 1) {
+            const flag = args[index];
+            if (std.mem.eql(u8, flag, "--file") and result.file == null) {
+                index += 1;
+                if (index == args.len or args[index].len == 0 or std.mem.startsWith(u8, args[index], "--"))
+                    return error.InvalidWorkspaceLaunch;
+                result.file = args[index];
+            } else if (std.mem.eql(u8, flag, "--start-zls") and !result.start_zls) {
+                result.start_zls = true;
+            } else {
+                return error.InvalidWorkspaceLaunch;
+            }
+        }
+        return result;
+    }
+
+    fn open(self: WorkspaceLaunch) void {
+        state.openFolder(self.folder) catch return state.setFailure(.resources);
+        if (self.file) |file| {
+            _ = state.workspace.openTreeFile(state.tree_files.port(), file) catch return state.setFailure(.explorer);
+        }
+        if (self.start_zls) Host.startLanguage();
+    }
+};
+
 pub fn main(init: std.process.Init) !u8 {
     const launched_at = if (@import("project").release_native) 0 else std.Io.Clock.awake.now(init.io).nanoseconds;
     const args = init.minimal.args.toSlice(init.arena.allocator()) catch return shell.launchError("Close other apps to free memory, then open Zigide again.");
     const smoke_mode = !@import("project").release_native and args.len == 2 and std.mem.eql(u8, args[1], "--smoke");
     const preview_mode = !@import("project").release_native and args.len == 2 and std.mem.eql(u8, args[1], "--preview-benchmark");
-    const folder_mode = args.len == 3 and std.mem.eql(u8, args[1], "--workspace");
-    if (args.len > 2 and !folder_mode) return shell.launchError("Open Zigide with one file or use --workspace with one folder.");
+    const usage = "Open one file or use --workspace <folder> [--file <relative file>] [--start-zls].";
+    const workspace = if (args.len > 1 and std.mem.eql(u8, args[1], "--workspace"))
+        WorkspaceLaunch.parse(args[1..]) catch return shell.launchError(usage)
+    else
+        null;
+    if (workspace == null and args.len > 1 and !smoke_mode and !preview_mode and
+        (args.len != 2 or std.mem.eql(u8, args[1], "--start-zls") or std.mem.eql(u8, args[1], "--file")))
+        return shell.launchError(usage);
     if (preview_mode) return runPreviewBenchmark(init, launched_at);
     state.init(init, smoke_mode) catch |err| {
         if (smoke_mode) return err;
@@ -736,7 +776,7 @@ pub fn main(init: std.process.Init) !u8 {
     };
     defer state.deinit();
     if (smoke_mode) return runSmoke(init);
-    if (folder_mode) Host.open(.folder, args[2]) else if (args.len == 2) Host.open(.file, args[1]);
+    if (workspace) |launch| launch.open() else if (args.len == 2) Host.open(.file, args[1]);
     return shell.run(init, smoke_mode);
 }
 
@@ -1777,6 +1817,14 @@ const Host = struct {
         };
         return .{
             .status = client.status(),
+            .status_label = switch (client.phase) {
+                .stopped => "ZLS stopped",
+                .starting, .initializing => "ZLS starting",
+                .ready => "ZLS ready",
+                .stopping => "ZLS stopping",
+                .restart_wait => "ZLS retrying",
+                .failed => "ZLS failed",
+            },
             .executable = if (client.executable) |path| path else state.selected_zls orelse state.workbench.environment.get("ZIGIDE_ZLS"),
             .version = if (client.busy()) client.version else null,
             .busy = client.busy(),

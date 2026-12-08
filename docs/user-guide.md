@@ -40,10 +40,19 @@ provides a deliberate compile error with Arabic text and an Arabic filename.
 
 ## Use ZLS
 
-From the Command Palette choose **Show Language Server**. With a trusted
-workspace open, use **Choose ZLS…** if you need to point Zigide to the ZLS
-0.16.0 executable. Click **Start ZLS** and wait for **ZLS ready**. ZLS may
-evaluate the workspace build configuration.
+Click **ZLS stopped** in the status bar or choose **Show Language Server**
+from the Command Palette. In a trusted workspace, use **Choose ZLS…** if you
+need to point Zigide to the ZLS 0.16.0 executable. Click **Start ZLS** and
+wait for **ZLS ready**. ZLS may evaluate the workspace build configuration.
+
+For a trusted workspace, the native executable can open a specific file and
+start ZLS in the same launch. Use a workspace-relative path for the file.
+
+```sh
+zig-out/bin/zigide-native --workspace /path/to/zigide --file tools/production_text_summary.zig --start-zls
+```
+
+Enable **Inlay Hints** in Settings to display inferred types and argument names.
 
 Open `src/greeting.zig` in the Arabic sample, place the caret on `message`
 in `arabic.message`, and run **Go to Definition**. Activate the result to

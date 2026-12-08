@@ -196,6 +196,7 @@ pub const SettingsView = struct {
 pub const SymbolScope = enum { document, workspace };
 pub const LanguageModel = struct {
     status: []const u8 = "",
+    status_label: []const u8 = "",
     executable: ?[]const u8 = null,
     version: ?[]const u8 = null,
     activity: []const u8 = "",
@@ -3233,10 +3234,8 @@ pub fn App(comptime Host: type) type {
                     showPanel(.tasks);
                     move_focus = true;
                 }
-                const server = if (model.language.version) |version| format("ZLS {s}", .{version}) else "ZLS";
-                if (statusButton(@src(), server, format("Show ZLS output: {s}", .{model.language.status}), 4, null)) {
-                    output_choice = @intFromEnum(ui_mod.output.Channel.zls);
-                    showPanel(.output);
+                if (statusButton(@src(), model.language.status_label, format("Open Language Server: {s}", .{model.language.status}), 4, null)) {
+                    showPanel(.language);
                     move_focus = true;
                 }
             } else if (anchorButton(@src(), .status, if (focus.panel_visible) "Hide Panel" else "Show Panel", 4)) {
