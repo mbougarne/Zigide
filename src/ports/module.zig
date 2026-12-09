@@ -4,6 +4,18 @@ const foundation = @import("foundation");
 pub const diagnostics = @import("diagnostics.zig");
 pub const extension_packages = @import("extension_packages.zig");
 
+pub fn isRustSource(path: []const u8) bool {
+    return std.ascii.eqlIgnoreCase(std.fs.path.extension(path), ".rs");
+}
+
+pub fn isGoSource(path: []const u8) bool {
+    return std.ascii.eqlIgnoreCase(std.fs.path.extension(path), ".go");
+}
+
+pub fn isSqlSource(path: []const u8) bool {
+    return std.ascii.eqlIgnoreCase(std.fs.path.extension(path), ".sql");
+}
+
 /// Source styling in original UTF-8 byte coordinates.
 pub const SourceHighlight = struct {
     start: usize,
@@ -11,6 +23,22 @@ pub const SourceHighlight = struct {
     kind: Kind,
 
     pub const Kind = enum { keyword, builtin, function, type_name, string, number, comment, parameter, member };
+};
+
+/// C-family file types shared by the editor and the language-server adapter.
+pub const CFamily = enum {
+    c,
+    cpp,
+
+    pub fn fromPath(path: []const u8) ?CFamily {
+        const extension = std.fs.path.extension(path);
+        if (std.mem.eql(u8, extension, ".C")) return .cpp;
+        if (std.ascii.eqlIgnoreCase(extension, ".c")) return .c;
+        for ([_][]const u8{ ".cc", ".cpp", ".cxx", ".c++", ".h", ".hh", ".hpp", ".hxx", ".h++", ".ipp", ".tpp" }) |suffix| {
+            if (std.ascii.eqlIgnoreCase(extension, suffix)) return .cpp;
+        }
+        return null;
+    }
 };
 
 /// Display-only label anchored to a source byte. Labels live with the result.

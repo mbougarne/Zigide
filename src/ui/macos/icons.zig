@@ -1,6 +1,9 @@
 const std = @import("std");
 const dvui = @import("dvui");
 const theme = @import("theme.zig");
+const CFamily = @import("ui").c_highlight.Dialect;
+const isRustSource = @import("ui").rust_highlight.isSource;
+const isGoSource = @import("ui").go_highlight.isSource;
 
 pub const Icon = enum {
     explorer,
@@ -17,6 +20,15 @@ pub const Icon = enum {
     output,
     close,
     document,
+    plain_text,
+    c_source,
+    cpp_source,
+    rust_source,
+    go_source,
+    package_manifest,
+    dependency_lock,
+    yaml,
+    sql,
     folder,
     folder_open,
     zig,
@@ -51,12 +63,47 @@ pub const Icon = enum {
 pub fn draw(rect: dvui.RectScale, icon: Icon, color: dvui.ColorOrGradient) void {
     const glyph = Glyph.init(rect, color) orelse return;
     switch (icon) {
-        .explorer, .document => {
+        .explorer, .document, .plain_text => {
             glyph.fileOutline();
-            if (icon == .explorer) {
+            if (icon != .document) {
                 glyph.line(&.{ .{ 9, 13 }, .{ 15, 13 } });
                 glyph.line(&.{ .{ 9, 17 }, .{ 13, 17 } });
             }
+        },
+        .c_source, .cpp_source => {
+            const x: f32 = if (icon == .c_source) 0 else -3;
+            glyph.line(&.{ .{ 16 + x, 7 }, .{ 13 + x, 5.5 }, .{ 9 + x, 5.5 }, .{ 6.5 + x, 8.5 }, .{ 6.5 + x, 15.5 }, .{ 9 + x, 18.5 }, .{ 13 + x, 18.5 }, .{ 16 + x, 17 } });
+            if (icon == .cpp_source) for ([_]f32{ 15, 20.5 }) |center| {
+                glyph.line(&.{ .{ center - 2, 12 }, .{ center + 2, 12 } });
+                glyph.line(&.{ .{ center, 10 }, .{ center, 14 } });
+            };
+        },
+        .rust_source => {
+            glyph.line(&.{ .{ 7, 19 }, .{ 7, 5 }, .{ 14, 5 }, .{ 17, 7 }, .{ 17, 10 }, .{ 14, 12 }, .{ 7, 12 } });
+            glyph.line(&.{ .{ 12, 12 }, .{ 18, 19 } });
+        },
+        .go_source => {
+            glyph.line(&.{ .{ 11, 7 }, .{ 8, 5.5 }, .{ 5.5, 5.5 }, .{ 3, 8.5 }, .{ 3, 15.5 }, .{ 5.5, 18.5 }, .{ 8.5, 18.5 }, .{ 11, 16 }, .{ 11, 12 }, .{ 7, 12 } });
+            glyph.roundedRect(14, 10, 7, 8.5, 2.5);
+        },
+        .package_manifest => {
+            glyph.polygon(&.{ .{ 4, 7.5 }, .{ 12, 3.5 }, .{ 20, 7.5 }, .{ 20, 16.5 }, .{ 12, 20.5 }, .{ 4, 16.5 } }, false);
+            glyph.line(&.{ .{ 4, 7.5 }, .{ 12, 11.5 }, .{ 20, 7.5 } });
+            glyph.line(&.{ .{ 12, 11.5 }, .{ 12, 20.5 } });
+        },
+        .dependency_lock => {
+            glyph.roundedRect(5, 10, 14, 10, 2);
+            glyph.line(&.{ .{ 8, 10 }, .{ 8, 7 }, .{ 10, 4.5 }, .{ 14, 4.5 }, .{ 16, 7 }, .{ 16, 10 } });
+            glyph.line(&.{ .{ 12, 13.5 }, .{ 12, 16.5 } });
+        },
+        .yaml => {
+            glyph.line(&.{ .{ 5, 5 }, .{ 12, 12 }, .{ 19, 5 } });
+            glyph.line(&.{ .{ 12, 12 }, .{ 12, 19 } });
+        },
+        .sql => {
+            glyph.roundedRect(5, 4, 14, 16, 2);
+            glyph.line(&.{ .{ 5, 8 }, .{ 9, 10 }, .{ 15, 10 }, .{ 19, 8 } });
+            glyph.line(&.{ .{ 5, 13 }, .{ 9, 15 }, .{ 15, 15 }, .{ 19, 13 } });
         },
         .shift => glyph.line(&.{ .{ 3, 12 }, .{ 12, 3 }, .{ 21, 12 }, .{ 17, 12 }, .{ 17, 20 }, .{ 7, 20 }, .{ 7, 12 }, .{ 3, 12 } }),
         .keyboard => {
@@ -242,14 +289,26 @@ pub fn drawBrand(rect: dvui.RectScale, color: dvui.ColorOrGradient) void {
     glyph.zigMark();
 }
 
-const FileKind = enum { zig, zon, json, markdown, readme, test_file, build, settings, text };
+const FileKind = enum { zig, zon, c, cpp, rust, go, package_manifest, dependency_lock, json, markdown, yaml, sql, readme, test_file, build, settings, plain_text, text };
 
 fn fileLanguage(path: []const u8) FileKind {
+    const name = std.fs.path.basename(path);
+    if (std.mem.eql(u8, name, "Cargo.toml") or std.mem.eql(u8, name, "go.mod") or std.mem.eql(u8, name, "go.work")) return .package_manifest;
+    if (std.mem.eql(u8, name, "Cargo.lock") or std.mem.eql(u8, name, "go.sum") or std.mem.eql(u8, name, "go.work.sum")) return .dependency_lock;
+    if (isRustSource(path)) return .rust;
+    if (isGoSource(path)) return .go;
+    if (CFamily.fromPath(path)) |dialect| return switch (dialect) {
+        .c => .c,
+        .cpp => .cpp,
+    };
     const ext = std.fs.path.extension(path);
     if (std.ascii.eqlIgnoreCase(ext, ".zig")) return .zig;
     if (std.ascii.eqlIgnoreCase(ext, ".zon")) return .zon;
-    if (std.ascii.eqlIgnoreCase(ext, ".json")) return .json;
-    if (std.ascii.eqlIgnoreCase(ext, ".md")) return .markdown;
+    if (std.ascii.eqlIgnoreCase(ext, ".json") or std.ascii.eqlIgnoreCase(ext, ".jsonc")) return .json;
+    if (std.ascii.eqlIgnoreCase(ext, ".md") or std.ascii.eqlIgnoreCase(ext, ".markdown")) return .markdown;
+    if (std.ascii.eqlIgnoreCase(ext, ".yaml") or std.ascii.eqlIgnoreCase(ext, ".yml")) return .yaml;
+    if (std.ascii.eqlIgnoreCase(ext, ".sql")) return .sql;
+    if (std.ascii.eqlIgnoreCase(ext, ".txt")) return .plain_text;
     return .text;
 }
 
@@ -278,8 +337,35 @@ fn badgeColor(light: u24, dark: u24, is_dark: bool) dvui.Color {
 }
 
 pub fn drawFile(rect: dvui.RectScale, path: []const u8, colorful: bool, dark: bool) void {
+    const language = fileLanguage(path);
+    const extra_icon: ?Icon = switch (language) {
+        .c => .c_source,
+        .cpp => .cpp_source,
+        .rust => .rust_source,
+        .go => .go_source,
+        .package_manifest => .package_manifest,
+        .dependency_lock => .dependency_lock,
+        .plain_text => .plain_text,
+        .yaml => .yaml,
+        .sql => .sql,
+        else => null,
+    };
+    if (extra_icon) |icon| {
+        const color = if (colorful) switch (icon) {
+            .c_source => badgeColor(0x326ca5, 0x7db3ee, dark),
+            .cpp_source => badgeColor(0x7452ab, 0xb89ae9, dark),
+            .rust_source => badgeColor(0xa34623, 0xfa9b73, dark),
+            .go_source => badgeColor(0x237b97, 0x6ccbea, dark),
+            .package_manifest => badgeColor(0x97601f, 0xe9b277, dark),
+            .dependency_lock => badgeColor(0x696073, 0xb5a1c1, dark),
+            .yaml => badgeColor(0x9e425e, 0xe78ca6, dark),
+            .sql => badgeColor(0x26796e, 0x73c9b8, dark),
+            else => theme.colors.muted,
+        } else theme.colors.muted;
+        return draw(rect, icon, .{ .color = color });
+    }
     if (!colorful) {
-        const icon: Icon = switch (fileLanguage(path)) {
+        const icon: Icon = switch (language) {
             .zig, .zon => .zig,
             .json => .json,
             .markdown => .markdown,
@@ -304,6 +390,7 @@ pub fn drawFile(rect: dvui.RectScale, path: []const u8, colorful: bool, dark: bo
         .build => badgeColor(0xd3591f, 0xf08a5a, dark),
         .settings => badgeColor(0x6b7484, 0xa3acbb, dark),
         .text => badgeColor(0x8a93a2, 0x8a93a2, dark),
+        .c, .cpp, .rust, .go, .package_manifest, .dependency_lock, .yaml, .sql, .plain_text => unreachable,
     };
     var glyph = Glyph.init(rect, .{ .color = color }) orelse return;
     glyph.filledRect(3, 3, 18, 18, 4.5);
@@ -345,6 +432,7 @@ pub fn drawFile(rect: dvui.RectScale, path: []const u8, colorful: bool, dark: bo
             glyph.line(&.{ .{ 8, 9.5 }, .{ 16, 9.5 } });
             glyph.line(&.{ .{ 8, 14.5 }, .{ 13, 14.5 } });
         },
+        .c, .cpp, .rust, .go, .package_manifest, .dependency_lock, .yaml, .sql, .plain_text => unreachable,
     }
 }
 
@@ -354,6 +442,9 @@ fn folderColor(name: []const u8, dark: bool) dvui.Color {
     }
     for ([_][]const u8{ "test", "tests" }) |test_dir| {
         if (std.ascii.eqlIgnoreCase(name, test_dir)) return badgeColor(0x2f9a58, 0x67bf86, dark);
+    }
+    for ([_][]const u8{ "doc", "docs", "examples" }) |documentation| {
+        if (std.ascii.eqlIgnoreCase(name, documentation)) return badgeColor(0x9d631d, 0xe1ac67, dark);
     }
     for ([_][]const u8{ "i18n", "l10n", "locale", "locales" }) |locale| {
         if (std.ascii.eqlIgnoreCase(name, locale)) return badgeColor(0x8a5cd6, 0xb392ee, dark);

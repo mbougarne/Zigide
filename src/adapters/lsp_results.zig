@@ -8,6 +8,8 @@ pub const Span = struct { start: usize, end: usize };
 pub const Location = struct { path: []const u8, range: wire.Range };
 pub const Item = struct {
     label: []const u8,
+    filter_text: ?[]const u8 = null,
+    detail: ?[]const u8 = null,
     kind: []const u8 = "",
     location: ?Location = null,
     edits: []const Edit = &.{},
@@ -147,6 +149,10 @@ fn identifierByte(byte: u8) bool {
 
 fn completion(a: std.mem.Allocator, value: Value, ctx: Context) !Item {
     const name = try label(a, field(value, "label"));
+    const filter_text = if (field(value, "filterText")) |text| filter: {
+        if (text == .null or (text == .string and text.string.len == 0)) break :filter null;
+        break :filter try label(a, text);
+    } else null;
     if (field(value, "insertTextFormat")) |format| {
         if (format != .integer) return invalid;
         if (format.integer != 1) return error.UnsupportedCompletion;
@@ -168,7 +174,8 @@ fn completion(a: std.mem.Allocator, value: Value, ctx: Context) !Item {
         if (extra == .array) extra.array.items else return invalid
     else
         &.{};
-    return .{ .label = name, .edits = try editList(a, more, ctx, primary) };
+    const detail = if (field(value, "detail")) |text| label(a, text) catch null else null;
+    return .{ .label = name, .filter_text = filter_text, .detail = detail, .edits = try editList(a, more, ctx, primary) };
 }
 
 fn editList(a: std.mem.Allocator, values: []const Value, ctx: Context, primary: ?Edit) ![]const Edit {
@@ -266,7 +273,7 @@ fn offset(bytes: []const u8, encoding: wire.Encoding, target: wire.Position) !us
 test "completion converts UTF-16 ranges, includes additional edits, and ignores snippets" {
     const a = std.testing.allocator;
     const json =
-        \\{"items":[{"label":"message","textEdit":{"newText":"message","range":{"start":{"line":0,"character":3},"end":{"line":0,"character":5}}},
+        \\{"items":[{"label":" message","detail":"[]const u8","filterText":"message","textEdit":{"newText":"message","range":{"start":{"line":0,"character":3},"end":{"line":0,"character":5}}},
         \\"additionalTextEdits":[{"newText":"// تعليق\n","range":{"start":{"line":1,"character":0},"end":{"line":1,"character":0}}}]},
         \\{"label":"snippet","insertTextFormat":2,"insertText":"${1:value}"}]}
     ;
@@ -282,6 +289,8 @@ test "completion converts UTF-16 ranges, includes additional edits, and ignores 
         .encoding = .utf16,
     });
     try std.testing.expectEqual(@as(usize, 1), result.items.excluded);
+    try std.testing.expectEqualStrings("message", result.items.entries[0].filter_text.?);
+    try std.testing.expectEqualStrings("[]const u8", result.items.entries[0].detail.?);
     const edits = result.items.entries[0].edits;
     try std.testing.expectEqual(@as(usize, 2), edits.len);
     try std.testing.expectEqualDeep(Edit{ .start = 6, .end = 8, .inserted = "message" }, edits[0]);

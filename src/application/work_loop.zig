@@ -57,7 +57,8 @@ test "a finished task retains its own status and streamed bytes" {
 
 pub const max_query = 256;
 pub const max_results = 100;
-pub const SearchMode = enum { text, filenames };
+pub const SearchMode = enum { text, filenames, all };
+const combined_filename_limit = 24;
 
 pub const Location = struct {
     path: []const u8,
@@ -119,6 +120,7 @@ const Walker = struct {
     mode: SearchMode,
     cancel: foundation.cancellation.Token,
     results: std.ArrayList(Location) = .empty,
+    names: usize = 0,
     entries_left: usize = 4096,
     bytes_left: usize = 32 * 1024 * 1024,
     incomplete: bool = false,
@@ -138,7 +140,7 @@ const Walker = struct {
             return;
         };
         defer dir.close(dir.context);
-        while (self.entries_left != 0 and self.bytes_left != 0 and (self.mode == .filenames or self.results.items.len < max_results)) {
+        while (self.entries_left != 0 and (self.mode != .text or self.canReadContents())) {
             try self.cancel.check();
             const entry = (dir.next(dir.context) catch {
                 self.incomplete = true;
@@ -152,9 +154,13 @@ const Walker = struct {
             if (self.excluded(path)) continue;
             if (entry.kind == .folder) {
                 try self.visit(path, depth + 1);
-            } else if (self.mode == .filenames) {
-                try self.matchName(path, entry.name);
             } else {
+                if (self.mode != .text) try self.matchName(path, entry.name);
+                if (self.mode == .filenames) continue;
+                if (!self.canReadContents()) {
+                    self.incomplete = true;
+                    continue;
+                }
                 var file = self.tree.read(self.tree.context, scratch, self.root, path) catch |err| switch (err) {
                     error.InvalidUtf8 => continue,
                     else => {
@@ -166,13 +172,22 @@ const Walker = struct {
                 if (std.mem.indexOfScalar(u8, file.bytes, 0) != null) continue;
                 if (file.bytes.len > self.bytes_left) {
                     self.bytes_left = 0;
-                    break;
+                    self.incomplete = true;
+                    continue;
                 }
                 self.bytes_left -= file.bytes.len;
                 try self.matchFile(path, file.bytes, file.stamp);
             }
         }
         self.incomplete = true;
+    }
+
+    fn contentLimit(self: *const Walker) usize {
+        return if (self.mode == .all) max_results - combined_filename_limit else max_results;
+    }
+
+    fn canReadContents(self: *const Walker) bool {
+        return self.bytes_left != 0 and self.results.items.len - self.names < self.contentLimit();
     }
 
     fn excluded(self: *const Walker, path: []const u8) bool {
@@ -200,22 +215,25 @@ const Walker = struct {
         else
             return;
         var entry: Location = .{ .path = path, .line = 1, .column = 1, .preview = "", .filename = true, .rank = rank };
-        if (self.results.items.len < max_results) {
+        const limit: usize = if (self.mode == .all) combined_filename_limit else max_results;
+        if (self.names < limit) {
             entry.path = try self.frame.dupe(u8, path);
             try self.results.append(self.frame, entry);
+            self.names += 1;
             self.publish();
             return;
         }
         self.incomplete = true;
-        var weakest: usize = 0;
-        for (self.results.items[1..], 1..) |candidate, index| {
-            if (order({}, self.results.items[weakest], candidate)) weakest = index;
+        var weakest: ?usize = null;
+        for (self.results.items, 0..) |candidate, index| {
+            if (!candidate.filename) continue;
+            if (weakest == null or order({}, self.results.items[weakest.?], candidate)) weakest = index;
         }
-        if (order({}, entry, self.results.items[weakest])) {
+        if (order({}, entry, self.results.items[weakest.?])) {
             entry.path = try self.frame.dupe(u8, path);
             // A published batch can still reference the previous path in the
             // job's arena until the application admits a replacement.
-            self.results.items[weakest] = entry;
+            self.results.items[weakest.?] = entry;
             self.publish();
         }
     }
@@ -224,7 +242,8 @@ const Walker = struct {
         var owned_path: ?[]const u8 = null;
         var row: usize = 1;
         var offset: usize = 0;
-        while (offset < bytes.len and self.results.items.len < max_results) : (row += 1) {
+        const limit = self.names + self.contentLimit();
+        while (offset < bytes.len and self.results.items.len < limit) : (row += 1) {
             try self.cancel.check();
             const rest = bytes[offset..];
             const end = std.mem.indexOfAny(u8, rest, "\n\r") orelse rest.len;
@@ -235,7 +254,7 @@ const Walker = struct {
                 offset += 1;
             }
             var start: usize = 0;
-            while (self.results.items.len < max_results) {
+            while (self.results.items.len < limit) {
                 const at = std.mem.indexOfPos(u8, line, start, self.query) orelse break;
                 if (owned_path == null) owned_path = try self.frame.dupe(u8, path);
                 const preview = line[at .. at + clippedLen(line[at..], 160)];
@@ -244,6 +263,7 @@ const Walker = struct {
                 start = at + self.query.len;
             }
         }
+        if (self.results.items.len == limit) self.incomplete = true;
     }
 };
 
@@ -272,6 +292,7 @@ pub fn searchWithOptions(a: std.mem.Allocator, tree: ports.WorkspaceTree, root: 
 }
 
 fn order(_: void, lhs: Location, rhs: Location) bool {
+    if (lhs.filename != rhs.filename) return lhs.filename;
     if (lhs.rank != rhs.rank) return lhs.rank < rhs.rank;
     const path = std.mem.order(u8, lhs.path, rhs.path);
     if (path != .eq) return path == .lt;
@@ -410,19 +431,27 @@ test "literal Arabic matches preserve byte columns across mixed line endings" {
         fn close(_: *anyopaque) void {}
         fn read(_: *anyopaque, a: std.mem.Allocator, _: []const u8, path: []const u8) !ports.FileData {
             if (!std.mem.eql(u8, path, "نص.zig")) return error.UnexpectedFile;
-            return .{ .allocator = a, .bytes = try a.dupe(u8, "first\r\nα أهلًا\r// أهلًا\n"), .stamp = .{ .inode = 1, .size = 0, .mtime = 0, .ctime = 0, .mode = 0 } };
+            return .{ .allocator = a, .bytes = try a.dupe(u8, "first\r\nα أهلًا\r// أهلًا نص\n"), .stamp = .{ .inode = 1, .size = 0, .mtime = 0, .ctime = 0, .mode = 0 } };
         }
     };
     var scope: foundation.cancellation.Source = .{};
     var fixture: Fixture = .{};
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const result = try search(arena.allocator(), .{ .context = &fixture, .open = Fixture.open, .read = Fixture.read }, "/work", "أهلًا", .text, scope.token());
+    const tree: ports.WorkspaceTree = .{ .context = &fixture, .open = Fixture.open, .read = Fixture.read };
+    const result = try search(arena.allocator(), tree, "/work", "أهلًا", .text, scope.token());
     try std.testing.expectEqual(@as(usize, 2), result.locations.len);
     try std.testing.expectEqual(@as(usize, 2), result.locations[0].line);
     try std.testing.expectEqual(@as(usize, 4), result.locations[0].column);
     try std.testing.expectEqual(@as(usize, 3), result.locations[1].line);
     try std.testing.expect(!result.incomplete);
+    fixture = .{};
+    const combined = try search(arena.allocator(), tree, "/work", "نص", .all, scope.token());
+    try std.testing.expectEqual(@as(usize, 2), combined.locations.len);
+    try std.testing.expect(combined.locations[0].filename);
+    try std.testing.expectEqualStrings("نص.zig", combined.locations[0].path);
+    try std.testing.expect(!combined.locations[1].filename);
+    try std.testing.expectEqual(@as(usize, 3), combined.locations[1].line);
 }
 
 test "Arabic navigation selects the exact UTF-8 range and refuses stale matches" {

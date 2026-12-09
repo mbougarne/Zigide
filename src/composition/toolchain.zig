@@ -173,7 +173,7 @@ pub const Setup = struct {
             }
         }
         const started = switch (kind) {
-            .zig => slot.probe.startCompilerVersionProbe(slot.candidate.?),
+            .zig => slot.probe.startVersionSubcommandProbe(slot.candidate.?),
             .zls => slot.probe.startVersionProbe(slot.candidate.?),
         };
         started catch {

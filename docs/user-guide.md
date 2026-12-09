@@ -83,12 +83,74 @@ zig-out/bin/zigide-native --workspace /path/to/zigide --file tools/production_te
 ```
 
 Enable **Inlay Hints** in Settings to display inferred types and argument names.
+With **Suggest While Typing** enabled, suggestions appear as you enter a name
+or type `.`, `->`, or `::` where supported. Use **Complete at Cursor** from the
+command palette to request them on demand. Select a result with the arrow keys
+and press Tab to insert it.
+
+Pause over a symbol for its signature and documentation when the language
+server provides it. A few common Zig keywords and built-ins also have built-in
+help. Use **Show Hover Information** from the command palette for the symbol
+at the caret.
 
 Open `src/greeting.zig` in the Arabic sample, place the caret on `message`
 in `arabic.message`, and run **Go to Definition**. Activate the result to
 open `src/نص.zig`. The Language Server panel also offers **Stop ZLS**.
 Follow the [sample's ZLS walkthrough](../tests/fixtures/zig-work-loop/README.md#zls-lifecycle-on-macos)
 for completion, references, symbol search, and formatting.
+
+## Use clangd for C and C++
+
+When you first open a C or C++ file in a workspace, Zigide looks for clangd on
+`PATH`. To select another installed copy, launch Zigide with
+`ZIGIDE_CLANGD` set to its absolute path. A project's `compile_commands.json`
+gives clangd the include paths, defines, and language standard used by the build.
+See the [clangd project setup guide](https://clangd.llvm.org/installation#project-setup).
+
+When **clangd ready** appears, suggestions and hover documentation use clangd.
+Click the status item to stop or restart clangd. The Zig and ZON connection has
+its own controls.
+
+## Use rust-analyzer for Rust
+
+Install the rust-analyzer component for your Rust toolchain and open the folder
+containing your project's `Cargo.toml`. Opening a `.rs` file starts
+rust-analyzer. Zigide checks `PATH` and the Cargo bin directory, including
+`~/.cargo/bin` for a standard rustup installation. Set
+`ZIGIDE_RUST_ANALYZER` to an absolute path to use a different copy.
+
+When **rust-analyzer ready** appears, use the editor's completion, hover,
+navigation, and inlay hints. **Problems** shows rust-analyzer diagnostics.
+Rust syntax colors also work while the server is stopped.
+
+Zigide uses rust-analyzer's built-in analysis and keeps automatic Cargo checks,
+build scripts, and procedural macro expansion disabled. Run Cargo commands in
+the integrated terminal when needed.
+
+## Use gopls for Go
+
+Open a Go module or workspace folder and then a `.go` file. Zigide starts
+gopls from `PATH`, `GOBIN`, or your Go bin directory, normally
+`~/go/bin`. Set `ZIGIDE_GOPLS` to an absolute path to select another
+installation. See the [gopls installation guide](https://go.dev/gopls/).
+
+When **gopls ready** appears, use **Complete at Cursor**, **Show Hover
+Information**, **Go to Definition**, or **Format Document**. Diagnostics
+appear in **Problems** with a **gopls** source filter. Go keywords, built-ins,
+and types retain syntax colors while the server is stopped.
+
+## Use SQLLens for SQL
+
+Install `sqllens-language-server` and make it available on `PATH`, or set
+`ZIGIDE_SQLLENS` to its absolute path. SQLLens uses Node.js. Opening a `.sql`
+file starts the server and enables suggestions, hover and diagnostics in
+Zigide. [SQLLens installation](https://github.com/NiclasOlofsson/sqllens-language-server#install-and-run)
+
+Set the dialect and optional schema catalog in the workspace's
+`.sqllens.json`. For example, `{"default":"postgres","schema":"schema.json"}`
+uses PostgreSQL and reads table and column definitions from a local file.
+SQLLens defaults to Databricks when no dialect is configured. Zigide runs
+SQLLens with workspace plugin loading disabled.
 
 ## Recover edits and change settings
 

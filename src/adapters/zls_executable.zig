@@ -39,17 +39,29 @@ pub fn verifiedVersion(probe: *const Build) ![]const u8 {
 }
 
 pub fn resolve(a: std.mem.Allocator, io: std.Io, configured: ?[]const u8, path: []const u8, workspace: ?[]const u8) ![:0]u8 {
+    return resolveLanguageServer(a, io, configured, path, workspace, executable_name);
+}
+
+pub fn resolveLanguageServer(a: std.mem.Allocator, io: std.Io, configured: ?[]const u8, path: []const u8, workspace: ?[]const u8, name: []const u8) ![:0]u8 {
+    return resolveNamed(a, io, configured, path, workspace, name, false);
+}
+
+pub fn resolveRustAnalyzer(a: std.mem.Allocator, io: std.Io, configured: ?[]const u8, path: []const u8, workspace: []const u8) ![:0]u8 {
+    return resolveNamed(a, io, configured, path, workspace, if (is_windows) "rust-analyzer.exe" else "rust-analyzer", true);
+}
+
+fn resolveNamed(a: std.mem.Allocator, io: std.Io, configured: ?[]const u8, path: []const u8, workspace: ?[]const u8, name: []const u8, allow_rustup_proxy: bool) ![:0]u8 {
     if (configured) |executable| {
         if (!std.fs.path.isAbsolute(executable)) return error.ExpectedAbsoluteZlsPath;
-        return check(a, io, executable, workspace);
+        return check(a, io, executable, workspace, allow_rustup_proxy);
     }
     var deferred_error: anyerror = error.ZlsNotFound;
     var entries = std.mem.tokenizeScalar(u8, path, std.fs.path.delimiter);
     while (entries.next()) |directory| {
         if (!std.fs.path.isAbsolute(directory)) continue;
-        const candidate = try std.fs.path.join(a, &.{ directory, executable_name });
+        const candidate = try std.fs.path.join(a, &.{ directory, name });
         defer a.free(candidate);
-        return check(a, io, candidate, workspace) catch |err| switch (err) {
+        return check(a, io, candidate, workspace, allow_rustup_proxy) catch |err| switch (err) {
             error.ZlsNotFound => continue,
             error.ZlsPermissionDenied, error.InvalidZlsExecutable, error.ZlsInsideWorkspace => {
                 deferred_error = err;
@@ -61,17 +73,31 @@ pub fn resolve(a: std.mem.Allocator, io: std.Io, configured: ?[]const u8, path: 
     return deferred_error;
 }
 
-fn check(a: std.mem.Allocator, io: std.Io, candidate: []const u8, workspace: ?[]const u8) ![:0]u8 {
+fn check(a: std.mem.Allocator, io: std.Io, candidate: []const u8, workspace: ?[]const u8, allow_rustup_proxy: bool) ![:0]u8 {
     const executable = std.Io.Dir.cwd().realPathFileAlloc(io, candidate, a) catch |err| return lookupError(err);
     errdefer a.free(executable);
-    if (workspace) |root| {
-        if (std.mem.eql(u8, root, executable) or (root.len < executable.len and std.fs.path.isSep(executable[root.len]) and std.mem.startsWith(u8, executable, root)))
-            return error.ZlsInsideWorkspace;
-    }
+    if (workspace) |root| if (inside(root, executable)) return error.ZlsInsideWorkspace;
     const stat = std.Io.Dir.cwd().statFile(io, executable, .{}) catch |err| return lookupError(err);
     if (stat.kind != .file) return error.InvalidZlsExecutable;
     std.Io.Dir.accessAbsolute(io, executable, .{ .execute = true }) catch |err| return lookupError(err);
+    // Rustup dispatches its installed component by the invoked name.
+    if (allow_rustup_proxy and std.mem.eql(u8, std.fs.path.basename(executable), if (is_windows) "rustup.exe" else "rustup")) {
+        const parent_path = std.fs.path.dirname(candidate) orelse return error.InvalidZlsExecutable;
+        var parent = try std.Io.Dir.openDirAbsolute(io, parent_path, .{});
+        defer parent.close(io);
+        var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const directory = buffer[0..try parent.realPath(io, &buffer)];
+        if (workspace) |root| if (inside(root, directory)) return error.ZlsInsideWorkspace;
+        const proxy = try std.fs.path.joinZ(a, &.{ directory, std.fs.path.basename(candidate) });
+        a.free(executable);
+        return proxy;
+    }
     return executable;
+}
+
+pub fn inside(root: []const u8, path: []const u8) bool {
+    return root.len != 0 and (std.mem.eql(u8, root, path) or (root.len < path.len and std.mem.startsWith(u8, path, root) and
+        (std.fs.path.isSep(root[root.len - 1]) or std.fs.path.isSep(path[root.len]))));
 }
 
 fn lookupError(err: anyerror) anyerror {
