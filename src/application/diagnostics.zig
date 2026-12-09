@@ -9,7 +9,14 @@ pub const Entry = port.Entry;
 pub const Span = port.Span;
 pub const Event = port.Event;
 pub const Sink = port.Sink;
-pub const Owner = enum { build, zls, extension };
+pub const Owner = enum { build, zls, extension, clangd, rust_analyzer, gopls, sqllens };
+
+pub fn isLanguageServer(owner: Owner) bool {
+    return switch (owner) {
+        .zls, .clangd, .rust_analyzer, .gopls, .sqllens => true,
+        .build, .extension => false,
+    };
+}
 
 pub const Point = struct { line: usize, column: usize };
 pub const Target = union(enum) {
@@ -183,6 +190,10 @@ pub fn ownerName(owner: Owner) []const u8 {
     return switch (owner) {
         .build => "Zig Build",
         .zls => "ZLS",
+        .clangd => "clangd",
+        .rust_analyzer => "rust-analyzer",
+        .gopls => "gopls",
+        .sqllens => "SQLLens",
         .extension => "Extension",
     };
 }

@@ -46,7 +46,7 @@ pub const OutlineView = struct {
     caret: usize = 0,
 };
 
-pub const WorkAction = enum { find, build, language, definition, hover, format, problems, output, terminal, references, appearance, toggle_appearance, settings };
+pub const WorkAction = enum { find, build, language, definition, hover, format, complete, problems, output, terminal, references, appearance, toggle_appearance, settings };
 const Panel = enum { problems, output, tasks, terminal, references, language };
 pub const TerminalInfo = struct {
     open: bool,
@@ -125,8 +125,8 @@ const setting_rows = [_]SettingRow{
     .{ .category = .editor, .title = "Word Wrap", .detail = "Wrap long lines at the editor width.", .control = .{ .config = .word_wrap } },
     .{ .category = .editor, .title = "Indent Guides", .detail = "Draw a vertical guide at each indentation step.", .control = .{ .planned = "editor.indentGuides" } },
     .{ .category = .editor, .title = "Format on Save", .detail = "Format Zig files before saving.", .control = .{ .planned = "editor.formatOnSave" } },
-    .{ .category = .language_server, .title = "Suggest While Typing", .detail = "Show completions as you type.", .control = .{ .planned = "editor.suggestOnType" } },
-    .{ .category = .language_server, .title = "Inlay Hints", .detail = "Show inferred types and argument names inline when ZLS is running.", .control = .{ .config = .inlay_hints } },
+    .{ .category = .language_server, .title = "Suggest While Typing", .detail = "Show suggestions for names and members as you type.", .control = .{ .config = .suggest_on_type } },
+    .{ .category = .language_server, .title = "Inlay Hints", .detail = "Show inferred types and argument names from the active language server.", .control = .{ .config = .inlay_hints } },
     .{ .category = .language_server, .title = "Zig Executable", .detail = "Compiler for builds and ZLS. Requires version 0.16.0.", .control = .{ .tool = .zig } },
     .{ .category = .language_server, .title = "ZLS Executable", .detail = "Zig language server. Requires version 0.16.0.", .control = .{ .tool = .zls } },
     .{ .category = .appearance, .title = "Color Theme", .detail = "Color theme for the current workbench.", .control = .theme },
@@ -217,6 +217,8 @@ pub const SettingsView = struct {
 };
 pub const SymbolScope = enum { document, workspace };
 pub const LanguageModel = struct {
+    server_name: []const u8 = "ZLS",
+    uses_zig_tools: bool = true,
     status: []const u8 = "",
     status_label: []const u8 = "",
     executable: ?[]const u8 = null,
@@ -277,7 +279,7 @@ pub const Model = struct {
     matches: []const ui_mod.work_loop.Location = &.{},
     quick_matches: []const ui_mod.work_loop.Location = &.{},
     quick_status: []const u8 = "",
-    search_result_mode: ?ui_mod.work_loop.SearchMode = null,
+    search_needs_refresh: bool = false,
     search_status: []const u8 = "",
     search_running: bool = false,
     problem_count: usize = 0,
@@ -361,7 +363,7 @@ pub fn App(comptime Host: type) type {
         var palette_rows_height: f32 = 350;
         var palette_pending: ?struct { command: ui_mod.palette.Command, presented: bool = false } = null;
         var palette_message: ?[]const u8 = null;
-        var panel: Panel = .output;
+        var panel: Panel = .terminal;
         var terminal_view: terminal_ui.State = .{};
         var sidebar: Sidebar = .explorer;
         var welcome_open = false;
@@ -399,10 +401,12 @@ pub fn App(comptime Host: type) type {
         var settings_baselines: std.EnumArray(settings.Key, ?i64) = .initFill(null);
         var settings_drafts: std.EnumArray(settings.Key, i64) = .initFill(0);
         var search_query: [ui_mod.work_loop.max_query]u8 = @splat(0);
+        var search_due: ?i128 = null;
+        var search_workspace: ?u64 = null;
         var symbol_query: [256]u8 = @splat(0);
         var completion_filter: [256]u8 = @splat(0);
         var focus_language_results = false;
-        var search_mode: ui_mod.work_loop.SearchMode = .text;
+        var terminal_workspace: ?u64 = null;
         var focus_search = false;
         var focus_problem = false;
         var problem_owner: usize = 0;
@@ -420,6 +424,8 @@ pub fn App(comptime Host: type) type {
         var smoke_problem_field_rect: dvui.Rect.Physical = .{};
         var smoke_error_control_rect: dvui.Rect.Physical = .{};
         var smoke_save_control_rect: dvui.Rect.Physical = .{};
+        var smoke_arabic_file_rect: dvui.Rect.Physical = .{};
+        var smoke_hover_caret: ?usize = null;
         var output_choice: usize = 0;
         var show_task_stream = false;
         var viewed_workspace: ?u64 = null;
@@ -544,10 +550,7 @@ pub fn App(comptime Host: type) type {
                 .extensions => showSidebar(.extensions, false),
                 .problems => showPanel(.problems),
                 .output => showPanel(.output),
-                .terminal => {
-                    Host.startTerminal();
-                    showPanel(.terminal);
-                },
+                .terminal => showPanel(.terminal),
                 .commands => openPalette(.commands),
                 .settings => openSettings(),
                 .welcome => openWelcome(),
@@ -710,10 +713,7 @@ pub fn App(comptime Host: type) type {
                         showPanel(.output);
                         move_focus = true;
                     },
-                    .terminal => {
-                        Host.startTerminal();
-                        showPanel(.terminal);
-                    },
+                    .terminal => showPanel(.terminal),
                     .appearance => openAppearance(),
                     .settings => openSettings(),
                     .toggle_appearance => {
@@ -727,8 +727,9 @@ pub fn App(comptime Host: type) type {
                         focus_language_results = true;
                         move_focus = true;
                     },
-                    .definition, .hover, .format => {
+                    .definition, .hover, .format, .complete => {
                         if (action == .format) showPanel(.language);
+                        if (action == .complete) editor.suggestion_index = 0;
                         editor.reveal = true;
                         focus.region = .editor;
                         move_focus = true;
@@ -793,24 +794,37 @@ pub fn App(comptime Host: type) type {
             }
             const smoke_index = frames - 4;
             switch (smoke_index) {
-                1, 2 => return,
+                1 => {
+                    smoke_hover_caret = (Host.cursor() orelse return error.SmokeMissingDocument).caret;
+                    const point = editor.smoke_hover_point orelse return error.SmokeEditorNotVisible;
+                    _ = try dvui.currentWindow().addEventMouseMotion(.{ .pt = point });
+                    return;
+                },
+                2 => {
+                    if (editor.pointer_hover) |*hover| {
+                        if (hover.offset != 0 or !hover.card.empty()) return error.SmokeHoverDidNotWait;
+                        hover.due = 0;
+                    } else return error.SmokeHoverDidNotFindKeyword;
+                    return;
+                },
                 3 => {
+                    const hover = editor.pointer_hover orelse return error.SmokeHoverDidNotFindKeyword;
+                    const current = Host.cursor() orelse return error.SmokeMissingDocument;
+                    if (hover.card.empty() or current.caret != smoke_hover_caret) return error.SmokeHoverDidNotRender;
+                    if (panel != .terminal or !Host.terminalInfo().open) return error.SmokeTerminalDidNotStart;
                     const map = editor.minimap.smoke_bounds;
                     if (editor.minimap.smoke_scrollbar_x < map.x + map.w) return error.SmokeScrollbarDidNotFollowMinimap;
                     try smokeClick(.{ .x = map.x, .y = map.y + map.h * 0.8, .w = map.w, .h = map.h * 0.1 });
                     return;
                 },
                 4 => {
+                    if (editor.pointer_hover != null) return error.SmokeHoverDidNotDismiss;
                     if (editor.scroll.viewport.y < 100 or (Host.cursor() orelse return error.SmokeMissingDocument).line != 0)
                         return error.SmokeMinimapDidNotScroll;
                     editor.scroll.scrollToOffset(.vertical, 0);
                     return;
                 },
-                else => {},
-            }
-            switch (smoke_index - 4) {
-                1 => {
-                    _ = c.SDL_SetWindowSize(window, 680, 450);
+                5 => {
                     focus.advance(false);
                     focus.togglePanel();
                     move_focus = true;
@@ -823,19 +837,20 @@ pub fn App(comptime Host: type) type {
                     }
                     return error.SmokeExplorerMissingDirectory;
                 },
+                6 => return,
+                7 => {
+                    try smokeClick(smoke_arabic_file_rect);
+                    return;
+                },
+                else => {},
+            }
+            switch (smoke_index - 6) {
                 2 => {
-                    const model = Host.model(dvui.currentWindow().arena());
-                    const original = model.active orelse return error.SmokeMissingDocument;
-                    for (model.tree) |row| {
-                        if (!std.mem.eql(u8, row.name, "نص.zig")) continue;
-                        Host.treeOpen(row.id);
-                        const opened = Host.model(dvui.currentWindow().arena());
-                        if (opened.active == null or opened.active == original or opened.status == null or !std.mem.eql(u8, opened.status.?.encoding, "UTF-8"))
-                            return error.SmokeExplorerDidNotOpenDocument;
-                        openEditorFind();
-                        return;
-                    }
-                    return error.SmokeExplorerMissingFile;
+                    const opened = Host.model(dvui.currentWindow().arena());
+                    if (!std.mem.eql(u8, opened.active_path, "examples/نص.zig") or opened.status == null or !std.mem.eql(u8, opened.status.?.encoding, "UTF-8"))
+                        return error.SmokeExplorerDidNotOpenDocument;
+                    _ = c.SDL_SetWindowSize(window, 680, 450);
+                    openEditorFind();
                 },
                 3 => {
                     const win = dvui.currentWindow();
@@ -995,7 +1010,7 @@ pub fn App(comptime Host: type) type {
             const layout = ui.Layout.computeWorkbench(viewport.w, viewport.h, .{
                 .explorer_visible = focus.explorer_visible,
                 .panel_visible = focus.panel_visible,
-                .panel_height = if (model.workspace != null or panel != .output) 232 else 146,
+                .panel_height = if (model.workspace == null and (panel == .output or panel == .terminal)) 146 else 232,
                 .panel_maximized = panel_maximized,
                 .inspector_visible = focus.inspector_visible,
             });
@@ -1364,6 +1379,8 @@ pub fn App(comptime Host: type) type {
                                 }
                                 dvui.refresh(null, @src(), null);
                             }
+                            if (Host.smoke() and std.mem.eql(u8, row.path, "examples/نص.zig"))
+                                smoke_arabic_file_rect = row_data.borderRectScale().r;
                             if (reveal == row.id) {
                                 anchors.set(.explorer, row_data.id);
                                 focus.region = .explorer;
@@ -1800,9 +1817,8 @@ pub fn App(comptime Host: type) type {
                             const query = "اختبار العرض";
                             @memset(&search_query, 0);
                             @memcpy(search_query[0..query.len], query);
-                            search_mode = .text;
                             showSidebar(.search, false);
-                            Host.find(query, .text);
+                            scheduleSearch(query);
                         },
                         .settings => openSettings(),
                     }
@@ -1895,15 +1911,19 @@ pub fn App(comptime Host: type) type {
                 .document => {},
             }
             if (Host.cursor()) |current| {
-                const is_zig = std.ascii.endsWithIgnoreCase(model.active_path, ".zig") or std.ascii.endsWithIgnoreCase(model.active_path, ".zon");
-                drawEditorToolbar(model, current, rect.w, is_zig);
+                // Explorer rows and tabs can activate a document after the frame model was captured.
+                if (model.active != current.id) {
+                    dvui.refresh(null, @src(), null);
+                    return;
+                }
+                const language = editor_ui.Language.fromPath(model.active_path);
+                drawEditorToolbar(model, current, rect.w, language.usesZls());
                 if (find_open) drawEditorFind(current);
                 var body = dvui.box(@src(), .{}, .{ .expand = .both, .padding = .{ .y = 3 } });
                 defer body.deinit();
                 var font = dvui.Font.theme(.mono);
                 font.size = model.font_size;
-                const map_language: ?editor_ui.MinimapLanguage = if (!model.minimap) null else if (is_zig) .zig else if (std.ascii.endsWithIgnoreCase(model.active_path, ".md") or std.ascii.endsWithIgnoreCase(model.active_path, ".markdown")) .markdown else .text;
-                const editor_id = try editor_ui.draw(Host, &editor, current, model.line_count, font, model.tab_size, is_zig, allow_input, map_language, model.language.hover, model.word_wrap);
+                const editor_id = try editor_ui.draw(Host, &editor, current, font, model.tab_size, language, allow_input, model.minimap, model.language.hover, model.word_wrap);
                 if (find_open and find_needs_focus and find_field != null and allow_input) {
                     find_needs_focus = false;
                     focus.region = .editor;
@@ -1990,7 +2010,8 @@ pub fn App(comptime Host: type) type {
             }
             path_items.deinit();
             crumbs.deinit();
-            if (is_zig and editorIcon(@src(), "Format Document", .format, Host.canFormatDocument(), null)) Host.workAction(.format);
+            const can_format = Host.canFormatDocument();
+            if ((is_zig or can_format) and editorIcon(@src(), "Format Document", .format, can_format, null)) Host.workAction(.format);
             if (editorIcon(@src(), "Find in Document (Command F)", .search, true, null)) openEditorFind();
             const dirty = if (model.status) |status| status.dirty else false;
             if (editorIcon(@src(), "Save Document (Command S)", .save, dirty, if (Host.smoke()) &smoke_save_control_rect else null)) Host.command(.save);
@@ -2268,7 +2289,7 @@ pub fn App(comptime Host: type) type {
                 const compact_caption = switch (target) {
                     .problems => "Problems",
                     .references => if (rect.w < 530) "Refs" else caption,
-                    .language => if (rect.w < 840) "ZLS" else caption,
+                    .language => if (rect.w < 840) model.language.server_name else caption,
                     else => caption,
                 };
                 dvui.labelNoFmt(@src(), tryUpper(compact_caption), .{}, tab.data().options.strip().override(.{
@@ -2297,11 +2318,15 @@ pub fn App(comptime Host: type) type {
                 if (Host.hasFinishedTasks() and workbenchIcon(@src(), "Clear Finished Runs", .trash, 3, theme.colors.panel, null)) Host.clearFinishedTasks();
             }
             if (panel == .terminal and model.workspace != null) {
+                if (allow_input and terminal_workspace != model.workspace_generation and !Host.terminalActive()) {
+                    terminal_workspace = model.workspace_generation;
+                    if (!Host.terminalInfo().open) Host.startTerminal();
+                }
                 const info = Host.terminalInfo();
                 if (info.open) {
                     statusLabel(@src(), if (rect.w >= 840) format("{s} · {s}", .{ info.shell, model.workspace.? }) else info.shell);
                 }
-                if (info.open and !Host.terminalActive() and workbenchIcon(@src(), "Restart Terminal", .plus, 3, theme.colors.panel, null)) {
+                if (!Host.terminalActive() and workbenchIcon(@src(), "New Terminal", .plus, 3, theme.colors.panel, null)) {
                     Host.startTerminal();
                     terminal_view.scrollback = 0;
                     move_focus = true;
@@ -2311,7 +2336,7 @@ pub fn App(comptime Host: type) type {
                     terminal_view.scrollback = 0;
                 }
             }
-            if (panel == .output) compactDropdown(@src(), "Output channel", &.{ "Task", "ZLS", "Extensions", "Application" }, &output_choice, 3, .standard);
+            if (panel == .output) compactDropdown(@src(), "Output channel", &.{ "Task", "Language Servers", "Extensions", "Application" }, &output_choice, 3, .standard);
             if (workbenchIcon(@src(), if (panel_maximized) "Restore Panel Size" else "Maximize Panel", if (panel_maximized) .restore else .maximize, 3, theme.colors.panel, null)) {
                 panel_maximized = !panel_maximized;
                 dvui.refresh(null, @src(), null);
@@ -2373,7 +2398,7 @@ pub fn App(comptime Host: type) type {
             severityButton(@src(), .err, "Errors", .error_circle, theme.colors.error_text, severities.get(.err));
             severityButton(@src(), .warning, "Warnings", .problems, theme.colors.warning, severities.get(.warning));
             severityButton(@src(), .information, "Notes", .info, theme.colors.info, severities.get(.information) + severities.get(.hint));
-            const sources: []const []const u8 = &.{ "All sources", "Zig Build", "ZLS", "Extensions" };
+            const sources: []const []const u8 = &.{ "All sources", "Zig Build", "ZLS", "Extensions", "clangd", "rust-analyzer", "gopls", "SQLLens" };
             compactDropdown(@src(), format("Diagnostic source filter: {s}", .{sources[problem_owner]}), sources, &problem_owner, 3, .source);
         }
 
@@ -2607,7 +2632,7 @@ pub fn App(comptime Host: type) type {
 
         fn drawLanguage(model: Model) void {
             if (model.workspace == null and !model.language.busy) {
-                label("Open a workspace to use ZLS.");
+                label("Open a workspace to use a language server.");
                 return;
             }
             const server = model.language;
@@ -2617,10 +2642,10 @@ pub fn App(comptime Host: type) type {
             dvui.labelNoFmt(@src(), server.status, .{}, .{ .color_text = fill(theme.colors.text), .gravity_y = 0.5, .role = .status, .data_out = &data });
             if (data.accesskit_node()) |node| dvui.AccessKit.nodeSetLive(node, dvui.AccessKit.Live.polite);
             if (!server.busy) {
-                if (dvui.button(@src(), "Toolchain Settings", .{}, .{ .tab_index = 3 })) openToolchainSettings();
-                if (dvui.button(@src(), "Start ZLS", .{}, .{ .tab_index = 3 })) Host.startLanguage();
+                if (server.uses_zig_tools and dvui.button(@src(), "Toolchain Settings", .{}, .{ .tab_index = 3 })) openToolchainSettings();
+                if (dvui.button(@src(), format("Start {s}", .{server.server_name}), .{}, .{ .tab_index = 3 })) Host.startLanguage();
             }
-            if (server.can_stop and dvui.button(@src(), "Stop ZLS", .{}, .{ .tab_index = 3 })) Host.stopLanguage();
+            if (server.can_stop and dvui.button(@src(), format("Stop {s}", .{server.server_name}), .{}, .{ .tab_index = 3 })) Host.stopLanguage();
             if (!showing_results and server.document_symbols and dvui.button(@src(), "Document Symbols", .{}, .{ .tab_index = 3 })) {
                 focus_language_results = true;
                 Host.documentSymbols();
@@ -2633,7 +2658,7 @@ pub fn App(comptime Host: type) type {
                     const identity = if (server.version) |version| format("{s} · {s}", .{ version, path }) else path;
                     shapedLabel(@src(), short(identity, 100), .{ .color_text = fill(theme.colors.text), .label = .{ .text = identity } });
                 }
-                if (!server.busy and model.workspace != null) shapedLabel(@src(), "ZLS may run this workspace’s Zig build configuration.", .{ .color_text = fill(theme.colors.text) });
+                if (server.uses_zig_tools and !server.busy and model.workspace != null) shapedLabel(@src(), "ZLS may run this workspace’s Zig build configuration.", .{ .color_text = fill(theme.colors.text) });
                 if (server.activity.len != 0) shapedLabel(@src(), server.activity, .{ .color_text = fill(theme.colors.text) });
             }
             if (server.probe_status.len != 0) {
@@ -2707,6 +2732,7 @@ pub fn App(comptime Host: type) type {
 
         fn showPanel(target: Panel) void {
             if (inspectorDrawerOpen()) toggleInspector();
+            if (target == .terminal and panel != .terminal) terminal_workspace = null;
             panel = target;
             focus.panel_visible = true;
             focus.region = .panel;
@@ -2722,26 +2748,8 @@ pub fn App(comptime Host: type) type {
             var body = dvui.box(@src(), .{}, .{ .expand = .both, .padding = .{ .x = 8, .w = 8 } });
             defer body.deinit();
 
-            var modes = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = .{ .h = 4 } });
-            for (std.enums.values(ui_mod.work_loop.SearchMode)) |mode| {
-                const chosen = mode == search_mode;
-                var data: dvui.WidgetData = undefined;
-                const names = mode == .filenames;
-                if (dvui.button(@src(), if (names) "Names" else "Text", .{}, .{
-                    .id_extra = @intFromEnum(mode),
-                    .tab_index = 1,
-                    .data_out = &data,
-                    .label = .{ .text = if (names) "Search filenames and paths" else "Search file contents" },
-                    .color_fill = fill(if (chosen) theme.colors.accent_soft else theme.colors.sidebar),
-                    .color_text = fill(if (chosen) theme.colors.accent_text else theme.colors.muted),
-                })) switchSearchMode(mode);
-                if (data.accesskit_node()) |node| dvui.AccessKit.nodeSetSelected(node, chosen);
-            }
-            modes.deinit();
-
             var controls = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
-            const placeholder = if (search_mode == .filenames) "Search filenames" else "Search saved files";
-            var query = dvui.textEntry(@src(), .{ .text = .{ .buffer = &search_query }, .placeholder = placeholder }, .{
+            var query = dvui.textEntry(@src(), .{ .text = .{ .buffer = &search_query }, .placeholder = "Search names and contents" }, .{
                 .label = .{ .text = "Find in workspace" },
                 .expand = .horizontal,
                 .tab_index = 1,
@@ -2754,17 +2762,38 @@ pub fn App(comptime Host: type) type {
             }
             drawShapedQuery(query);
             const text = query.textGet();
-            const submit = query.enter_pressed;
+            const changed = query.text_changed or search_workspace != model.workspace_generation or model.search_needs_refresh;
+            search_workspace = model.workspace_generation;
             query.deinit();
-            if (model.search_running) {
-                if (sidebarIcon(@src(), "Cancel Search", .stop, null)) Host.cancelSearch();
-            } else if (model.workspace != null) {
-                if (dvui.button(@src(), "Find", .{}, .{ .tab_index = 1 }) or submit) Host.find(text, search_mode);
-            }
+            const cancelled = !changed and model.search_running and sidebarIcon(@src(), "Cancel Search", .stop, null);
             controls.deinit();
-            const another_mode = model.search_result_mode != null and model.search_result_mode != search_mode;
-            statusLabel(@src(), if (another_mode and !model.search_running) placeholder else model.search_status);
-            if (!another_mode) drawLocations(model.matches);
+            if (changed) scheduleSearch(text);
+            if (model.workspace == null) {
+                statusLabel(@src(), "Open a workspace to search.");
+                return;
+            }
+            if (text.len == 0) return;
+            if (cancelled) {
+                Host.cancelSearch();
+                return;
+            }
+            if (search_due) |due| {
+                if (dvui.frameTimeNS() >= due) {
+                    search_due = null;
+                    Host.find(text, .all);
+                    dvui.refresh(null, @src(), null);
+                }
+                statusLabel(@src(), "Searching filenames and saved contents…");
+                return;
+            }
+            statusLabel(@src(), model.search_status);
+            drawLocations(model.matches);
+        }
+
+        fn scheduleSearch(text: []const u8) void {
+            Host.clearSearch();
+            search_due = if (text.len == 0) null else dvui.frameTimeNS() + 160 * std.time.ns_per_ms;
+            dvui.refresh(null, @src(), null);
         }
 
         fn drawExtensions(rect: ui.Rect) void {
@@ -2802,14 +2831,6 @@ pub fn App(comptime Host: type) type {
                 });
                 statusLabel(@src(), if (extension.version.len == 0) extension.status else format("{s}  ·  {s}", .{ extension.version, extension.status }));
             }
-        }
-
-        fn switchSearchMode(mode: ui_mod.work_loop.SearchMode) void {
-            if (search_mode == mode) return;
-            Host.cancelSearch();
-            search_mode = mode;
-            focus_search = true;
-            dvui.refresh(null, @src(), null);
         }
 
         fn drawLocations(locations: []const ui_mod.work_loop.Location) void {
@@ -3376,7 +3397,7 @@ pub fn App(comptime Host: type) type {
                     openSettings();
                 statusLabel(@src(), status.encoding);
                 statusLabel(@src(), status.endings);
-                if (model.document_language) |language| statusLabel(@src(), language);
+                if (editor_ui.Language.fromPath(model.active_path).name() orelse model.document_language) |language| statusLabel(@src(), language);
                 if (status.external or status.dirty) statusLabel(@src(), if (status.external) "Changed on disk" else "Unsaved");
             }
         }

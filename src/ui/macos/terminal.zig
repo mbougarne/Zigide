@@ -7,7 +7,6 @@ const theme = @import("theme.zig");
 pub const State = struct {
     scrollback: usize = 0,
     composing: bool = false,
-    focus_on_start: bool = false,
 };
 
 pub fn draw(comptime Host: type, state: *State, console: theme.ConsoleColors, allow_input: bool) ?dvui.Id {
@@ -16,11 +15,6 @@ pub fn draw(comptime Host: type, state: *State, console: theme.ConsoleColors, al
         dvui.labelNoFmt(@src(), previous.status, .{}, .{ .role = .status });
     if (!previous.open) {
         state.* = .{};
-        if (!Host.terminalActive() and dvui.button(@src(), "Start Terminal", .{}, .{ .tab_index = 3, .gravity_x = 0.5, .gravity_y = 0.5 })) {
-            Host.startTerminal();
-            state.focus_on_start = true;
-            dvui.refresh(null, @src(), null);
-        }
         return null;
     }
     var surface = dvui.overlay(@src(), .{
@@ -36,10 +30,6 @@ pub fn draw(comptime Host: type, state: *State, console: theme.ConsoleColors, al
     const clip = wd.contentRectScale();
     if (clip.r.empty() or clip.s <= 0) return wd.id;
     dvui.tabIndexSet(wd.id, 3, clip.r);
-    if (allow_input and state.focus_on_start) {
-        dvui.focusWidget(wd.id, null, null);
-        state.focus_on_start = false;
-    }
     const font: f32 = 12 * clip.s;
     const character = shaping.Line.source("M", font) catch return wd.id;
     defer character.deinit();

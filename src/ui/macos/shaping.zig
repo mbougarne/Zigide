@@ -368,7 +368,7 @@ test "Core Text resolves distinct Zig colors around an Arabic function name" {
     const source = "fn @\"تحية\"() u32 { return @as(u32, 1); }";
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const highlights = try syntax.spans(arena.allocator(), source);
+    const highlights = try syntax.spans(arena.allocator(), .zig, source);
     const line = try Line.sourceStyled(source, 18, highlights);
     defer line.deinit();
 

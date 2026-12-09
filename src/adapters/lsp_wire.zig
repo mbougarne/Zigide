@@ -68,10 +68,12 @@ pub const SemanticProvider = struct {
     }
 
     const roles = std.StaticStringMap(HighlightKind).initComptime(.{
-        .{ "namespace", .type_name }, .{ "type", .type_name },      .{ "class", .type_name },
-        .{ "struct", .type_name },    .{ "enum", .type_name },      .{ "typeParameter", .type_name },
-        .{ "errorTag", .type_name },  .{ "parameter", .parameter }, .{ "enumMember", .member },
-        .{ "function", .function },   .{ "method", .function },     .{ "builtin", .builtin },
+        .{ "namespace", .type_name },   .{ "type", .type_name },      .{ "class", .type_name },
+        .{ "struct", .type_name },      .{ "enum", .type_name },      .{ "typeParameter", .type_name },
+        .{ "errorTag", .type_name },    .{ "parameter", .parameter }, .{ "enumMember", .member },
+        .{ "function", .function },     .{ "method", .function },     .{ "builtin", .builtin },
+        .{ "builtinType", .type_name }, .{ "interface", .type_name }, .{ "macro", .builtin },
+        .{ "property", .member },
     });
 };
 

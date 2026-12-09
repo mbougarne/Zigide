@@ -55,19 +55,23 @@ pub const Build = struct {
 
     /// A tool probe runs outside the workspace with an empty environment.
     pub fn startVersionProbe(self: *Build, executable: []const u8) !void {
-        try self.startToolVersionProbe(executable, "--version");
+        try self.startToolVersionProbe(executable, "--version", null);
     }
 
-    pub fn startCompilerVersionProbe(self: *Build, executable: []const u8) !void {
-        try self.startToolVersionProbe(executable, "version");
+    pub fn startVersionProbeWithEnv(self: *Build, executable: []const u8, env: *const std.process.Environ.Map) !void {
+        try self.startToolVersionProbe(executable, "--version", env);
     }
 
-    fn startToolVersionProbe(self: *Build, executable: []const u8, argument: []const u8) !void {
+    pub fn startVersionSubcommandProbe(self: *Build, executable: []const u8) !void {
+        try self.startToolVersionProbe(executable, "version", null);
+    }
+
+    fn startToolVersionProbe(self: *Build, executable: []const u8, argument: []const u8, configured: ?*const std.process.Environ.Map) !void {
         if (self.child != null) return error.BuildInProgress;
         if (!std.fs.path.isAbsolute(executable)) return error.InvalidBuildPath;
         var env = std.process.Environ.Map.init(std.heap.page_allocator);
         defer env.deinit();
-        try self.spawn(&.{ executable, argument }, .{ .path = if (is_windows) "\\" else "/" }, &env, 3 * std.time.ns_per_s);
+        try self.spawn(&.{ executable, argument }, .{ .path = if (is_windows) "\\" else "/" }, configured orelse &env, 3 * std.time.ns_per_s);
     }
 
     pub fn start(self: *Build, allocator: std.mem.Allocator, executable: []const u8, root: []const u8, parent: *const std.process.Environ.Map, timeout_ns: ?i96) !void {

@@ -273,7 +273,6 @@ pub const Search = struct {
     pending_search: ?PendingSearch = null,
     search_operation: u64 = 0,
     shown_search: ?*SearchJob = null,
-    last_search_mode: ?loop.SearchMode = null,
     search_failure: ?anyerror = null,
 
     const PendingSearch = struct { query: [loop.max_query]u8, length: usize, mode: loop.SearchMode };
@@ -288,13 +287,11 @@ pub const Search = struct {
         self.cancelSearch();
         if (self.shown_search) |result| result.destroy();
         self.shown_search = null;
-        self.last_search_mode = null;
         self.search_failure = null;
     }
 
     pub fn search(self: *Search, root: []const u8, query: []const u8, mode: loop.SearchMode) void {
         self.search_failure = null;
-        self.last_search_mode = mode;
         self.cancelSearch();
         if (!loop.validQuery(query)) {
             self.search_failure = error.InvalidQuery;
@@ -366,7 +363,11 @@ pub const Search = struct {
     }
 
     pub fn searchStatus(self: *const Search) []const u8 {
-        if (self.query_job) |job| return if (job.mode == .filenames) "Searching filenames…" else "Searching saved files…";
+        if (self.query_job) |job| return switch (job.mode) {
+            .filenames => "Searching filenames…",
+            .text => "Searching saved files…",
+            .all => "Searching filenames and saved contents…",
+        };
         if (self.search_failure) |err| return switch (err) {
             error.Cancelled => "Search cancelled",
             error.WorkspaceChanged => "Workspace changed. Run the search again.",

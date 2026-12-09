@@ -4281,6 +4281,442 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "4e47a454-8b9f-4875-8df7-c1f7b0c6611b",
+      "timestamp": "2026-12-09T10:38:06Z",
+      "kind": "macos-editor-crash",
+      "summary": "Fixed a ReleaseSafe abort when the minimap used the previous document line count after an Explorer click.",
+      "intentTags": [
+        "macOS",
+        "editor",
+        "minimap",
+        "crash",
+        "Arabic"
+      ],
+      "conversation": "conversations/2026-12-09-10-38-06-4e47a454-8b9f-4875-8df7-c1f7b0c6611b.md",
+      "research": "researches/2026-12-09-10-38-06-4e47a454-8b9f-4875-8df7-c1f7b0c6611b.md",
+      "commands": "commands/2026-12-09-10-38-06-4e47a454-8b9f-4875-8df7-c1f7b0c6611b.md",
+      "artifacts": [
+        "src/composition/native_main.zig",
+        "src/ui/macos/editor.zig",
+        "src/ui/macos/shell.zig"
+      ],
+      "decisions": [
+        "Refresh the editor frame after a document switch",
+        "Read the line count with the active document revision after editor input"
+      ],
+      "verification": [
+        "The prior notarized build reproduced SIGABRT during a long-to-short Explorer switch",
+        "The Explorer smoke regression failed before the fix and passed after it",
+        "The eight native shaping tests passed",
+        "The repaired Mac app built and ran the Arabic sample in a fresh Zigide profile"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
+    },
+    {
+      "id": "2e2b7da9-d228-40d5-b10f-58b69a9486b3",
+      "timestamp": "2026-12-09T11:28:01Z",
+      "kind": "workbench-language-editing",
+      "summary": "Combined live workspace search, made Terminal the default, and added filtered ZLS suggestions plus common file highlighting.",
+      "intentTags": [
+        "search",
+        "terminal",
+        "completion",
+        "file types",
+        "Zig",
+        "Arabic"
+      ],
+      "conversation": "conversations/2026-12-09-11-28-01-2e2b7da9-d228-40d5-b10f-58b69a9486b3.md",
+      "research": "researches/2026-12-09-11-28-01-2e2b7da9-d228-40d5-b10f-58b69a9486b3.md",
+      "commands": "commands/2026-12-09-11-28-01-2e2b7da9-d228-40d5-b10f-58b69a9486b3.md",
+      "artifacts": [
+        "src/application/config/settings.zig",
+        "src/application/work_loop.zig",
+        "src/composition/native_main.zig",
+        "src/composition/workbench.zig",
+        "src/ui/macos/editor.zig",
+        "src/ui/macos/shaping.zig",
+        "src/ui/macos/shell.zig",
+        "src/ui/macos/syntax.zig",
+        "src/ui/macos/terminal.zig"
+      ],
+      "decisions": [
+        "Use one cancellable search traversal for filenames and text",
+        "Reuse validated ZLS completion edits in the editor",
+        "Preserve existing release artifacts and keep this review local"
+      ],
+      "verification": [
+        "Native build, shell smoke, shaping and terminal tests passed",
+        "Mac Arabic query returned filename and content matches and navigated to the text",
+        "Mac Terminal ran an Arabic command",
+        "Real ZLS returned and applied std.debug after typing std.deb",
+        "Mac editor showed JSON, Markdown, YAML, ZON and SQL file modes"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
+    },
+    {
+      "id": "39dc90b7-903c-4681-83e5-b7c13712123c",
+      "timestamp": "2026-12-09T12:03:01Z",
+      "kind": "clangd-language-server",
+      "summary": "Added independent clangd and ZLS sessions to native Zigide and reused the inline completion editor.",
+      "intentTags": [
+        "LSP",
+        "clangd",
+        "C",
+        "C++",
+        "Zig",
+        "Arabic"
+      ],
+      "conversation": "conversations/2026-12-09-12-03-01-39dc90b7-903c-4681-83e5-b7c13712123c.md",
+      "research": "researches/2026-12-09-12-03-01-39dc90b7-903c-4681-83e5-b7c13712123c.md",
+      "commands": "commands/2026-12-09-12-03-01-39dc90b7-903c-4681-83e5-b7c13712123c.md",
+      "artifacts": [
+        "src/adapters/lsp_client.zig",
+        "src/adapters/lsp_results.zig",
+        "src/adapters/zls_executable.zig",
+        "src/application/diagnostics.zig",
+        "src/composition/native_main.zig",
+        "src/ui/macos/editor.zig",
+        "src/ui/macos/shell.zig",
+        "docs/user-guide.md"
+      ],
+      "decisions": [
+        "Route source files to independent language-server connections",
+        "Reuse the ZLS transport, completion UI and edit validation for clangd"
+      ],
+      "verification": [
+        "The Mac app completed and saved C and C++ members and cleared their diagnostics",
+        "ZLS navigated to the Arabic source file while clangd remained ready",
+        "The Arabic sample built and ran on the Mac",
+        "Stopping clangd left ZLS running"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
+    },
+    {
+      "id": "77dd20be-f006-411e-bb81-859aac1d8f78",
+      "timestamp": "2026-12-09T12:24:04Z",
+      "kind": "c-family-keyword-theme",
+      "summary": "Added theme-based C and C++ lexical colors that work with or without clangd.",
+      "intentTags": [
+        "C",
+        "C++",
+        "theme",
+        "editor",
+        "Zig",
+        "Arabic"
+      ],
+      "conversation": "conversations/2026-12-09-12-24-04-77dd20be-f006-411e-bb81-859aac1d8f78.md",
+      "research": "researches/2026-12-09-12-24-04-77dd20be-f006-411e-bb81-859aac1d8f78.md",
+      "commands": "commands/2026-12-09-12-24-04-77dd20be-f006-411e-bb81-859aac1d8f78.md",
+      "artifacts": [
+        "src/ports/module.zig",
+        "src/adapters/lsp_client.zig",
+        "src/application/c_highlight.zig",
+        "src/application/module.zig",
+        "src/composition/native_main.zig",
+        "src/ui/module.zig",
+        "src/ui/macos/editor.zig",
+        "src/ui/macos/syntax.zig"
+      ],
+      "decisions": [
+        "Share C-family file classification with clangd",
+        "Use lexical roles for reserved words and semantic roles for names"
+      ],
+      "verification": [
+        "Native shell smoke and shading tests passed",
+        "C++ in Ember rendered keyword colors with clangd ready",
+        "C in Ember and Daylight rendered keyword colors with clangd stopped",
+        "Arabic Zig source opened with ZLS ready"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
+    },
+    {
+      "id": "fa75c275-5c8c-4c03-abc9-68e2a834e5a0",
+      "timestamp": "2026-12-09T13:21:51Z",
+      "kind": "editor-tooling",
+      "summary": "Added native file icons, prefix completion, and pointer hover documentation for supported source files.",
+      "intentTags": [
+        "macOS",
+        "Zig",
+        "clangd",
+        "LSP",
+        "Arabic",
+        "editor"
+      ],
+      "conversation": "conversations/2026-12-09-13-21-51-fa75c275-5c8c-4c03-abc9-68e2a834e5a0.md",
+      "research": "researches/2026-12-09-13-21-51-fa75c275-5c8c-4c03-abc9-68e2a834e5a0.md",
+      "commands": "commands/2026-12-09-13-21-51-fa75c275-5c8c-4c03-abc9-68e2a834e5a0.md",
+      "artifacts": [
+        "src/ui/macos/icons.zig",
+        "src/ui/macos/editor.zig",
+        "src/ui/macos/shell.zig",
+        "src/composition/native_main.zig",
+        "src/adapters/lsp_client.zig",
+        "src/adapters/lsp_results.zig",
+        "docs/user-guide.md"
+      ],
+      "decisions": [
+        "Use the existing icon themes and C-family path classification",
+        "Use the editor suggestion popup for typed and explicit requests",
+        "Keep pointer hover independent of caret-based requests"
+      ],
+      "verification": [
+        "Repository check passed 259 tests",
+        "Native shell smoke passed pointer hover display and dismissal and kept the caret in place",
+        "Native shaping and terminal tests passed",
+        "ZLS and clangd offered and applied completions on the Mac",
+        "Final Mac build showed ZLS documentation for ptrCast and sliceTo",
+        "Arabic source opened in the Mac fixture and its bytes matched the repository copy"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
+    },
+    {
+      "id": "0e0141b2-f5d1-4859-8692-13211b2e862e",
+      "timestamp": "2026-12-09T13:34:02Z",
+      "kind": "editor-tooling",
+      "summary": "Applied editor syntax colors to code inside native hover tooltips.",
+      "intentTags": [
+        "macOS",
+        "Zig",
+        "editor",
+        "hover",
+        "Arabic"
+      ],
+      "conversation": "conversations/2026-12-09-13-34-02-0e0141b2-f5d1-4859-8692-13211b2e862e.md",
+      "research": "researches/2026-12-09-13-34-02-0e0141b2-f5d1-4859-8692-13211b2e862e.md",
+      "commands": "commands/2026-12-09-13-34-02-0e0141b2-f5d1-4859-8692-13211b2e862e.md",
+      "artifacts": [
+        "src/ui/macos/editor.zig",
+        "src/ui/macos/syntax.zig"
+      ],
+      "decisions": [
+        "Reuse the editor's active syntax palette",
+        "Apply bidirectional isolation only to the rendered built-in name"
+      ],
+      "verification": [
+        "Mac visual check showed themed Zig tokens in a signature and Arabic hover documentation",
+        "Final native build and tooltip smoke passed",
+        "All 12 native syntax and shaping tests passed",
+        "Arabic fixture copy matched the repository source"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
+    },
+    {
+      "id": "6da0370c-68f0-45cb-b6b2-fccd9ecf3e9f",
+      "timestamp": "2026-12-09T13:55:35Z",
+      "kind": "editor-tooling",
+      "summary": "Integrated rust-analyzer and Rust editor presentation, and left-aligned the shared completion popup.",
+      "intentTags": [
+        "macOS",
+        "Zig",
+        "Rust",
+        "rust-analyzer",
+        "Arabic",
+        "editor"
+      ],
+      "conversation": "conversations/2026-12-09-13-55-35-6da0370c-68f0-45cb-b6b2-fccd9ecf3e9f.md",
+      "research": "researches/2026-12-09-13-55-35-6da0370c-68f0-45cb-b6b2-fccd9ecf3e9f.md",
+      "commands": "commands/2026-12-09-13-55-35-6da0370c-68f0-45cb-b6b2-fccd9ecf3e9f.md",
+      "artifacts": [
+        "src/adapters/lsp_client.zig",
+        "src/adapters/lsp_wire.zig",
+        "src/adapters/local_build.zig",
+        "src/adapters/zls_executable.zig",
+        "src/application/diagnostics.zig",
+        "src/application/rust_highlight.zig",
+        "src/composition/native_main.zig",
+        "src/ports/module.zig",
+        "src/ui/macos/editor.zig",
+        "src/ui/macos/icons.zig",
+        "src/ui/macos/shell.zig",
+        "src/ui/macos/syntax.zig",
+        "docs/user-guide.md"
+      ],
+      "decisions": [
+        "Share the existing completion and hover UI across languages",
+        "Preserve Rustup proxy invocation and probe the installed component",
+        "Use Rust Markdown hover to retain syntax-colored declaration fences"
+      ],
+      "verification": [
+        "Repository checks passed 261 tests",
+        "Native shell smoke passed and all 14 native tests passed",
+        "Rust 1.85 fixture built and rust-analyzer started through a disposable rustup proxy",
+        "Rust completion, hover, definition navigation, and diagnostic clearing exercised on the Mac",
+        "Rust source and both Cargo icons checked in Explorer",
+        "ZLS navigated to the Arabic Zig definition in the shared fixture"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
+    },
+    {
+      "id": "91bf1e20-e8f3-4b9e-afdf-09122617fc3b",
+      "timestamp": "2026-12-09T14:15:15Z",
+      "kind": "local-review",
+      "summary": "Brought the Rust-enabled Zigide Mac build forward for the maintainer to test repositories.",
+      "intentTags": [
+        "macOS",
+        "Rust",
+        "local-review"
+      ],
+      "conversation": "conversations/2026-12-09-14-15-15-91bf1e20-e8f3-4b9e-afdf-09122617fc3b.md",
+      "research": "researches/2026-12-09-14-15-15-91bf1e20-e8f3-4b9e-afdf-09122617fc3b.md",
+      "commands": "commands/2026-12-09-14-15-15-91bf1e20-e8f3-4b9e-afdf-09122617fc3b.md",
+      "artifacts": [],
+      "decisions": [
+        "Reuse the running review window and its test toolchain"
+      ],
+      "verification": [
+        "macOS reported the Rust review bundle as the frontmost running application"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
+    },
+    {
+      "id": "89ac0720-8201-47a9-bf7c-8f34a47b29ba",
+      "timestamp": "2026-12-09T14:48:01Z",
+      "kind": "editor-tooling",
+      "summary": "Added gopls, Go syntax colors, and Go source and module icons using the existing native editor features.",
+      "intentTags": [
+        "Go",
+        "gopls",
+        "Zig",
+        "Arabic",
+        "macOS",
+        "editor"
+      ],
+      "conversation": "conversations/2026-12-09-14-48-01-89ac0720-8201-47a9-bf7c-8f34a47b29ba.md",
+      "research": "researches/2026-12-09-14-48-01-89ac0720-8201-47a9-bf7c-8f34a47b29ba.md",
+      "commands": "commands/2026-12-09-14-48-01-89ac0720-8201-47a9-bf7c-8f34a47b29ba.md",
+      "artifacts": [
+        "src/adapters/lsp_client.zig",
+        "src/adapters/local_build.zig",
+        "src/application/go_highlight.zig",
+        "src/application/diagnostics.zig",
+        "src/composition/native_main.zig",
+        "src/composition/toolchain.zig",
+        "src/ports/module.zig",
+        "src/ui/macos/editor.zig",
+        "src/ui/macos/icons.zig",
+        "src/ui/macos/shell.zig",
+        "src/ui/macos/syntax.zig",
+        "docs/user-guide.md"
+      ],
+      "decisions": [
+        "Reuse the native suggestions and hover cards",
+        "Use Go lexical colors for source and fenced hover signatures",
+        "Resolve gopls using the installed Go tools"
+      ],
+      "verification": [
+        "Repository checks passed all 263 tests",
+        "Native shell smoke passed and all 15 native tests passed",
+        "Mac editor verified Go completion and insertion, built-in hover, navigation, and diagnostic clearing",
+        "ZLS opened the Arabic definition in the same Mac workspace",
+        "Zig probe exercised real gopls and ZLS and cleanly stopped both connections",
+        "Go fixture compiled and restored fixture files matched their originals"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
+    },
+    {
+      "id": "cabf5901-7db9-42b4-9a89-d5f29b00af39",
+      "timestamp": "2026-12-09T15:33:46Z",
+      "kind": "editor-tooling",
+      "summary": "Integrated SQLLens with the native completion, hover, and diagnostics UI.",
+      "intentTags": [
+        "SQL",
+        "SQLLens",
+        "Zig",
+        "Arabic",
+        "macOS",
+        "editor"
+      ],
+      "conversation": "conversations/2026-12-09-15-33-46-cabf5901-7db9-42b4-9a89-d5f29b00af39.md",
+      "research": "researches/2026-12-09-15-33-46-cabf5901-7db9-42b4-9a89-d5f29b00af39.md",
+      "commands": "commands/2026-12-09-15-33-46-cabf5901-7db9-42b4-9a89-d5f29b00af39.md",
+      "artifacts": [
+        "src/adapters/lsp_client.zig",
+        "src/application/diagnostics.zig",
+        "src/composition/native_main.zig",
+        "src/ports/module.zig",
+        "src/ui/macos/editor.zig",
+        "src/ui/macos/shell.zig",
+        "src/ui/macos/syntax.zig",
+        "docs/user-guide.md"
+      ],
+      "decisions": [
+        "Use SQLLens over stdio with plugins disabled",
+        "Reuse the active editor palette for SQL tokens in source and hover"
+      ],
+      "verification": [
+        "Repository checks passed all 264 tests",
+        "Native shell smoke passed and all 16 native tests passed",
+        "Mac app was foreground with SQLLens and ZLS running",
+        "Live Zig adapter probe verified completion, hover, diagnostics, Arabic Zig definition navigation, and shutdown",
+        "Desktop automation timed out before the interactive visual check"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
+    },
+    {
+      "id": "5830f10c-3856-4c02-a13f-2fb8de18796f",
+      "timestamp": "2026-12-09T15:36:03Z",
+      "kind": "publication",
+      "summary": "Prepared the tested native editor and multi-language changes for a GitHub pull request.",
+      "intentTags": [
+        "macOS",
+        "editor",
+        "language-servers",
+        "SQL",
+        "GitHub",
+        "PR"
+      ],
+      "conversation": "conversations/2026-12-09-15-36-03-5830f10c-3856-4c02-a13f-2fb8de18796f.md",
+      "research": "researches/2026-12-09-15-36-03-5830f10c-3856-4c02-a13f-2fb8de18796f.md",
+      "commands": "commands/2026-12-09-15-36-03-5830f10c-3856-4c02-a13f-2fb8de18796f.md",
+      "artifacts": [
+        "agents/history.json",
+        "docs/user-guide.md",
+        "src/"
+      ],
+      "decisions": [
+        "Publish the accumulated candidate from its isolated checkout",
+        "Open one draft pull request against main"
+      ],
+      "verification": [
+        "GitHub main matched the parent of the tested local changes",
+        "Reviewed the candidate diff and previous Mac test evidence"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }

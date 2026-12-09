@@ -96,6 +96,31 @@ const SyntaxCache = struct {
     }
 };
 
+const AutomaticCompletion = struct {
+    document: u64,
+    version: u64,
+    start: usize,
+    caret: usize,
+    due: i96,
+    explicit: bool = false,
+    requested: bool = false,
+
+    fn matches(self: AutomaticCompletion, current: shell.Cursor) bool {
+        return self.document == current.id and self.version == current.version and self.caret == current.caret and current.anchor == current.caret;
+    }
+};
+
+const LanguageConnection = struct {
+    client: Lsp,
+    targets: [Lsp.max_results]?LanguageTarget = @splat(null),
+    received: bool = false,
+    automatic_completion: ?AutomaticCompletion = null,
+    feedback: ?[]const u8 = null,
+    searching_symbols: bool = false,
+    previous_phase: Lsp.Phase = .stopped,
+    autostart_attempted: bool = false,
+};
+
 const State = struct {
     allocator: std.mem.Allocator,
     clock: adapters.SystemClock,
@@ -127,14 +152,9 @@ const State = struct {
     pending_workbench: ?shell.WorkAction = null,
     workbench: Workbench,
     terminal: terminal_adapter.Terminal,
-    lsp: adapters.LspClient,
-    language_targets: [Lsp.max_results]?LanguageTarget = @splat(null),
-    language_received: bool = false,
-    language_feedback: ?[]const u8 = null,
-    searching_symbols: bool = false,
+    languages: std.EnumArray(Lsp.Server, LanguageConnection),
     outline_cache: ?OutlineCache = null,
     syntax_cache: ?SyntaxCache = null,
-    previous_lsp_phase: Lsp.Phase = .stopped,
     toolchain: Toolchain.Setup,
     language_start_pending: bool = false,
     watch: adapters.macos_watch.Watch,
@@ -158,19 +178,31 @@ const State = struct {
             .toolchain = .init(init_data.gpa, init_data.io, init_data.environ_map),
             .workbench = Workbench.init(init_data.gpa, init_data.io, init_data.environ_map),
             .terminal = .init(init_data.gpa, init_data.io),
-            .lsp = adapters.LspClient.init(init_data.gpa, init_data.io),
+            .languages = .initFill(.{ .client = Lsp.init(init_data.gpa, init_data.io) }),
             .watch = .{ .allocator = init_data.gpa },
             .extension_process = .{ .io = init_data.io },
         };
         errdefer self.workbench.deinit();
         errdefer self.toolchain.deinit();
-        errdefer self.lsp.deinit();
+        errdefer for (&self.languages.values) |*language| language.client.deinit();
         self.context = application.Context.init(self.allocator, .{
             .clock = self.clock.clock(),
             .log_sink = .{ .context = self, .write = writeLog },
             .ui = self.queue.port(),
         });
-        self.lsp.diagnostic_sink = .{ .context = self, .receive = receiveDiagnostics };
+        self.languages.getPtr(.zls).client.diagnostic_sink = .{ .context = self, .receive = receiveZlsDiagnostics };
+        const clangd = &self.languages.getPtr(.clangd).client;
+        clangd.server = .clangd;
+        clangd.diagnostic_sink = .{ .context = self, .receive = receiveClangdDiagnostics };
+        const rust = &self.languages.getPtr(.rust_analyzer).client;
+        rust.server = .rust_analyzer;
+        rust.diagnostic_sink = .{ .context = self, .receive = receiveRustDiagnostics };
+        const gopls = &self.languages.getPtr(.gopls).client;
+        gopls.server = .gopls;
+        gopls.diagnostic_sink = .{ .context = self, .receive = receiveGoDiagnostics };
+        const sql = &self.languages.getPtr(.sqllens).client;
+        sql.server = .sqllens;
+        sql.diagnostic_sink = .{ .context = self, .receive = receiveSqlDiagnostics };
         errdefer self.context.deinit();
         self.workspace = application.Workspace.init(self.allocator, self.resources.port());
         errdefer self.workspace.deinit();
@@ -312,6 +344,10 @@ const State = struct {
                 }
                 fn call(raw: *anyopaque, _: application.CommandArguments, _: foundation.cancellation.Token) !void {
                     const owner: *State = @ptrCast(@alignCast(raw));
+                    if (feature == .completion and Host.requestSuggestions()) {
+                        owner.pending_workbench = .complete;
+                        return;
+                    }
                     owner.pending_workbench = switch (feature) {
                         .references => .references,
                         .definition => .definition,
@@ -320,14 +356,38 @@ const State = struct {
                         else => .language,
                     };
                     if (feature == .workspace_symbols) {
-                        if (owner.lsp.pending_probe != null) owner.lsp.cancelProbe() else owner.lsp.clearResult();
-                        owner.searching_symbols = true;
-                        owner.language_feedback = null;
+                        const language = owner.activeLanguage();
+                        if (language.client.pending_probe != null) language.client.cancelProbe() else language.client.clearResult();
+                        language.searching_symbols = true;
+                        language.feedback = null;
                     } else try owner.runLanguageQuery(feature, "");
                 }
             };
             const descriptor = language_commands.get(feature);
             _ = try self.context.commands.register(descriptor.id, .{ .context = self, .title = descriptor.title, .call = Command.call, .enabled = Command.enabled });
+        }
+    }
+
+    fn activeLanguage(self: *State) *LanguageConnection {
+        const session = &self.workspace.session;
+        const view = if (session.active) |id| session.view(id) catch null else null;
+        const server = if (view) |doc| Lsp.Server.forPath(doc.resource) orelse .zls else .zls;
+        return self.languages.getPtr(server);
+    }
+
+    fn languageBusy(self: *const State) bool {
+        for (&self.languages.values) |*language| if (language.client.busy()) return true;
+        return false;
+    }
+
+    fn stopLanguages(self: *State) void {
+        self.language_start_pending = false;
+        for (&self.languages.values) |*language| {
+            language.autostart_attempted = false;
+            language.automatic_completion = null;
+            language.searching_symbols = false;
+            language.feedback = null;
+            language.client.stop();
         }
     }
 
@@ -337,6 +397,8 @@ const State = struct {
         const view = if (session.active) |id| session.view(id) catch null else null;
         if (view) |doc| {
             if (doc.external_changed and feature != .workspace_symbols) return "Resolve the document’s external change first";
+            if (Lsp.Server.forPath(doc.resource) == null and feature != .workspace_symbols)
+                return "Open a Zig, C, C++, Rust, Go, or SQL file in the workspace";
         }
         const document: ?Lsp.Document = if (view) |doc| .{
             .id = @intFromEnum(doc.id),
@@ -345,7 +407,7 @@ const State = struct {
             .saved = doc.saved_version,
             .bytes = "",
         } else null;
-        return self.lsp.unavailable(feature, document);
+        return self.activeLanguage().client.unavailable(feature, document);
     }
 
     fn runLanguageQuery(self: *State, feature: Lsp.Feature, query: []const u8) !void {
@@ -354,7 +416,9 @@ const State = struct {
         const view = if (feature == .workspace_symbols) null else try session.view(session.active.?);
         var snapshot = if (view) |doc| try doc.model.snapshot(self.allocator) else null;
         defer if (snapshot) |*owned| owned.deinit();
-        try self.lsp.query(.{
+        const language = self.activeLanguage();
+        language.automatic_completion = null;
+        try language.client.query(.{
             .feature = feature,
             .document = if (view) |doc| .{
                 .id = @intFromEnum(doc.id),
@@ -368,9 +432,34 @@ const State = struct {
             .tab_size = self.editor.tab_size,
             .insert_spaces = self.editor.insert_spaces,
         });
-        self.language_received = false;
-        self.language_feedback = null;
-        self.searching_symbols = feature == .workspace_symbols;
+        language.received = false;
+        language.feedback = null;
+        language.searching_symbols = feature == .workspace_symbols;
+    }
+
+    fn updateAutomaticCompletion(self: *State, language: *LanguageConnection) void {
+        var pending = language.automatic_completion orelse return;
+        const current = Host.cursor();
+        if (current == null or !pending.matches(current.?) or self.editor.mark != null or
+            (!pending.explicit and !self.configuration.settings.get(.suggest_on_type).value.boolean) or self.activeLanguage() != language or
+            language.client.phase == .failed or language.client.stop_wanted)
+        {
+            _ = dismissAutomaticCompletion(language);
+            return;
+        }
+        if (pending.requested or self.clock.clock().monotonic().ns < pending.due or self.languageUnavailable(.completion) != null) return;
+        self.runLanguageQuery(.completion, "") catch return;
+        pending.requested = true;
+        language.automatic_completion = pending;
+    }
+
+    fn dismissAutomaticCompletion(language: *LanguageConnection) bool {
+        const pending = language.automatic_completion orelse return false;
+        language.automatic_completion = null;
+        if (pending.requested) {
+            if (language.client.pending_probe != null) language.client.cancelProbe() else language.client.clearResult();
+        }
+        return true;
     }
 
     fn languageDocument(self: *const State, info: Lsp.RequestInfo) ?application.DocumentId {
@@ -382,7 +471,7 @@ const State = struct {
         return id;
     }
 
-    fn stampLanguageResult(self: *State, target: Lsp.Location) !LanguageTarget {
+    fn stampLanguageResult(self: *State, client: *const Lsp, target: Lsp.Location) !LanguageTarget {
         const session = &self.workspace.session;
         const root = session.root orelse return error.WorkspaceClosed;
         const relative = application.work_loop.relativePath(root.path, target.path) orelse return error.OutsideWorkspace;
@@ -390,7 +479,7 @@ const State = struct {
         while (session.documentIdAt(index)) |id| : (index += 1) {
             const view = try session.view(id);
             if (!std.mem.eql(u8, view.resource, target.path)) continue;
-            if (view.external_changed or self.lsp.documentVersion(target.path) != view.model.version) return error.StaleLocation;
+            if (view.external_changed or client.documentVersion(target.path) != view.model.version) return error.StaleLocation;
             const disk = try self.tree_files.stamp(root.path, relative);
             const base = (try session.baseStamp(id)) orelse return error.StaleLocation;
             if (!disk.eql(base)) return error.StaleLocation;
@@ -399,26 +488,27 @@ const State = struct {
         return .{ .stamp = try self.tree_files.stamp(root.path, relative), .document = null, .version = null };
     }
 
-    fn receiveLanguage(self: *State) void {
-        const info = self.lsp.request_info orelse return;
+    fn receiveLanguage(self: *State, language: *LanguageConnection) void {
+        const client = &language.client;
+        const info = client.request_info orelse return;
         if (info.document != null and self.languageDocument(info) == null) {
-            if (self.lsp.pending_probe != null) self.lsp.cancelProbe() else if (self.lsp.outcome == .result) self.lsp.clearResult();
+            if (client.pending_probe != null) client.cancelProbe() else if (client.outcome == .result) client.clearResult();
             return;
         }
-        if (self.lsp.outcome != .result or self.language_received) return;
-        self.language_received = true;
-        switch (self.lsp.outcome.result) {
+        if (client.outcome != .result or language.received) return;
+        language.received = true;
+        switch (client.outcome.result) {
             .formatting => |edits| {
                 self.applyLanguageEdits(info, edits) catch {
-                    self.language_feedback = "Formatting edits were rejected. Run Format Document again.";
+                    language.feedback = "Formatting edits were rejected. Run Format Document again.";
                     return;
                 };
-                self.language_feedback = if (edits.len == 0) "Document is already formatted" else "Document formatted. Undo restores the previous text.";
-                self.lsp.clearResult();
+                language.feedback = if (edits.len == 0) "Document is already formatted" else "Document formatted. Undo restores the previous text.";
+                client.clearResult();
             },
             .items => |items| {
                 for (items.entries, 0..) |item, i| {
-                    self.language_targets[i] = if (item.location) |target| self.stampLanguageResult(target) catch null else null;
+                    language.targets[i] = if (item.location) |target| self.stampLanguageResult(client, target) catch null else null;
                 }
             },
             else => {},
@@ -443,7 +533,7 @@ const State = struct {
         });
     }
 
-    fn openLanguageTarget(self: *State, item: Lsp.Location, stamp: LanguageTarget) !void {
+    fn openLanguageTarget(self: *State, client: *const Lsp, item: Lsp.Location, stamp: LanguageTarget) !void {
         const session = &self.workspace.session;
         const root = session.root orelse return error.WorkspaceClosed;
         const path = application.work_loop.relativePath(root.path, item.path) orelse return error.OutsideWorkspace;
@@ -464,7 +554,7 @@ const State = struct {
             break;
         }
         if (stamp.document != null and snapshot == null) return error.StaleLocation;
-        const range = try self.lsp.locationSpan(if (snapshot) |buffer| buffer.bytes else disk.bytes, item);
+        const range = try client.locationSpan(if (snapshot) |buffer| buffer.bytes else disk.bytes, item);
         const document = try self.workspace.openTreeFileAtStamp(tree, path, expected);
         const view = try session.view(document);
         try session.select(document, .{ .version = view.model.version, .anchor = range.start, .active = range.end });
@@ -495,7 +585,7 @@ const State = struct {
     fn deinit(self: *State) void {
         self.terminal.deinit();
         self.watch.stop();
-        self.lsp.deinit();
+        for (&self.languages.values) |*language| language.client.deinit();
         self.extensions.deinit();
         if (self.extension_catalog) |*catalogue| catalogue.deinit();
         self.workbench.deinit();
@@ -543,12 +633,32 @@ const State = struct {
         self.workbench.output.record(.application, message);
     }
 
-    fn receiveDiagnostics(raw: *anyopaque, event: diagnostics.Event) void {
+    fn receiveZlsDiagnostics(raw: *anyopaque, event: diagnostics.Event) void {
+        receiveDiagnostics(raw, .zls, event);
+    }
+
+    fn receiveClangdDiagnostics(raw: *anyopaque, event: diagnostics.Event) void {
+        receiveDiagnostics(raw, .clangd, event);
+    }
+
+    fn receiveRustDiagnostics(raw: *anyopaque, event: diagnostics.Event) void {
+        receiveDiagnostics(raw, .rust_analyzer, event);
+    }
+
+    fn receiveGoDiagnostics(raw: *anyopaque, event: diagnostics.Event) void {
+        receiveDiagnostics(raw, .gopls, event);
+    }
+
+    fn receiveSqlDiagnostics(raw: *anyopaque, event: diagnostics.Event) void {
+        receiveDiagnostics(raw, .sqllens, event);
+    }
+
+    fn receiveDiagnostics(raw: *anyopaque, owner: diagnostics.Owner, event: diagnostics.Event) void {
         const self: *State = @ptrCast(@alignCast(raw));
         const store = &self.workbench.problems;
         switch (event) {
-            .reset => store.clearOwner(.zls),
-            .close => |id| store.forget(.{ .owner = .zls, .resource = id }),
+            .reset => store.clearOwner(owner),
+            .close => |id| store.forget(.{ .owner = owner, .resource = id }),
             .replace => |report| {
                 const session = &self.workspace.session;
                 const root = session.root orelse return;
@@ -565,13 +675,13 @@ const State = struct {
                         row.target = .{ .buffer = .{ .id = id, .version = version, .span = span } };
                     };
                 }
-                const changed = store.replace(.{ .owner = .zls, .resource = report.document }, report.version, rows[0..count], report.limited or count < report.entries.len) catch {
+                const changed = store.replace(.{ .owner = owner, .resource = report.document }, report.version, rows[0..count], report.limited or count < report.entries.len) catch {
                     self.workbench.problem_failure = true;
                     return;
                 };
                 if (changed and count != 0) {
                     var scratch: [64]u8 = undefined;
-                    const message = std.fmt.bufPrint(&scratch, "ZLS published {d} diagnostic{s}", .{ count, if (count == 1) "" else "s" }) catch "ZLS published diagnostics";
+                    const message = std.fmt.bufPrint(&scratch, "{s} published {d} diagnostic{s}", .{ diagnostics.ownerName(owner), count, if (count == 1) "" else "s" }) catch return;
                     self.workbench.output.record(.zls, message);
                 }
             },
@@ -624,10 +734,7 @@ const State = struct {
         self.workbench.reset(self.workspace.session.generation);
         self.terminal.stop();
         self.extension_build = null;
-        self.language_start_pending = false;
-        self.lsp.stop();
-        self.searching_symbols = false;
-        self.language_feedback = null;
+        self.stopLanguages();
         self.explorer.reset(null) catch unreachable;
         self.clearWorkspaceSettings();
         switch (pending) {
@@ -650,10 +757,7 @@ const State = struct {
         if (self.workbench.generation != self.workspace.session.generation) {
             self.workbench.reset(self.workspace.session.generation);
             self.terminal.stop();
-            self.language_start_pending = false;
-            self.lsp.stop();
-            self.searching_symbols = false;
-            self.language_feedback = null;
+            self.stopLanguages();
         }
         self.editor.cancel();
         self.queue.invalidate();
@@ -710,8 +814,8 @@ const State = struct {
         self.workspace_settings = null;
     }
 
-    fn syncLanguage(self: *State) !void {
-        if (self.lsp.phase != .ready) return;
+    fn syncLanguage(self: *State, client: *Lsp) !void {
+        if (client.phase != .ready) return;
         const session = &self.workspace.session;
         const root = session.root orelse return;
         var present: [adapters.LspClient.max_documents]u64 = undefined;
@@ -721,21 +825,21 @@ const State = struct {
             const id = session.documentIdAt(index) orelse break;
             const view = session.view(id) catch continue;
             if (application.work_loop.relativePath(root.path, view.resource) == null) continue;
-            if (!std.mem.endsWith(u8, view.resource, ".zig") and !std.mem.endsWith(u8, view.resource, ".zon")) continue;
+            if (Lsp.Server.forPath(view.resource) != client.server) continue;
             if (view.model.len() > adapters.LspClient.max_document_bytes) continue;
-            self.lsp.observeDocument(@intFromEnum(id), view.resource, view.model.version);
+            client.observeDocument(@intFromEnum(id), view.resource, view.model.version);
             present[length] = @intFromEnum(id);
             length += 1;
         }
-        try self.lsp.endSync(present[0..length]);
+        try client.endSync(present[0..length]);
         var synced: usize = 0;
         for (present[0..length]) |id| {
             const view = session.view(@enumFromInt(id)) catch continue;
-            if (!self.lsp.wantsDocument(id, view.resource, view.model.version, view.saved_version)) continue;
+            if (!client.wantsDocument(id, view.resource, view.model.version, view.saved_version)) continue;
             var snapshot = try view.model.snapshot(self.allocator);
             defer snapshot.deinit();
-            const saved = if (self.lsp.wantsSavedText(id, view.saved_version)) try session.savedText(@enumFromInt(id)) else "";
-            try self.lsp.sync(.{ .id = id, .path = view.resource, .version = snapshot.version, .saved = view.saved_version, .bytes = snapshot.bytes, .saved_bytes = saved });
+            const saved = if (client.wantsSavedText(id, view.saved_version)) try session.savedText(@enumFromInt(id)) else "";
+            try client.sync(.{ .id = id, .path = view.resource, .version = snapshot.version, .saved = view.saved_version, .bytes = snapshot.bytes, .saved_bytes = saved });
             synced += 1;
             if (synced == 2) break;
         }
@@ -774,7 +878,7 @@ const WorkspaceLaunch = struct {
         if (self.file) |file| {
             _ = state.workspace.openTreeFile(state.tree_files.port(), file) catch return state.setFailure(.explorer);
         }
-        if (self.start_zls) Host.startLanguage();
+        if (self.start_zls) Host.startZls();
     }
 };
 
@@ -837,7 +941,7 @@ fn runSmoke(init: std.process.Init) !u8 {
     const dir = try std.Io.Dir.openDirAbsolute(init.io, path, .{});
     defer dir.close(init.io);
     const longer_document = "// minimap\n" ** 100;
-    try dir.writeFile(init.io, .{ .sub_path = "fixture.zig", .data = "before\n" ++ longer_document });
+    try dir.writeFile(init.io, .{ .sub_path = "fixture.zig", .data = "const before = 0;\n" ++ longer_document });
     try dir.createDir(init.io, "examples", .default_dir);
     const arabic_source = "// مرحبا في Zigide\n// مرحبا مرة أخرى\n// " ++ "نص طويل في Zigide مع أرقام ١٢٣ وإشارة 👩‍💻. " ** 10 ++ "\n";
     try dir.writeFile(init.io, .{ .sub_path = "examples/نص.zig", .data = arabic_source });
@@ -846,7 +950,7 @@ fn runSmoke(init: std.process.Init) !u8 {
     if (status != 0) return status;
     const bytes = try dir.readFileAlloc(init.io, "fixture.zig", init.gpa, .limited(4096));
     defer init.gpa.free(bytes);
-    if (!std.mem.eql(u8, bytes, "after\n" ++ longer_document)) return error.SmokeDirtySaveDidNotPersist;
+    if (!std.mem.eql(u8, bytes, "const after = 0;\n" ++ longer_document)) return error.SmokeDirtySaveDidNotPersist;
     const arabic = try dir.readFileAlloc(init.io, "examples/نص.zig", init.gpa, .limited(4096));
     defer init.gpa.free(arabic);
     if (!std.mem.eql(u8, arabic, "// toolbar save\n" ++ arabic_source)) return error.SmokeArabicSourceChanged;
@@ -867,7 +971,9 @@ const Host = struct {
             .{ .path = "fixture.zig", .entry = .{ .severity = .information, .message = "Related note" } },
         }, false);
         const id = try state.workspace.openFile("fixture.zig");
-        try state.workspace.session.edit(id, &.{.{ .start = 0, .end = 6, .inserted = "after" }});
+        try state.workspace.session.edit(id, &.{.{ .start = 6, .end = 12, .inserted = "after" }});
+        const view = try state.workspace.session.view(id);
+        try state.workspace.session.select(id, .{ .version = view.model.version, .anchor = 11, .active = 11 });
     }
 
     pub fn smokeWordWrap(enabled: bool) !void {
@@ -987,29 +1093,32 @@ const Host = struct {
             state.context.shutdown(state.deadline()) catch state.setFailure(.lifecycle);
             return;
         }
-        state.syncLanguage() catch |err| state.lsp.reportSyncFailure(err);
         const session = &state.workspace.session;
+        const active_view = if (session.active) |id| session.view(id) catch null else null;
         if (!state.smoke) {
             state.toolchain.tick(session.generation, if (session.root) |root| root.path else null);
             driveLanguageStart();
+            if (active_view) |active| if (Lsp.Server.forPath(active.resource)) |server| {
+                if (server != .zls and !state.languages.getPtr(server).autostart_attempted) startExternalLanguage(server);
+            };
         }
-        const active_view = if (session.active) |id| session.view(id) catch null else null;
-        state.lsp.setInlayHints(state.configuration.settings.get(.inlay_hints).value.boolean);
-        if (active_view) |active|
-            state.lsp.decorateDocument(@intFromEnum(active.id), active.model.version)
-        else
-            state.lsp.decorateDocument(null, 0);
-        state.receiveLanguage();
-        state.lsp.tick();
-        if (state.previous_lsp_phase != state.lsp.phase) {
-            state.previous_lsp_phase = state.lsp.phase;
-            // The phase name is closed metadata. Server stderr is drained
-            // without retaining raw log lines or protocol payloads.
-            var buffer: [80]u8 = undefined;
-            const message = std.fmt.bufPrint(&buffer, "ZLS · {s}", .{@tagName(state.lsp.phase)}) catch unreachable;
-            state.workbench.output.record(.zls, message);
+        for (&state.languages.values) |*language| {
+            const client = &language.client;
+            state.syncLanguage(client) catch |err| client.reportSyncFailure(err);
+            const active = if (active_view) |doc| if (Lsp.Server.forPath(doc.resource) == client.server) doc else null else null;
+            client.setInlayHints(state.configuration.settings.get(.inlay_hints).value.boolean);
+            if (active) |doc| client.decorateDocument(@intFromEnum(doc.id), doc.model.version) else client.decorateDocument(null, 0);
+            state.receiveLanguage(language);
+            client.tick();
+            if (language.previous_phase != client.phase) {
+                language.previous_phase = client.phase;
+                var buffer: [80]u8 = undefined;
+                const message = std.fmt.bufPrint(&buffer, "{s} · {s}", .{ client.server.name(), @tagName(client.phase) }) catch unreachable;
+                state.workbench.output.record(.zls, message);
+            }
+            state.receiveLanguage(language);
+            state.updateAutomaticCompletion(language);
         }
-        state.receiveLanguage();
         state.configuration.poll(now) catch state.setFailure(.configuration);
         state.editor.tab_size = @intCast(state.configuration.settings.get(.tab_size).value.integer);
         state.editor.insert_spaces = state.configuration.settings.get(.insert_spaces).value.boolean;
@@ -1053,7 +1162,7 @@ const Host = struct {
     }
 
     pub fn stopped() bool {
-        return state.context.state == .stopped and !state.lsp.busy() and state.terminal.pid == null;
+        return state.context.state == .stopped and !state.languageBusy() and state.terminal.pid == null;
     }
 
     pub fn hasPrompt() bool {
@@ -1290,6 +1399,7 @@ const Host = struct {
             .settings => "zigide.configuration.editUser",
             .language => "zigide.language.show",
             .hover => language_commands.get(.hover).id,
+            .complete => language_commands.get(.completion).id,
             .format => language_commands.get(.formatting).id,
             .problems => "zigide.workspace.problems",
             .output => "zigide.workspace.output",
@@ -1367,6 +1477,10 @@ const Host = struct {
         state.workbench.workspace_search.search(root.path, query, mode);
     }
 
+    pub fn clearSearch() void {
+        state.workbench.workspace_search.reset(state.workspace.session.generation);
+    }
+
     pub fn cancelSearch() void {
         state.workbench.workspace_search.cancelSearch();
     }
@@ -1386,7 +1500,7 @@ const Host = struct {
             .workspace => .workspace_symbols,
         };
         if (state.languageUnavailable(feature)) |reason| return reason;
-        state.runLanguageQuery(feature, query) catch return "ZLS could not start the symbol request.";
+        state.runLanguageQuery(feature, query) catch return "The language server could not start the symbol request.";
         return null;
     }
 
@@ -1510,25 +1624,63 @@ const Host = struct {
     pub fn recheckTools() void {
         state.toolchain.recheck() catch return state.setFailure(.toolchain);
         state.message = null;
-        state.language_feedback = null;
+        state.languages.getPtr(.zls).feedback = null;
     }
 
     pub fn changeTool(kind: shell.ToolKind, path: ?[]const u8) void {
-        if (state.lsp.busy() or state.workbench.build.child != null or state.workbench.approval) return;
+        const language = state.languages.getPtr(.zls);
+        if (language.client.busy() or state.workbench.build.child != null or state.workbench.approval) return;
         state.toolchain.save(switch (kind) {
             .zig => .zig,
             .zls => .zls,
         }, path) catch
             return state.setFailure(.toolchain);
         state.message = null;
-        state.language_feedback = null;
+        language.feedback = null;
         state.language_start_pending = false;
     }
 
     pub fn startLanguage() void {
-        if (state.workspace.session.root == null or state.lsp.busy()) return;
+        switch (state.activeLanguage().client.server) {
+            .zls => startZls(),
+            .clangd, .rust_analyzer, .gopls, .sqllens => |server| startExternalLanguage(server),
+        }
+    }
+
+    fn startZls() void {
+        const language = state.languages.getPtr(.zls);
+        if (state.workspace.session.root == null or language.client.busy()) return;
         state.language_start_pending = true;
-        state.language_feedback = "Checking Zig and ZLS executables…";
+        language.feedback = "Checking Zig and ZLS executables…";
+    }
+
+    fn startExternalLanguage(server: Lsp.Server) void {
+        const root = state.workspace.session.root orelse return;
+        const language = state.languages.getPtr(server);
+        if (language.client.busy()) return;
+        language.autostart_attempted = true;
+        language.feedback = null;
+        const env = state.workbench.environment;
+        language.client.start(.{
+            .root = root.path,
+            .configured = env.get(switch (server) {
+                .clangd => "ZIGIDE_CLANGD",
+                .rust_analyzer => "ZIGIDE_RUST_ANALYZER",
+                .gopls => "ZIGIDE_GOPLS",
+                .sqllens => "ZIGIDE_SQLLENS",
+                .zls => unreachable,
+            }),
+            .path = env.get("PATH") orelse "/usr/bin:/opt/homebrew/bin:/usr/local/bin",
+            .home = env.get("HOME"),
+            .temporary = env.get("TMPDIR"),
+            .cargo_home = env.get("CARGO_HOME"),
+            .rustup_home = env.get("RUSTUP_HOME"),
+            .go_bin = env.get("GOBIN"),
+            .go_path = env.get("GOPATH"),
+            .go_root = env.get("GOROOT"),
+            .go_cache = env.get("GOCACHE"),
+            .go_module_cache = env.get("GOMODCACHE"),
+        }) catch |err| language.client.reportSyncFailure(err);
     }
 
     fn driveLanguageStart() void {
@@ -1536,83 +1688,94 @@ const Host = struct {
         const root = state.workspace.session.root orelse return;
         if (state.toolchain.view(.zig).phase == .checking or state.toolchain.view(.zls).phase == .checking) return;
         state.language_start_pending = false;
+        const language = state.languages.getPtr(.zls);
         const zig = state.toolchain.executable(.zig) catch {
-            state.language_feedback = "Zig is unavailable. Check the Zig executable in Toolchain settings.";
+            language.feedback = "Zig is unavailable. Check the Zig executable in Toolchain settings.";
             return;
         };
         const zls = state.toolchain.executable(.zls) catch {
-            state.language_feedback = "ZLS is unavailable. Check the ZLS executable in Toolchain settings.";
+            language.feedback = "ZLS is unavailable. Check the ZLS executable in Toolchain settings.";
             return;
         };
-        state.language_feedback = null;
+        language.feedback = null;
         const env = state.workbench.environment;
-        state.lsp.start(.{
+        language.client.start(.{
             .root = root.path,
             .configured = zls,
             .path = env.get("PATH") orelse "",
             .zig = zig,
             .home = env.get("HOME"),
             .temporary = env.get("TMPDIR"),
-        }) catch |err| state.lsp.reportSyncFailure(err);
+        }) catch |err| language.client.reportSyncFailure(err);
     }
 
     pub fn stopLanguage() void {
-        state.language_start_pending = false;
-        state.lsp.stop();
-        state.searching_symbols = false;
-        state.language_feedback = null;
+        const language = state.activeLanguage();
+        if (language.client.server == .zls) state.language_start_pending = false;
+        language.client.stop();
+        language.automatic_completion = null;
+        language.searching_symbols = false;
+        language.feedback = null;
     }
 
     pub fn documentSymbols() void {
         state.runLanguageQuery(.document_symbols, "") catch {
-            state.language_feedback = "Document symbols are unavailable. Check the active document and ZLS status.";
+            state.activeLanguage().feedback = "Document symbols are unavailable. Check the active file and language server.";
         };
     }
 
     pub fn workspaceSymbols(query: []const u8) void {
         state.runLanguageQuery(.workspace_symbols, query) catch {
-            state.language_feedback = "Workspace symbol search is unavailable.";
+            state.activeLanguage().feedback = "Workspace symbol search is unavailable.";
         };
     }
 
     pub fn dismissLanguage() void {
-        if (state.lsp.pending_probe != null) state.lsp.cancelProbe() else state.lsp.clearResult();
-        state.language_feedback = null;
+        const language = state.activeLanguage();
+        language.automatic_completion = null;
+        if (language.client.pending_probe != null) language.client.cancelProbe() else language.client.clearResult();
+        language.feedback = null;
     }
 
     pub fn clearLanguageResults() void {
-        state.searching_symbols = false;
+        state.activeLanguage().searching_symbols = false;
         dismissLanguage();
     }
 
     pub fn dismissLanguageFromKeyboard(in_editor: bool) bool {
-        if (in_editor and (state.lsp.request_info == null or state.lsp.request_info.?.feature != .hover)) return false;
-        if (state.lsp.pending_probe != null) {
+        const language = state.activeLanguage();
+        const client = &language.client;
+        if (in_editor and State.dismissAutomaticCompletion(language)) return true;
+        if (in_editor and (client.request_info == null or client.request_info.?.feature != .hover)) return false;
+        if (client.pending_probe != null) {
             dismissLanguage();
-        } else if (state.lsp.request_info != null or state.searching_symbols) {
+        } else if (client.request_info != null or language.searching_symbols) {
             clearLanguageResults();
         } else return false;
         return true;
     }
 
     pub fn chooseLanguageResult(index: usize) bool {
-        const info = state.lsp.request_info orelse return false;
-        if (state.lsp.outcome != .result or state.lsp.outcome.result != .items) return false;
-        const entries = state.lsp.outcome.result.items.entries;
+        const language = state.activeLanguage();
+        const client = &language.client;
+        const info = client.request_info orelse return false;
+        if (client.outcome != .result or client.outcome.result != .items) return false;
+        const entries = client.outcome.result.items.entries;
         if (index >= entries.len or (info.document != null and state.languageDocument(info) == null)) return false;
         const item = entries[index];
         if (info.feature == .completion) {
             state.applyLanguageEdits(info, item.edits) catch {
-                state.language_feedback = "Completion edits were rejected. Request completions again.";
+                language.feedback = "Completion edits were rejected. Request completions again.";
                 return false;
             };
-            state.lsp.clearResult();
-            state.language_feedback = "Completion applied";
+            client.clearResult();
+            language.automatic_completion = null;
+            language.feedback = "Completion applied";
             return true;
         }
-        const stamp = state.language_targets[index] orelse return false;
-        state.openLanguageTarget(item.location orelse return false, stamp) catch {
-            state.language_feedback = "This location changed or is unavailable. Run the language command again.";
+        const stamp = language.targets[index] orelse return false;
+        state.openLanguageTarget(client, item.location orelse return false, stamp) catch {
+            language.feedback = "This location changed or is unavailable. Run the language command again.";
             return false;
         };
         return true;
@@ -1705,7 +1868,7 @@ const Host = struct {
                     .id = id,
                     .owner = batch.key.owner,
                     .diagnostic = row,
-                    .location = if (location == .unavailable and batch.key.owner == .zls and batch.version == null) .unverified else location,
+                    .location = if (location == .unavailable and diagnostics.isLanguageServer(batch.key.owner) and batch.version == null) .unverified else location,
                 }) catch {
                     view.failed = true;
                     break;
@@ -1825,7 +1988,7 @@ const Host = struct {
             .status = state.status.document,
             .tree = state.explorer.rows(arena) catch &.{},
             .matches = work.workspace_search.searchResults(arena),
-            .search_result_mode = work.workspace_search.last_search_mode,
+            .search_needs_refresh = if (work.workspace_search.search_failure) |failure| failure == error.WorkspaceChanged else false,
             .search_status = work.workspace_search.searchStatus(),
             .search_running = work.workspace_search.query_job != null,
             .quick_matches = work.quick_open.searchResults(arena),
@@ -1895,13 +2058,20 @@ const Host = struct {
             const view = session.view(id) catch return result;
             result.line_count = view.model.lineCount();
             result.file_bytes = view.model.len();
-            result.document_language = state.extensions.language(view.resource);
+            result.document_language = switch (Lsp.Server.forPath(view.resource) orelse .zls) {
+                .clangd => if (std.mem.eql(u8, Lsp.Server.languageId(view.resource).?, "c")) "C" else "C++",
+                .rust_analyzer => "Rust",
+                .gopls => "Go",
+                .sqllens => "SQL",
+                .zls => state.extensions.language(view.resource),
+            };
         }
         return result;
     }
 
     fn languageModel(arena: std.mem.Allocator) shell.LanguageModel {
-        const client = &state.lsp;
+        const language = state.activeLanguage();
+        const client = &language.client;
         const counters = client.counters;
         const feature = if (client.request_info) |info| info.feature else null;
         const items = if (client.outcome == .result and client.outcome.result == .items) client.outcome.result.items else null;
@@ -1911,7 +2081,7 @@ const Host = struct {
             omitted = list.excluded;
             for (list.entries, 0..) |entry, i| {
                 const title = if (entry.location) |target| title: {
-                    if (state.language_targets[i] == null) {
+                    if (language.targets[i] == null) {
                         omitted += 1;
                         continue;
                     }
@@ -1939,35 +2109,35 @@ const Host = struct {
             if (omitted > 0) " · unsupported or unavailable results omitted" else "",
         }) catch "" else "";
         const caption = if (feature) |f| language_commands.get(f).title else "Language request";
-        const feedback = state.language_feedback orelse switch (client.outcome) {
+        const feedback = language.feedback orelse switch (client.outcome) {
             .idle => "",
-            .pending => std.fmt.allocPrint(arena, "{s} · Waiting for ZLS…", .{caption}) catch "",
+            .pending => std.fmt.allocPrint(arena, "{s} · Waiting for {s}…", .{ caption, client.server.name() }) catch "",
             .result => |result| switch (result) {
                 .items => summary,
-                .empty => if (feature == .formatting) "ZLS returned no formatting changes" else "ZLS returned no results",
+                .empty => if (feature == .formatting) "No formatting changes" else "The language server returned no results",
                 else => "",
             },
             .cancelled => "Language request cancelled",
             .timed_out => "Language request timed out",
-            .invalid_response => "ZLS returned an invalid result",
-            .server_error => "ZLS could not complete the request",
+            .invalid_response => "The language server returned an invalid result",
+            .server_error => "The language server could not complete the request",
         };
+        const executable: ?[]const u8 = if (client.executable) |path| path else if (client.server == .zls) state.toolchain.view(.zls).executable else null;
         return .{
+            .server_name = client.server.name(),
+            .uses_zig_tools = client.server == .zls,
             .status = client.status(),
-            .status_label = switch (client.phase) {
-                .stopped => "ZLS stopped",
-                .starting, .initializing => "ZLS starting",
-                .ready => "ZLS ready",
-                .stopping => "ZLS stopping",
-                .restart_wait => "ZLS retrying",
-                .failed => "ZLS failed",
-            },
-            .executable = if (client.executable) |path| path else state.toolchain.view(.zls).executable,
-            .version = if (client.busy()) client.version else null,
+            .status_label = std.fmt.allocPrint(arena, "{s} {s}", .{ client.server.name(), switch (client.phase) {
+                .initializing => "starting",
+                .restart_wait => "retrying",
+                else => @tagName(client.phase),
+            } }) catch client.status(),
+            .executable = if (executable) |path| arena.dupe(u8, path) catch null else null,
+            .version = if (client.version) |version| arena.dupe(u8, version) catch null else null,
             .busy = client.busy(),
             .can_stop = client.busy() and !client.stop_wanted,
             .document_symbols = state.languageUnavailable(.document_symbols) == null,
-            .workspace_symbols = state.searching_symbols and state.languageUnavailable(.workspace_symbols) == null,
+            .workspace_symbols = language.searching_symbols and state.languageUnavailable(.workspace_symbols) == null,
             .completion = feature == .completion,
             .can_go_to_definition = state.languageUnavailable(.definition) == null,
             .can_find_references = state.languageUnavailable(.references) == null,
@@ -1993,11 +2163,11 @@ const Host = struct {
     }
 
     pub fn inlayHints(id: u64, version: u64) []const @import("ui").InlayHint {
-        return state.lsp.inlayHints(id, version) orelse &.{};
+        return state.activeLanguage().client.inlayHints(id, version) orelse &.{};
     }
 
     pub fn semanticHighlights(id: u64, version: u64) []const application.zig_highlight.Span {
-        return state.lsp.semanticHighlights(id, version) orelse &.{};
+        return state.activeLanguage().client.semanticHighlights(id, version) orelse &.{};
     }
 
     pub fn syntaxHighlights(id: u64) ?[]const application.zig_highlight.Span {
@@ -2011,13 +2181,23 @@ const Host = struct {
         }
 
         state.syntax_cache = .{ .document = document, .revision = view.revision };
-        if (!std.ascii.endsWithIgnoreCase(view.resource, ".zig") or view.model.len() > application.zig_highlight.max_source_bytes)
+        const c_dialect = application.c_highlight.Dialect.fromPath(view.resource);
+        const is_rust = application.rust_highlight.isSource(view.resource);
+        const is_go = application.go_highlight.isSource(view.resource);
+        if ((c_dialect == null and !is_rust and !is_go and !std.ascii.endsWithIgnoreCase(view.resource, ".zig")) or view.model.len() > application.zig_highlight.max_source_bytes)
             return null;
         const a = state.allocator;
         const source = a.allocSentinel(u8, view.model.len(), 0) catch return null;
         defer a.free(source);
         view.model.read(.{ .start = 0, .end = source.len }, source) catch return null;
-        const spans = application.zig_highlight.document(a, source) catch return null;
+        const spans = if (c_dialect) |dialect|
+            application.c_highlight.lexical(a, dialect, source) catch return null
+        else if (is_rust)
+            application.rust_highlight.lexical(a, source) catch return null
+        else if (is_go)
+            application.go_highlight.lexical(a, source) catch return null
+        else
+            application.zig_highlight.document(a, source) catch return null;
         state.syntax_cache.?.spans = spans;
         return spans;
     }
@@ -2047,11 +2227,26 @@ const Host = struct {
         const session = &state.workspace.session;
         const view = session.view(session.active orelse return null) catch return null;
         const position = view.model.position(view.selection.active) catch return null;
-        return .{ .id = @intFromEnum(view.id), .version = view.model.version, .anchor = view.selection.anchor, .caret = view.selection.active, .line = position.line, .column = position.column };
+        return .{
+            .id = @intFromEnum(view.id),
+            .version = view.model.version,
+            .anchor = view.selection.anchor,
+            .caret = view.selection.active,
+            .line = position.line,
+            .column = position.column,
+            .line_count = view.model.lineCount(),
+        };
     }
 
     pub fn command(action: Editor.Action) void {
+        const previous = if (action == .backspace) state.activeLanguage().automatic_completion else null;
         state.editor.dispatch(action, .none) catch state.setFailure(if (action == .save) .save else .edit);
+        if (previous) |pending| {
+            const current = cursor() orelse return;
+            if (current.id != pending.document or current.version == pending.version or current.anchor != current.caret or current.caret < pending.start) return;
+            const start = completionStart(current) orelse return;
+            if (start == pending.start) queueSuggestions(current, start, pending.explicit, 100);
+        }
     }
 
     pub fn findDocument(current: shell.Cursor, query: []const u8, arena: std.mem.Allocator) ?ui.FindResults {
@@ -2103,7 +2298,133 @@ const Host = struct {
     }
 
     pub fn commitText(value: []const u8) void {
-        state.editor.dispatch(.insert, .{ .text = value }) catch state.setFailure(.edit);
+        const language = state.activeLanguage();
+        const client = &language.client;
+        const possible_trigger = value.len == 1 and (value[0] == '.' or
+            ((client.server == .clangd or client.server == .rust_analyzer) and value[0] == ':') or
+            (client.server == .clangd and value[0] == '>') or (client.server == .sqllens and value[0] == ' '));
+        const typed_word = value.len == 1 and (identifierByte(value[0]) or (client.server == .zls and value[0] == '@'));
+        const previous = if (possible_trigger or typed_word) cursor() else null;
+        state.editor.dispatch(.insert, .{ .text = value }) catch return state.setFailure(.edit);
+        const before = previous orelse return;
+        const explicit = if (language.automatic_completion) |pending| pending.explicit and pending.matches(before) else false;
+        if ((!explicit and !state.configuration.settings.get(.suggest_on_type).value.boolean) or client.phase == .failed or client.stop_wanted or
+            (client.phase == .ready and !client.capability.features.contains(.completion)) or
+            (client.server == .zls and client.phase != .ready)) return;
+        const current = cursor() orelse return;
+        if (current.version == before.version or current.id != before.id or current.caret != current.anchor) return;
+        const view = viewportSource(current.id) orelse return;
+        if (Lsp.Server.forPath(view.resource) != client.server) return;
+        if (possible_trigger) {
+            if (value[0] == '.') return queueSuggestions(current, current.caret, false, 0);
+            if (current.caret >= 2) {
+                var suffix: [2]u8 = undefined;
+                view.model.read(.{ .start = current.caret - 2, .end = current.caret }, &suffix) catch return;
+                if (value[0] == ' ' and !std.ascii.isWhitespace(suffix[0])) return queueSuggestions(current, current.caret, false, 150);
+                if (std.mem.eql(u8, &suffix, "->") or std.mem.eql(u8, &suffix, "::")) return queueSuggestions(current, current.caret, false, 0);
+            }
+            return;
+        }
+        const start = completionStart(current) orelse return;
+        if (language.automatic_completion) |pending| {
+            if (pending.matches(before) and pending.start == start) return queueSuggestions(current, start, pending.explicit, 100);
+        }
+        if (current.caret - start >= 2 or value[0] == '@') queueSuggestions(current, start, false, 150);
+    }
+
+    fn identifierByte(byte: u8) bool {
+        return std.ascii.isAlphanumeric(byte) or byte == '_';
+    }
+
+    fn completionStart(current: shell.Cursor) ?usize {
+        const view = viewportSource(current.id) orelse return null;
+        var buffer: [256]u8 = undefined;
+        const base = current.caret -| buffer.len;
+        const bytes = buffer[0 .. current.caret - base];
+        view.model.read(.{ .start = base, .end = current.caret }, bytes) catch return null;
+        var start = bytes.len;
+        while (start > 0 and identifierByte(bytes[start - 1])) start -= 1;
+        if (start > 0 and bytes[start - 1] == '@' and Lsp.Server.forPath(view.resource) == .zls) start -= 1;
+        if (start == 0 and base != 0) return null;
+        if (start < bytes.len and std.ascii.isDigit(bytes[start])) return null;
+        return base + start;
+    }
+
+    fn queueSuggestions(current: shell.Cursor, start: usize, explicit: bool, delay_ms: i96) void {
+        const language = state.activeLanguage();
+        _ = State.dismissAutomaticCompletion(language);
+        language.automatic_completion = .{
+            .document = current.id,
+            .version = current.version,
+            .start = start,
+            .caret = current.caret,
+            .due = state.clock.clock().monotonic().ns + delay_ms * std.time.ns_per_ms,
+            .explicit = explicit,
+        };
+    }
+
+    pub fn requestSuggestions() bool {
+        if (state.languageUnavailable(.completion) != null) return false;
+        const current = cursor() orelse return false;
+        if (current.anchor != current.caret) return false;
+        queueSuggestions(current, completionStart(current) orelse current.caret, true, 0);
+        return true;
+    }
+
+    pub fn pointerHover(current: shell.Cursor, offset: usize) []const u8 {
+        const view = viewportSource(current.id) orelse return "";
+        const server = Lsp.Server.forPath(view.resource) orelse return "";
+        if (view.model.version != current.version or view.external_changed) return "";
+        return state.languages.getPtr(server).client.pointerHover(current.id, current.version, offset) catch "";
+    }
+
+    pub fn cancelPointerHover() void {
+        for (&state.languages.values) |*language| language.client.cancelPointerHover();
+    }
+
+    pub const Suggestion = struct { index: usize, label: []const u8, detail: ?[]const u8 };
+
+    pub fn suggestions(arena: std.mem.Allocator) []const Suggestion {
+        const language = state.activeLanguage();
+        const client = &language.client;
+        const pending = language.automatic_completion orelse return &.{};
+        const current = cursor() orelse return &.{};
+        if (!pending.requested or !pending.matches(current)) return &.{};
+        const info = client.request_info orelse return &.{};
+        if (info.feature != .completion or client.outcome != .result or client.outcome.result != .items) return &.{};
+        var prefix_bytes: [256]u8 = undefined;
+        const length = pending.caret -| pending.start;
+        if (length > prefix_bytes.len) return &.{};
+        const prefix = prefix_bytes[0..length];
+        if (prefix.len != 0) {
+            const view = viewportSource(current.id) orelse return &.{};
+            view.model.read(.{ .start = pending.start, .end = pending.caret }, prefix) catch return &.{};
+        }
+        var rows: std.ArrayList(Suggestion) = .empty;
+        // Keep the server's order within each group and prefer literal prefixes.
+        for ([_]bool{ true, false }) |starts_with| {
+            for (client.outcome.result.items.entries, 0..) |item, index| {
+                const display = std.mem.trimStart(u8, item.label, " ");
+                const key = std.mem.trimStart(u8, item.filter_text orelse display, " ");
+                const builtin = std.mem.startsWith(u8, prefix, "@");
+                const pattern = if (builtin) prefix[1..] else prefix;
+                const candidate = if (builtin) std.mem.trimStart(u8, key, "@") else key;
+                if (builtin and !std.mem.startsWith(u8, display, "@") and !std.mem.startsWith(u8, key, "@")) continue;
+                if (std.ascii.startsWithIgnoreCase(candidate, pattern) != starts_with) continue;
+                if (!starts_with) {
+                    var matched: usize = 0;
+                    for (candidate) |byte| {
+                        if (std.ascii.toLower(byte) == std.ascii.toLower(pattern[matched])) matched += 1;
+                        if (matched == pattern.len) break;
+                    }
+                    if (matched != pattern.len) continue;
+                }
+                const label = arena.dupe(u8, display) catch return rows.items;
+                const detail = if (item.detail) |description| arena.dupe(u8, description) catch null else null;
+                rows.append(arena, .{ .index = index, .label = label, .detail = detail }) catch return rows.items;
+            }
+        }
+        return rows.items;
     }
 
     pub fn clipboard(value: @FieldType(Editor.Editor, "clipboard")) void {
