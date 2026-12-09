@@ -393,6 +393,13 @@ pub fn App(comptime Host: type) type {
         var appearance_preview: ?theme.Choice = null;
         var appearance_needs_focus = false;
         var displayed_appearance: theme.Palette = .ember;
+        var pane_sizes: std.EnumArray(ui.Pane, f32) = .init(.{
+            .sidebar = ui.Pane.sidebar.default(),
+            .panel = ui.Pane.panel.default(),
+            .inspector = ui.Pane.inspector.default(),
+        });
+        var splitter_drag: struct { start: f32 = 0, origin: dvui.Point.Physical = .{} } = .{};
+        var splitter_press: struct { pane: ?ui.Pane = null, time: i128 = 0 } = .{};
         var settings_open = false;
         var settings_needs_focus = false;
         var settings_scope: settings.Layer = .user;
@@ -402,6 +409,7 @@ pub fn App(comptime Host: type) type {
         var settings_drafts: std.EnumArray(settings.Key, i64) = .initFill(0);
         var search_query: [ui_mod.work_loop.max_query]u8 = @splat(0);
         var search_due: ?i128 = null;
+        var search_mode: ui_mod.work_loop.SearchMode = .text;
         var search_workspace: ?u64 = null;
         var symbol_query: [256]u8 = @splat(0);
         var completion_filter: [256]u8 = @splat(0);
@@ -425,6 +433,7 @@ pub fn App(comptime Host: type) type {
         var smoke_error_control_rect: dvui.Rect.Physical = .{};
         var smoke_save_control_rect: dvui.Rect.Physical = .{};
         var smoke_arabic_file_rect: dvui.Rect.Physical = .{};
+        var smoke_sidebar_splitter: dvui.Rect.Physical = .{};
         var smoke_hover_caret: ?usize = null;
         var output_choice: usize = 0;
         var show_task_stream = false;
@@ -458,6 +467,11 @@ pub fn App(comptime Host: type) type {
             editor_ui.loadFallback(win, dvui.App.main_init.?.io) catch |err| {
                 std.log.warn("The macOS editor fallback font could not load: {s}", .{@errorName(err)});
             };
+            if (theme.loadSystemFonts(win, dvui.App.main_init.?.io)) {
+                win.themeSet(theme.make(displayed_appearance));
+            } else |err| {
+                std.log.warn("The macOS system fonts could not load, so Zigide uses its bundled fonts: {s}", .{@errorName(err)});
+            }
             const window = win.backend.impl.window;
             editor_window_id = c.SDL_GetWindowID(window);
             cocoa_window = c.SDL_GetPointerProperty(c.SDL_GetWindowProperties(window), c.SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, null);
@@ -639,6 +653,9 @@ pub fn App(comptime Host: type) type {
                             showPanel(.problems);
                             focus_problem = true;
                             move_focus = true;
+                            event.handled = true;
+                        } else if (!previous_choice_prompt and !palette_open and taskChord(e) != null) {
+                            taskShortcut(taskChord(e).?);
                             event.handled = true;
                         } else if (!previous_choice_prompt and !palette_open and e.mod.command() and !e.mod.alt() and !e.mod.control() and
                             ((e.code == .f and e.mod.shift()) or (e.code == .b and !e.mod.shift())))
@@ -837,14 +854,40 @@ pub fn App(comptime Host: type) type {
                     }
                     return error.SmokeExplorerMissingDirectory;
                 },
-                6 => return,
+                6 => {
+                    // Deliver a whole drag in one frame, as a fast pointer can.
+                    const win = dvui.currentWindow();
+                    const start = smoke_sidebar_splitter.center();
+                    const scale = dvui.parentGet().screenRectScale(.{}).s;
+                    _ = try win.addEventMouseMotion(.{ .pt = start });
+                    _ = try win.addEventMouseButton(.left, .press);
+                    _ = try win.addEventMouseMotion(.{ .pt = .{ .x = start.x + 80 * scale, .y = start.y } });
+                    _ = try win.addEventMouseButton(.left, .release);
+                    return;
+                },
                 7 => {
+                    if (pane_sizes.get(.sidebar) != 344) return error.SmokeSidebarDidNotDrag;
+                    _ = try dvui.currentWindow().addEventKey(.{ .code = .right, .action = .down, .mod = .lshift });
+                    return;
+                },
+                // A resize applies to the next layout, so the divider's rect settles a frame later.
+                8 => {
+                    if (pane_sizes.get(.sidebar) != 384) return error.SmokeSidebarKeyDidNotResize;
+                    return;
+                },
+                9 => {
+                    try smokeClick(smoke_sidebar_splitter);
+                    try smokeClick(smoke_sidebar_splitter);
+                    return;
+                },
+                10 => {
+                    if (pane_sizes.get(.sidebar) != ui.Pane.sidebar.default()) return error.SmokeSidebarDidNotReset;
                     try smokeClick(smoke_arabic_file_rect);
                     return;
                 },
                 else => {},
             }
-            switch (smoke_index - 6) {
+            switch (smoke_index - 9) {
                 2 => {
                     const opened = Host.model(dvui.currentWindow().arena());
                     if (!std.mem.eql(u8, opened.active_path, "examples/نص.zig") or opened.status == null or !std.mem.eql(u8, opened.status.?.encoding, "UTF-8"))
@@ -1010,7 +1053,9 @@ pub fn App(comptime Host: type) type {
             const layout = ui.Layout.computeWorkbench(viewport.w, viewport.h, .{
                 .explorer_visible = focus.explorer_visible,
                 .panel_visible = focus.panel_visible,
-                .panel_height = if (model.workspace == null and (panel == .output or panel == .terminal)) 146 else 232,
+                .sidebar_width = pane_sizes.get(.sidebar),
+                .panel_height = pane_sizes.get(.panel),
+                .inspector_width = pane_sizes.get(.inspector),
                 .panel_maximized = panel_maximized,
                 .inspector_visible = focus.inspector_visible,
             });
@@ -1032,6 +1077,19 @@ pub fn App(comptime Host: type) type {
             }
             previous_choice_prompt = prompted;
             anchors = .initFill(null);
+            const drawer = layout.inspector != null and viewport.w < ui.inspector_breakpoint;
+            // Dividers take pointer events before the panes they overlap.
+            var lit: std.EnumSet(ui.Pane) = .initEmpty();
+            if (layout.explorer.w > 0) {
+                const edge = layout.explorer.x + layout.explorer.w - 1;
+                if (splitter(@src(), .sidebar, .{ .x = edge, .y = layout.explorer.y, .w = 1, .h = layout.explorer.h }, 1)) lit.insert(.sidebar);
+            }
+            if (layout.panel) |rect| if (!panel_maximized) {
+                if (splitter(@src(), .panel, .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = 1 }, 3)) lit.insert(.panel);
+            };
+            if (layout.inspector) |rect| if (!drawer) {
+                if (splitter(@src(), .inspector, .{ .x = rect.x, .y = rect.y, .w = 1, .h = rect.h }, 5)) lit.insert(.inspector);
+            };
             drawTitle(model, window, layout.title);
             drawActivityRail(layout.rail);
             if (layout.explorer.w > 0) switch (sidebar) {
@@ -1039,11 +1097,19 @@ pub fn App(comptime Host: type) type {
                 .search => drawSearchSidebar(model, layout.explorer),
                 .extensions => drawExtensions(layout.explorer),
             };
-            const drawer = layout.inspector != null and viewport.w < ui.inspector_breakpoint;
             try drawEditor(model, window, layout.editor, !prompted and !palette_open and !new_file_open and appearance_preview == null and !drawer);
             if (layout.panel) |rect| drawPanel(model, rect, !prompted and !palette_open and !new_file_open and appearance_preview == null);
             drawStatus(model, layout.status);
             if (layout.inspector) |rect| drawInspector(model, rect, drawer);
+            var lines = lit.iterator();
+            while (lines.next()) |pane| {
+                const line: ui.Rect = switch (pane) {
+                    .sidebar => .{ .x = layout.explorer.x + layout.explorer.w - 1, .y = layout.explorer.y, .w = 1, .h = layout.explorer.h },
+                    .panel => .{ .x = layout.panel.?.x, .y = layout.panel.?.y, .w = layout.panel.?.w, .h = 1 },
+                    .inspector => .{ .x = layout.inspector.?.x, .y = layout.inspector.?.y, .w = 1, .h = layout.inspector.?.h },
+                };
+                dvui.parentGet().screenRectScale(dvuiRect(line)).r.fill(.square, .{ .color = fill(theme.colors.accent) });
+            }
             if (model.reload_prompt) {
                 drawReloadPrompt();
             } else if (model.prompt) {
@@ -1085,6 +1151,92 @@ pub fn App(comptime Host: type) type {
                 Host.treeRefresh();
                 dvui.refresh(null, @src(), null);
             }
+        }
+
+        /// A pane divider: a 1 px line with a 7 px target. Drag it, double-click
+        /// it to restore the default size, or focus it and use the arrow keys
+        /// (Shift for larger steps). Returns whether to draw it highlighted.
+        fn splitter(src: std.builtin.SourceLocation, pane: ui.Pane, line: ui.Rect, tab_index: u16) bool {
+            const across = pane == .panel;
+            const target: ui.Rect = if (across)
+                .{ .x = line.x, .y = line.y - 3, .w = line.w, .h = 7 }
+            else
+                .{ .x = line.x - 3, .y = line.y, .w = 7, .h = line.h };
+            var widget = dvui.overlay(src, .{
+                .rect = dvuiRect(target),
+                .role = .splitter,
+                .label = .{ .text = switch (pane) {
+                    .sidebar => "Resize sidebar",
+                    .panel => "Resize panel",
+                    .inspector => "Resize inspector",
+                } },
+            });
+            defer widget.deinit();
+            const wd = widget.data();
+            const rs = wd.borderRectScale();
+            if (pane == .sidebar) smoke_sidebar_splitter = rs.r;
+            dvui.tabIndexSet(wd.id, tab_index, rs.r);
+            var hovered = false;
+            for (dvui.events()) |*event| {
+                // DVUI routes events to a capture only if they were queued after it,
+                // so a fast drag can deliver its motion and release in the press's frame.
+                const held = dvui.captured(wd.id) and event.evt == .mouse and !event.handled;
+                if (!held and !dvui.eventMatch(event, .{ .id = wd.id, .r = rs.r })) continue;
+                switch (event.evt) {
+                    .mouse => |mouse| switch (mouse.action) {
+                        .position => {
+                            // Claim the position so the pane underneath keeps its own cursor.
+                            event.handle(@src(), wd);
+                            dvui.cursorSet(if (across) .arrow_n_s else .arrow_w_e);
+                            hovered = true;
+                        },
+                        .focus => {
+                            event.handle(@src(), wd);
+                            dvui.focusWidget(wd.id, null, event.num);
+                        },
+                        .press => if (mouse.button == .left) {
+                            event.handle(@src(), wd);
+                            const now = dvui.frameTimeNS();
+                            if (splitter_press.pane == pane and now - splitter_press.time < double_click_ns) {
+                                splitter_press = .{};
+                                resizePane(pane, pane.default());
+                            } else {
+                                splitter_press = .{ .pane = pane, .time = now };
+                                splitter_drag = .{ .start = pane_sizes.get(pane), .origin = mouse.p };
+                                dvui.captureMouse(wd, event.num);
+                            }
+                        },
+                        .motion => if (dvui.captured(wd.id)) {
+                            event.handle(@src(), wd);
+                            const moved = if (across) mouse.p.y - splitter_drag.origin.y else mouse.p.x - splitter_drag.origin.x;
+                            resizePane(pane, pane.dragged(splitter_drag.start, moved / rs.s));
+                        },
+                        .release => if (mouse.button == .left and dvui.captured(wd.id)) {
+                            event.handle(@src(), wd);
+                            dvui.captureMouse(null, event.num);
+                        },
+                        else => {},
+                    },
+                    .key => |key| if (key.action != .up and dvui.focusedWidgetId() == wd.id) {
+                        const direction: f32 = switch (key.code) {
+                            .left, .up => -1,
+                            .right, .down => 1,
+                            else => continue,
+                        };
+                        if (across != (key.code == .up or key.code == .down)) continue;
+                        event.handle(@src(), wd);
+                        resizePane(pane, pane.dragged(pane_sizes.get(pane), direction * @as(f32, if (key.mod.shift()) 40 else 10)));
+                    },
+                    else => {},
+                }
+            }
+            return hovered or dvui.captured(wd.id) or dvui.focusedWidgetId() == wd.id;
+        }
+
+        fn resizePane(pane: ui.Pane, size: f32) void {
+            if (pane_sizes.get(pane) == size) return;
+            pane_sizes.set(pane, size);
+            dvui.refresh(null, @src(), null);
         }
 
         fn drawTitle(model: Model, window: *c.SDL_Window, rect: ui.Rect) void {
@@ -1132,12 +1284,12 @@ pub fn App(comptime Host: type) type {
             dvui.labelNoFmt(@src(), if (command_width < 310) "Search workbench" else "Search files, symbols and commands", .{}, .{
                 .margin = .{ .x = 8 },
                 .gravity_y = 0.5,
-                .font = theme.uiFont(.body, 12),
-                .color_text = fill(theme.colors.muted),
+                .font = theme.uiFont(.body, 13),
+                .color_text = fill(theme.colors.faint),
                 .role = .none,
             });
             _ = dvui.spacer(@src(), .{ .expand = .horizontal });
-            if (command_width >= 180) titleKeyHint();
+            if (command_width >= 180) titleKeyHint(@src(), "⌘P", .{ .ink = theme.colors.muted, .background = theme.colors.raised, .border = theme.colors.border });
             search.deinit();
             command.drawFocus();
             const open = command.clicked();
@@ -1179,10 +1331,18 @@ pub fn App(comptime Host: type) type {
                 dvui.labelNoFmt(@src(), if (model.build_running) "Stop" else "Run", .{}, .{
                     .gravity_y = 0.5,
                     .padding = .{ .x = 5 },
-                    .font = theme.uiFont(.heading, 12),
+                    .font = theme.uiFont(.heading, 13),
                     .color_text = fill(color),
                     .role = .none,
                 });
+                if (!model.build_running and rect.w >= ui.run_hint_breakpoint) {
+                    // The prototype tints the hint with white so it reads on every accent.
+                    titleKeyHint(@src(), ui.task_chords.get(@enumFromInt(selected_task)).keys, .{
+                        .ink = color,
+                        .background = .{ .r = 255, .g = 255, .b = 255, .a = 41 },
+                        .border = .{ .r = 255, .g = 255, .b = 255, .a = 89 },
+                    });
+                }
                 face.deinit();
                 run_button.drawFocus();
                 const clicked = run_button.clicked();
@@ -1271,6 +1431,26 @@ pub fn App(comptime Host: type) type {
             Host.beginBuild(task);
         }
 
+        fn taskChord(e: dvui.Event.Key) ?ui.ZigTask {
+            if (e.mod.alt() or e.mod.control()) return null;
+            const key: @FieldType(ui.TaskChord, "key") = switch (e.code) {
+                .enter, .kp_enter => .enter,
+                .f5 => .f5,
+                else => return null,
+            };
+            // The integrated terminal keeps unmodified keys such as F5.
+            if (!e.mod.command() and focus.region == .panel and panel == .terminal) return null;
+            return ui.taskForChord(.{ .key = key, .command = e.mod.command(), .shift = e.mod.shift() });
+        }
+
+        /// Handles ⌘↵, ⇧⌘↵ and F5 from the prototype's task bindings.
+        fn taskShortcut(task: ui.ZigTask) void {
+            const model = Host.model(dvui.currentWindow().arena());
+            if (model.workspace == null) return;
+            // Like the prototype, a task shortcut stops the running task instead of queueing another.
+            if (model.build_running) Host.cancelBuild() else runTask(task);
+        }
+
         fn togglePanel() void {
             focus.togglePanel();
             if (!focus.panel_visible) panel_maximized = false;
@@ -1319,7 +1499,7 @@ pub fn App(comptime Host: type) type {
                 .padding = .{ .x = 16, .w = 8 },
                 .min_size_content = .height(36),
             });
-            dvui.labelNoFmt(@src(), title, .{}, .{
+            trackedLabel(@src(), title, 0.08, .{
                 .gravity_y = 0.5,
                 .padding = .{},
                 .font = theme.uiFont(.heading, 11),
@@ -1350,7 +1530,7 @@ pub fn App(comptime Host: type) type {
                 }
                 anchors.set(.explorer, first.id);
             }
-            var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .color_fill = fill(theme.colors.sidebar) });
+            var scroll = theme.overlayScroll(@src(), .{}, .{ .expand = .both, .color_fill = fill(theme.colors.sidebar) });
             defer scroll.deinit();
             if (model.files.len != 0) drawOpenEditors(model);
             if (model.tree.len != 0) {
@@ -1421,7 +1601,7 @@ pub fn App(comptime Host: type) type {
             section.drawBackground();
             var header = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both, .role = .none });
             smallGlyph(@src(), if (open_editors_collapsed) .right else .down, theme.colors.muted, 12);
-            dvui.labelNoFmt(@src(), "OPEN EDITORS", .{}, .{
+            trackedLabel(@src(), "OPEN EDITORS", 0.06, .{
                 .font = theme.uiFont(.heading, 11),
                 .color_text = fill(theme.colors.muted),
                 .gravity_y = 0.5,
@@ -1539,7 +1719,7 @@ pub fn App(comptime Host: type) type {
                 welcome_workspace = model.workspace_generation;
                 walkthrough_step = 0;
             }
-            var scroll = dvui.scrollArea(@src(), .{}, .{
+            var scroll = theme.overlayScroll(@src(), .{}, .{
                 .expand = .both,
                 .background = true,
                 .color_fill = fill(theme.colors.editor),
@@ -1847,7 +2027,7 @@ pub fn App(comptime Host: type) type {
         }
 
         fn drawShortcuts() void {
-            var page = dvui.scrollArea(@src(), .{}, .{
+            var page = theme.overlayScroll(@src(), .{}, .{
                 .expand = .both,
                 .padding = .{ .x = 32, .w = 32, .y = 22, .h = 16 },
                 .label = .{ .text = "Keyboard Shortcuts" },
@@ -1877,6 +2057,9 @@ pub fn App(comptime Host: type) type {
                 .{ .name = "Find in File", .keys = "⌘F" },
                 .{ .name = "Find in Files", .keys = "⇧⌘F" },
                 .{ .name = "Build Workspace", .keys = "⌘B" },
+                .{ .name = "Run zig build", .keys = ui.task_chords.get(.build).keys },
+                .{ .name = "Run zig build test", .keys = ui.task_chords.get(.@"test").keys },
+                .{ .name = "Run zig build run", .keys = ui.task_chords.get(.run).keys },
                 .{ .name = "Problems", .keys = "⇧⌘M" },
                 .{ .name = "Explorer", .keys = "⇧⌘E" },
                 .{ .name = "Extensions", .keys = "⇧⌘X" },
@@ -2292,7 +2475,7 @@ pub fn App(comptime Host: type) type {
                     .language => if (rect.w < 840) model.language.server_name else caption,
                     else => caption,
                 };
-                dvui.labelNoFmt(@src(), tryUpper(compact_caption), .{}, tab.data().options.strip().override(.{
+                trackedLabel(@src(), tryUpper(compact_caption), 0.05, tab.data().options.strip().override(.{
                     .role = .none,
                     .gravity_y = 0.5,
                     .padding = .{},
@@ -2450,7 +2633,7 @@ pub fn App(comptime Host: type) type {
             const arena = dvui.currentWindow().arena();
             var split = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both });
             defer split.deinit();
-            var list = dvui.scrollArea(@src(), .{}, .{
+            var list = theme.overlayScroll(@src(), .{}, .{
                 .expand = .vertical,
                 .min_size_content = .width(std.math.clamp(width * 0.38, 164, 260)),
                 .border = .{ .w = 1 },
@@ -2466,7 +2649,7 @@ pub fn App(comptime Host: type) type {
             list.deinit();
             const terminal = theme.task_console.get(displayed_appearance);
             const task_result = Host.taskRun(arena, viewed_task, true);
-            var console = dvui.scrollArea(@src(), .{ .horizontal = .auto }, .{
+            var console = theme.overlayScroll(@src(), .{ .horizontal = .auto }, .{
                 .id_extra = @intFromEnum(viewed_task),
                 .expand = .both,
                 .padding = .{ .x = 12, .w = 12, .y = 10, .h = 8 },
@@ -2698,7 +2881,7 @@ pub fn App(comptime Host: type) type {
         }
 
         fn drawLanguageRows(rows: []const LanguageRow, filter_text: []const u8, accept_first: bool) void {
-            var list = dvui.scrollArea(@src(), .{}, .{ .expand = .both });
+            var list = theme.overlayScroll(@src(), .{}, .{ .expand = .both });
             defer list.deinit();
             var matched = false;
             for (rows) |row| {
@@ -2745,11 +2928,30 @@ pub fn App(comptime Host: type) type {
             defer box.deinit();
             var title = sidebarTitle(@src(), "SEARCH");
             title.deinit();
-            var body = dvui.box(@src(), .{}, .{ .expand = .both, .padding = .{ .x = 8, .w = 8 } });
+            var body = dvui.box(@src(), .{}, .{ .expand = .both, .padding = .{ .x = 12, .w = 12 } });
             defer body.deinit();
 
+            var switched = false;
+            {
+                var modes = dvui.box(@src(), .{ .dir = .horizontal }, .{
+                    .padding = .all(2),
+                    .margin = .{ .h = 8 },
+                    .corners = .all(6),
+                    .background = true,
+                    .color_fill = fill(theme.colors.sunken),
+                    .label = .{ .text = "Search mode" },
+                    .role = .group,
+                });
+                defer modes.deinit();
+                for ([_]ui_mod.work_loop.SearchMode{ .text, .filenames }) |mode| {
+                    if (searchSegment(mode) and search_mode != mode) {
+                        search_mode = mode;
+                        switched = true;
+                    }
+                }
+            }
             var controls = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
-            var query = dvui.textEntry(@src(), .{ .text = .{ .buffer = &search_query }, .placeholder = "Search names and contents" }, .{
+            var query = dvui.textEntry(@src(), .{ .text = .{ .buffer = &search_query }, .placeholder = "Search" }, .{
                 .label = .{ .text = "Find in workspace" },
                 .expand = .horizontal,
                 .tab_index = 1,
@@ -2762,7 +2964,7 @@ pub fn App(comptime Host: type) type {
             }
             drawShapedQuery(query);
             const text = query.textGet();
-            const changed = query.text_changed or search_workspace != model.workspace_generation or model.search_needs_refresh;
+            const changed = switched or query.text_changed or search_workspace != model.workspace_generation or model.search_needs_refresh;
             search_workspace = model.workspace_generation;
             query.deinit();
             const cancelled = !changed and model.search_running and sidebarIcon(@src(), "Cancel Search", .stop, null);
@@ -2772,7 +2974,24 @@ pub fn App(comptime Host: type) type {
                 statusLabel(@src(), "Open a workspace to search.");
                 return;
             }
-            if (text.len == 0) return;
+            if (text.len == 0) {
+                const names = search_mode == .filenames;
+                var empty = dvui.box(@src(), .{}, .{ .expand = .horizontal, .padding = .{ .y = 32, .h = 32, .x = 12, .w = 12 } });
+                defer empty.deinit();
+                var icon_box = dvui.box(@src(), .{}, .{ .gravity_x = 0.5, .margin = .{ .h = 6 } });
+                smallGlyph(@src(), .search, theme.colors.muted, 24);
+                icon_box.deinit();
+                dvui.labelNoFmt(@src(), if (names) "Find files by name" else "Search the workspace", .{}, .{
+                    .gravity_x = 0.5,
+                    .font = theme.uiFont(.heading, 13),
+                    .color_text = fill(theme.colors.muted),
+                });
+                centeredParagraph(@src(), if (names)
+                    "Exact names rank first, then prefixes, then substrings."
+                else
+                    "Matches stream in as files are read. Arabic and other UTF-8 text is searched exactly.", @min(280, rect.w - 48));
+                return;
+            }
             if (cancelled) {
                 Host.cancelSearch();
                 return;
@@ -2780,14 +2999,46 @@ pub fn App(comptime Host: type) type {
             if (search_due) |due| {
                 if (dvui.frameTimeNS() >= due) {
                     search_due = null;
-                    Host.find(text, .all);
+                    Host.find(text, search_mode);
                     dvui.refresh(null, @src(), null);
                 }
-                statusLabel(@src(), "Searching filenames and saved contents…");
+                statusLabel(@src(), if (search_mode == .filenames) "Searching file names…" else "Searching saved contents…");
                 return;
             }
             statusLabel(@src(), model.search_status);
             drawLocations(model.matches);
+        }
+
+        /// One segment of the prototype's Text / File names control.
+        fn searchSegment(mode: ui_mod.work_loop.SearchMode) bool {
+            const chosen = search_mode == mode;
+            const caption = if (mode == .filenames) "File names" else "Text";
+            var segment: dvui.ButtonWidget = undefined;
+            segment.init(@src(), .{}, .{
+                .id_extra = @intFromEnum(mode),
+                .tab_index = 1,
+                .min_size_content = .height(22),
+                .padding = .{ .x = 12, .w = 12 },
+                .margin = .{},
+                .border = .{},
+                .corners = .all(4),
+                .background = true,
+                .color_fill = fill(if (chosen) theme.colors.raised else theme.colors.sunken),
+                .color_fill_hover = fill(if (chosen) theme.colors.raised else theme.colors.hover),
+                .label = .{ .text = format("{s} search{s}", .{ caption, if (chosen) ", selected" else "" }) },
+            });
+            segment.processEvents();
+            segment.drawBackground();
+            dvui.labelNoFmt(@src(), caption, .{}, .{
+                .gravity_y = 0.5,
+                .padding = .{},
+                .font = theme.uiFont(.heading, 12),
+                .color_text = fill(if (chosen) theme.colors.text else theme.colors.muted),
+                .role = .none,
+            });
+            segment.drawFocus();
+            defer segment.deinit();
+            return segment.clicked();
         }
 
         fn scheduleSearch(text: []const u8) void {
@@ -2808,7 +3059,7 @@ pub fn App(comptime Host: type) type {
             anchors.set(.explorer, logs.id);
             title.deinit();
 
-            var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .padding = .{ .x = 8, .w = 8 } });
+            var scroll = theme.overlayScroll(@src(), .{}, .{ .expand = .both, .padding = .{ .x = 8, .w = 8 } });
             defer scroll.deinit();
             const extensions = Host.extensionRows(dvui.currentWindow().arena());
             if (extensions.len == 0) statusLabel(@src(), "No local extensions found.");
@@ -2835,7 +3086,7 @@ pub fn App(comptime Host: type) type {
 
         fn drawLocations(locations: []const ui_mod.work_loop.Location) void {
             if (locations.len == 0) return;
-            var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both });
+            var scroll = theme.overlayScroll(@src(), .{}, .{ .expand = .both });
             defer scroll.deinit();
             for (locations, 0..) |location, i| {
                 const basename = short(std.fs.path.basename(location.path), 23);
@@ -2867,7 +3118,7 @@ pub fn App(comptime Host: type) type {
                 if (data.accesskit_node()) |node| dvui.AccessKit.nodeSetLive(node, dvui.AccessKit.Live.polite);
             }
             if (result.rows.len == 0) return;
-            var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both });
+            var scroll = theme.overlayScroll(@src(), .{}, .{ .expand = .both });
             defer scroll.deinit();
             var focus_first = focus_problem;
             var previous_path: ?[]const u8 = null;
@@ -3011,7 +3262,7 @@ pub fn App(comptime Host: type) type {
                 drawTaskStream(model);
             } else {
                 const records = Host.output(dvui.currentWindow().arena(), channel);
-                var logs = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .color_fill = fill(theme.colors.sunken) });
+                var logs = theme.overlayScroll(@src(), .{}, .{ .expand = .both, .color_fill = fill(theme.colors.sunken) });
                 defer logs.deinit();
                 if (records.lines.len == 0) shapedLabel(@src(), "No output in this channel", .{ .color_text = fill(theme.colors.text) });
                 if (records.dropped != 0) shapedLabel(@src(), format("{d} older entries omitted", .{records.dropped}), .{ .color_text = fill(theme.colors.text) });
@@ -3019,7 +3270,7 @@ pub fn App(comptime Host: type) type {
                 if (records.clipped) shapedLabel(@src(), "Some entries were clipped", .{ .color_text = fill(theme.colors.text) });
             }
             if (model.recoveries.len != 0) {
-                var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both });
+                var scroll = theme.overlayScroll(@src(), .{}, .{ .expand = .both });
                 defer scroll.deinit();
                 for (model.recoveries) |record| {
                     if (dvui.button(@src(), format("Review recovery for {s}", .{short(record.name, 48)}), .{}, .{ .id_extra = record.index, .tab_index = 3 })) {
@@ -3030,7 +3281,7 @@ pub fn App(comptime Host: type) type {
         }
 
         fn drawTaskStream(model: Model) void {
-            var logs = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .color_fill = fill(theme.colors.sunken) });
+            var logs = theme.overlayScroll(@src(), .{}, .{ .expand = .both, .color_fill = fill(theme.colors.sunken) });
             defer logs.deinit();
             var previous: ?ui_mod.TaskOutput.Stream = null;
             for (model.build_lines, 0..) |line, index| {
@@ -3079,7 +3330,7 @@ pub fn App(comptime Host: type) type {
         }
 
         fn drawInspectorBody(model: Model) void {
-            var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .padding = .{ .h = 8 } });
+            var scroll = theme.overlayScroll(@src(), .{}, .{ .expand = .both, .padding = .{ .h = 8 } });
             defer scroll.deinit();
             const view = Host.outline();
             if (outline_revision != view.revision) {
@@ -3092,7 +3343,7 @@ pub fn App(comptime Host: type) type {
                 .padding = .{ .x = 11, .w = 4, .y = 4 },
                 .min_size_content = .height(32),
             });
-            dvui.labelNoFmt(@src(), "OUTLINE", .{}, .{
+            trackedLabel(@src(), "OUTLINE", 0.08, .{
                 .gravity_y = 0.5,
                 .font = theme.uiFont(.heading, 11),
                 .color_text = fill(theme.colors.muted),
@@ -3240,15 +3491,16 @@ pub fn App(comptime Host: type) type {
                 })) outline_folded.toggle(index);
             } else _ = dvui.spacer(@src(), .{ .min_size_content = .width(16) });
             const line = Host.outlineLine(symbol.name_start);
+            // Kind colors follow the prototype's .symbol-badge rules.
             const badge: struct { text: []const u8, name: []const u8, color: dvui.Color } = switch (symbol.kind) {
-                .function => .{ .text = "ƒ", .name = "Function", .color = theme.colors.info },
-                .structure => .{ .text = "S", .name = "Struct", .color = theme.colors.code_keyword },
-                .union_type => .{ .text = "U", .name = "Union", .color = theme.colors.code_keyword },
-                .enumeration => .{ .text = "E", .name = "Enum", .color = theme.colors.code_keyword },
-                .field => .{ .text = "F", .name = "Field", .color = theme.colors.accent_text },
-                .member => .{ .text = "e", .name = "Enum member", .color = theme.colors.accent_text },
-                .constant => .{ .text = "C", .name = "Constant", .color = theme.colors.code_string },
-                .variable => .{ .text = "V", .name = "Variable", .color = theme.colors.warning },
+                .function => .{ .text = "ƒ", .name = "Function", .color = theme.colors.code_function },
+                .structure => .{ .text = "S", .name = "Struct", .color = theme.colors.code_type },
+                .union_type => .{ .text = "U", .name = "Union", .color = theme.colors.code_type },
+                .enumeration => .{ .text = "E", .name = "Enum", .color = theme.colors.code_type },
+                .field => .{ .text = "F", .name = "Field", .color = theme.colors.info },
+                .member => .{ .text = "e", .name = "Enum member", .color = theme.colors.info },
+                .constant => .{ .text = "C", .name = "Constant", .color = theme.colors.code_number },
+                .variable => .{ .text = "V", .name = "Variable", .color = theme.colors.code_number },
                 .@"test" => .{ .text = "T", .name = "Test", .color = theme.colors.success },
             };
             var item: dvui.ButtonWidget = undefined;
@@ -3265,13 +3517,13 @@ pub fn App(comptime Host: type) type {
             item.processEvents();
             item.drawBackground();
             var parts = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both, .role = .none });
-            dvui.labelNoFmt(@src(), badge.text, .{}, .{
+            // Center the letter in its square; gravity would move the badge itself.
+            dvui.labelNoFmt(@src(), badge.text, .{ .align_x = 0.5, .align_y = 0.5 }, .{
                 .gravity_y = 0.5,
-                .gravity_x = 0.5,
                 .min_size_content = .{ .w = 16, .h = 16 },
                 .font = theme.uiFont(.mono, 10),
                 .color_text = fill(badge.color),
-                .color_fill = fill(theme.colors.raised),
+                .color_fill = fill(badge.color.opacity(0.16)),
                 .background = true,
                 .corners = .all(3),
                 .padding = .{},
@@ -3525,7 +3777,7 @@ pub fn App(comptime Host: type) type {
                 }
                 categories.deinit();
             }
-            var content = dvui.scrollArea(@src(), .{}, .{
+            var content = theme.overlayScroll(@src(), .{}, .{
                 .expand = .both,
                 .background = true,
                 .color_fill = fill(theme.colors.editor),
@@ -4054,6 +4306,9 @@ pub fn App(comptime Host: type) type {
                 });
                 defer field.deinit();
                 smallGlyph(@src(), .search, theme.colors.faint, 15);
+                // The prototype's query field has no outline; the caret shows focus.
+                var unringed = dvui.themeGet();
+                unringed.focus = .{ .r = 0, .g = 0, .b = 0, .a = 0 };
                 var query = dvui.textEntry(@src(), .{ .text = .{ .buffer = &palette_query }, .placeholder = "Search files, symbols and commands" }, .{
                     .expand = .horizontal,
                     .gravity_y = 0.5,
@@ -4061,6 +4316,7 @@ pub fn App(comptime Host: type) type {
                     .margin = .{ .x = 6, .w = 6 },
                     .border = .{},
                     .background = false,
+                    .theme = &unringed,
                     .tab_index = 1,
                     .label = .{ .text = "Quick Open query" },
                 });
@@ -4115,7 +4371,7 @@ pub fn App(comptime Host: type) type {
             }
             var picked: ?PaletteAction = null;
             {
-                var list = dvui.scrollArea(@src(), .{}, .{
+                var list = theme.overlayScroll(@src(), .{}, .{
                     .expand = .both,
                     .padding = .{ .x = 6, .w = 6, .y = 4 },
                     .color_fill = fill(theme.colors.raised),
@@ -4142,13 +4398,31 @@ pub fn App(comptime Host: type) type {
             }
             var footer = dvui.box(@src(), .{ .dir = .horizontal }, .{
                 .expand = .horizontal,
-                .min_size_content = .height(25),
-                .padding = .{ .x = 10 },
+                .min_size_content = .height(29),
+                .padding = .{ .x = 16, .w = 16 },
                 .border = .{ .y = 1 },
+                .label = .{ .text = "Up and Down navigate, Return opens, Escape closes" },
             });
             defer footer.deinit();
-            statusLabel(@src(), "Up / Down   Navigate     Return   Open     Esc   Close");
+            smallGlyph(@src(), .previous, theme.colors.faint, 11);
+            smallGlyph(@src(), .next, theme.colors.faint, 11);
+            paletteHint(@src(), "Navigate");
+            smallGlyph(@src(), .enter, theme.colors.faint, 11);
+            paletteHint(@src(), "Open");
+            paletteHint(@src(), "Esc");
+            paletteHint(@src(), "Close");
             if (picked) |action| activatePaletteItem(action);
+        }
+
+        fn paletteHint(src: std.builtin.SourceLocation, text: []const u8) void {
+            dvui.labelNoFmt(src, text, .{}, .{
+                .id_extra = std.hash.Wyhash.hash(0, text),
+                .gravity_y = 0.5,
+                .padding = .{ .x = 3, .w = if (std.mem.eql(u8, text, "Esc")) 0 else 13 },
+                .font = theme.uiFont(.body, 11),
+                .color_text = fill(theme.colors.faint),
+                .role = .none,
+            });
         }
 
         fn paletteText() []const u8 {
@@ -4351,7 +4625,7 @@ pub fn App(comptime Host: type) type {
             defer modal.deinit();
             heading("Extension Tasks");
             if (source) |id| shapedLabel(@src(), id, .{});
-            var rows = dvui.scrollArea(@src(), .{}, .{ .expand = .both });
+            var rows = theme.overlayScroll(@src(), .{}, .{ .expand = .both });
             defer rows.deinit();
             for (tasks, 0..) |item, index| {
                 if (!namedButton(@src(), item.label, .{
@@ -4394,6 +4668,9 @@ pub fn App(comptime Host: type) type {
         }
     };
 }
+
+// macOS's default double-click interval.
+const double_click_ns = 500 * std.time.ns_per_ms;
 
 fn dvuiRect(rect: ui.Rect) dvui.Rect {
     return .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
@@ -4484,7 +4761,7 @@ fn statusButton(src: std.builtin.SourceLocation, caption: []const u8, title: []c
 }
 
 fn inspectorHeading(src: std.builtin.SourceLocation, text: []const u8) void {
-    dvui.labelNoFmt(src, tryUpper(text), .{}, .{
+    trackedLabel(src, tryUpper(text), 0.06, .{
         .expand = .horizontal,
         .font = theme.uiFont(.heading, 11),
         .color_text = fill(theme.colors.muted),
@@ -4518,12 +4795,14 @@ fn sectionLabel(src: std.builtin.SourceLocation, text: []const u8) void {
 }
 
 fn sectionLabelIndexed(src: std.builtin.SourceLocation, text: []const u8, id: usize) void {
-    shapedLabelWithDirection(src, text, .{
+    const options: dvui.Options = .{
         .id_extra = id,
         .padding = .{ .x = 14, .y = 7, .h = 4 },
         .font = theme.uiFont(.heading, 11),
         .color_text = fill(theme.colors.muted),
-    }, .file_name);
+    };
+    if (shaping.needsShaping(text)) return shapedLabelWithDirection(src, text, options, .file_name);
+    trackedLabel(src, text, 0.06, options);
 }
 
 fn drawPaletteModes(active: PaletteMode, width: f32) ?PaletteMode {
@@ -4960,7 +5239,7 @@ fn workbenchIcon(src: std.builtin.SourceLocation, title: []const u8, icon: Icon,
 }
 
 fn welcomeSection(src: std.builtin.SourceLocation, title: []const u8) void {
-    dvui.labelNoFmt(src, title, .{}, .{
+    trackedLabel(src, title, 0.08, .{
         .font = theme.uiFont(.heading, 11),
         .padding = .{ .y = 10, .h = 6 },
         .color_text = fill(theme.colors.muted),
@@ -5094,11 +5373,41 @@ fn smallGlyph(src: std.builtin.SourceLocation, icon: Icon, tint: dvui.Color, siz
     icons.draw(widget.data().contentRectScale(), icon, fill(tint));
 }
 
+const KeyCaps = struct {
+    shift: bool,
+    command: bool,
+    key: []const u8,
+
+    /// Splits a chord such as "⇧⌘↵" into the modifiers and key drawn as glyphs,
+    /// because the UI font does not cover these symbols.
+    fn parse(keys: []const u8) KeyCaps {
+        const shift = std.mem.startsWith(u8, keys, "⇧");
+        const unshifted = if (shift) keys["⇧".len..] else keys;
+        const command = std.mem.startsWith(u8, unshifted, "⌘");
+        return .{ .shift = shift, .command = command, .key = if (command) unshifted["⌘".len..] else unshifted };
+    }
+
+    fn spoken(self: KeyCaps) []const u8 {
+        const key = if (std.mem.eql(u8, self.key, "↵")) "Return" else self.key;
+        return format("{s}{s}{s}", .{ if (self.shift) "Shift " else "", if (self.command) "Command " else "", key });
+    }
+
+    fn draw(self: KeyCaps, ink: dvui.Color) void {
+        if (self.shift) smallGlyph(@src(), .shift, ink, 11);
+        if (self.command) smallGlyph(@src(), .command, ink, 11);
+        if (std.mem.eql(u8, self.key, "↵")) return smallGlyph(@src(), .enter, ink, 11);
+        dvui.labelNoFmt(@src(), self.key, .{}, .{
+            .gravity_y = 0.5,
+            .font = theme.uiFont(.mono, 11),
+            .color_text = fill(ink),
+            .padding = .{},
+            .role = .none,
+        });
+    }
+};
+
 fn keyPill(src: std.builtin.SourceLocation, keys: []const u8) void {
-    const shift = std.mem.startsWith(u8, keys, "⇧");
-    const unshifted = if (shift) keys["⇧".len..] else keys;
-    const command = std.mem.startsWith(u8, unshifted, "⌘");
-    const key = if (command) unshifted["⌘".len..] else unshifted;
+    const caps = KeyCaps.parse(keys);
     var pill = dvui.box(src, .{ .dir = .horizontal }, .{
         .gravity_y = 0.5,
         .background = true,
@@ -5107,39 +5416,91 @@ fn keyPill(src: std.builtin.SourceLocation, keys: []const u8) void {
         .corners = .all(4),
         .border = .all(1),
         .padding = .{ .x = 5, .w = 5, .y = 2, .h = 2 },
-        .label = .{ .text = format("{s}{s}{s}", .{ if (shift) "Shift " else "", if (command) "Command " else "", key }) },
+        .label = .{ .text = caps.spoken() },
         .role = .group,
     });
     defer pill.deinit();
-    if (shift) smallGlyph(@src(), .shift, theme.colors.muted, 11);
-    if (command) smallGlyph(@src(), .command, theme.colors.muted, 11);
-    dvui.labelNoFmt(@src(), key, .{}, .{
-        .gravity_y = 0.5,
-        .font = theme.uiFont(.mono, 11),
-        .color_text = fill(theme.colors.muted),
-        .padding = .{},
-        .role = .none,
-    });
+    caps.draw(theme.colors.muted);
 }
 
-fn titleKeyHint() void {
-    var box = dvui.box(@src(), .{ .dir = .horizontal }, .{
+const KeyHintStyle = struct { ink: dvui.Color, background: dvui.Color, border: dvui.Color };
+
+fn titleKeyHint(src: std.builtin.SourceLocation, keys: []const u8, style: KeyHintStyle) void {
+    var box = dvui.box(src, .{ .dir = .horizontal }, .{
         .gravity_y = 0.5,
         .background = true,
-        .color_fill = fill(theme.colors.raised),
-        .color_border = fill(theme.colors.border),
+        .color_fill = fill(style.background),
+        .color_border = fill(style.border),
         .corners = .all(4),
         .border = .all(1),
         .padding = .{ .x = 4, .w = 4, .y = 1, .h = 1 },
         .role = .none,
     });
     defer box.deinit();
-    smallGlyph(@src(), .command, theme.colors.muted, 11);
-    dvui.labelNoFmt(@src(), "P", .{}, .{
-        .gravity_y = 0.5,
-        .padding = .{},
-        .font = theme.uiFont(.mono, 11),
-        .color_text = fill(theme.colors.muted),
+    KeyCaps.parse(keys).draw(style.ink);
+}
+
+/// An uppercase caption with the prototype's letter spacing in em, which DVUI
+/// labels cannot apply. Text that needs shaping keeps an ordinary label.
+fn trackedLabel(src: std.builtin.SourceLocation, text: []const u8, tracking: f32, opts: dvui.Options) void {
+    const view = std.unicode.Utf8View.init(text) catch return dvui.labelNoFmt(src, text, .{}, opts);
+    if (shaping.needsShaping(text)) return dvui.labelNoFmt(src, text, .{}, opts);
+    const font = opts.fontGet();
+    const gap = font.size / theme.cap_height_fraction * tracking;
+    var width: f32 = 0;
+    var chars = view.iterator();
+    while (chars.nextCodepointSlice()) |char| width += font.textSize(char).w + gap;
+    var caption = dvui.overlay(src, opts.override(.{
+        .min_size_content = .{ .w = width - gap, .h = font.textHeight() },
+        .role = opts.role orelse .label,
+        .label = opts.label orelse .{ .text = text },
+    }));
+    defer caption.deinit();
+    const rs = caption.data().contentRectScale();
+    const color = opts.color(.text).color;
+    var x: f32 = 0;
+    chars = view.iterator();
+    while (chars.nextCodepointSlice()) |char| {
+        const size = font.textSize(char);
+        dvui.renderText(.{
+            .font = font,
+            .text = char,
+            .rs = .{ .r = .{ .x = rs.r.x + x * rs.s, .y = rs.r.y, .w = size.w * rs.s, .h = rs.r.h }, .s = rs.s },
+            .color = color,
+        }) catch {};
+        x += size.w + gap;
+    }
+}
+
+/// Wraps a short message by words and centers each line, as the prototype's
+/// empty states do. DVUI's text layout only aligns to the start.
+fn centeredParagraph(src: std.builtin.SourceLocation, text: []const u8, max_width: f32) void {
+    const font = theme.uiFont(.body, 12);
+    var column = dvui.box(src, .{}, .{ .gravity_x = 0.5, .margin = .{ .y = 6 }, .label = .{ .text = text }, .role = .label });
+    defer column.deinit();
+    var line_start: usize = 0;
+    var line_end: usize = 0;
+    var index: usize = 0;
+    var words = std.mem.tokenizeScalar(u8, text, ' ');
+    while (words.next()) |word| {
+        const word_end = words.index;
+        if (line_end > line_start and font.textSize(text[line_start..word_end]).w > max_width) {
+            centeredLine(text[line_start..line_end], font, index);
+            index += 1;
+            line_start = word_end - word.len;
+        }
+        line_end = word_end;
+    }
+    if (line_end > line_start) centeredLine(text[line_start..line_end], font, index);
+}
+
+fn centeredLine(text: []const u8, font: dvui.Font, index: usize) void {
+    dvui.labelNoFmt(@src(), text, .{}, .{
+        .id_extra = index,
+        .gravity_x = 0.5,
+        .padding = .{ .y = 1, .h = 1 },
+        .font = font,
+        .color_text = fill(theme.colors.faint),
         .role = .none,
     });
 }

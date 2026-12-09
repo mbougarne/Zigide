@@ -244,14 +244,53 @@ pub var colors: Colors = palettes.get(.ember);
 
 pub const tree_row_height: f32 = 26;
 pub const editor_gutter_width: f32 = 58;
+/// Space between the line numbers and the code, as in the prototype's code lines.
+pub const editor_code_padding: f32 = 14;
 pub const palette_width: f32 = 640;
 pub const palette_row_height: f32 = 32;
 
-// The design uses em sizes in CSS pixels. DVUI sizes its fonts by cap height.
-pub const cap_height_fraction: f32 = 0.75;
+// The design uses em sizes in CSS pixels. DVUI sizes its fonts by cap height,
+// so this is the active faces' cap height per em: Vera until SF loads.
+pub var cap_height_fraction: f32 = 0.75;
+
+const ui_family = "SF Pro";
+const mono_family = "SF Mono";
+// OS/2 sCapHeight 1443 over 2048 units per em, shared by both faces.
+const sf_cap_height_fraction: f32 = 1443.0 / 2048.0;
+var system_fonts = false;
+
+/// Loads the design's SF Pro and SF Mono from the running Mac instead of
+/// bundling them. If either is missing, the theme keeps DVUI's Vera faces.
+pub fn loadSystemFonts(window: *dvui.Window, io: std.Io) !void {
+    const faces = [_]struct { family: []const u8, path: []const u8 }{
+        .{ .family = ui_family, .path = "/System/Library/Fonts/SFNS.ttf" },
+        .{ .family = mono_family, .path = "/System/Library/Fonts/SFNSMono.ttf" },
+    };
+    for (faces) |face| {
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(io, face.path, window.gpa, .limited(32 * 1024 * 1024));
+        errdefer window.gpa.free(bytes);
+        try window.addFont(face.family, bytes, window.gpa);
+    }
+    system_fonts = true;
+    cap_height_fraction = sf_cap_height_fraction;
+}
 
 pub fn uiFont(face: dvui.Font.ThemeFontName, pixels: f32) dvui.Font {
     return dvui.Font.theme(face).withSize(pixels * cap_height_fraction);
+}
+
+/// A scroll area whose bars float over the content and appear only while the
+/// pointer is over it, like macOS overlay scrollers.
+pub fn overlayScroll(src: std.builtin.SourceLocation, init_opts: dvui.ScrollAreaWidget.InitOpts, opts: dvui.Options) *dvui.ScrollAreaWidget {
+    var bars = init_opts;
+    if (bars.vertical_bar == .auto) bars.vertical_bar = .auto_overlay;
+    if (bars.horizontal_bar == .auto) bars.horizontal_bar = .auto_overlay;
+    const area = dvui.scrollArea(src, bars, opts);
+    if (!area.data().borderRectScale().r.contains(dvui.currentWindow().mouse_pt)) {
+        area.vbar_grab = null;
+        area.hbar_grab = null;
+    }
+    return area;
 }
 
 pub fn make(palette: Palette) dvui.Theme {
@@ -267,6 +306,13 @@ pub fn make(palette: Palette) dvui.Theme {
     result.window = .{ .fill = surface.raised, .border = surface.border_strong };
     result.highlight = .{ .fill = surface.accent_soft, .text = surface.accent_text, .border = surface.accent };
     result.err = .{ .fill = surface.error_fill, .text = surface.error_text };
+    if (system_fonts) {
+        // DVUI emboldens the variable font's regular instance for the heading weight.
+        result.font_body = .find(.{ .family = ui_family });
+        result.font_heading = .find(.{ .family = ui_family, .weight = .bold });
+        result.font_title = .find(.{ .family = ui_family });
+        result.font_mono = .find(.{ .family = mono_family });
+    }
     result.font_body = result.font_body.withSize(13 * cap_height_fraction);
     result.font_heading = result.font_heading.withSize(13 * cap_height_fraction);
     return result;

@@ -4717,6 +4717,292 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "b966f2c8-4821-4177-8fba-fca15cb3b08e",
+      "timestamp": "2026-12-09T17:17:50Z",
+      "kind": "investigation",
+      "summary": "Compared the local HTML prototype with the native shell from an outdated checkout; no repository changes.",
+      "intentTags": [
+        "macOS",
+        "UI",
+        "prototype",
+        "comparison"
+      ],
+      "conversation": "conversations/2026-12-09-17-17-50-b966f2c8-4821-4177-8fba-fca15cb3b08e.md",
+      "research": "researches/2026-12-09-17-17-50-b966f2c8-4821-4177-8fba-fca15cb3b08e.md",
+      "commands": "commands/2026-12-09-17-17-50-b966f2c8-4821-4177-8fba-fca15cb3b08e.md",
+      "artifacts": [
+        "agents/history.json"
+      ],
+      "decisions": [
+        "Measure the prototype through the DOM and the native UI through its drawing code"
+      ],
+      "verification": [
+        "Native app built and launched from the old checkout",
+        "Background capture of the SDL window was unusable"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
+    },
+    {
+      "id": "23b0b1e0-7cab-4d5a-abd0-614ba1317926",
+      "timestamp": "2026-12-09T17:18:47Z",
+      "kind": "investigation",
+      "summary": "Moved to a worktree from current main, built it, and listed the remaining prototype gaps; no repository changes.",
+      "intentTags": [
+        "macOS",
+        "UI",
+        "prototype",
+        "worktree"
+      ],
+      "conversation": "conversations/2026-12-09-17-18-47-23b0b1e0-7cab-4d5a-abd0-614ba1317926.md",
+      "research": "researches/2026-12-09-17-18-47-23b0b1e0-7cab-4d5a-abd0-614ba1317926.md",
+      "commands": "commands/2026-12-09-17-18-47-23b0b1e0-7cab-4d5a-abd0-614ba1317926.md",
+      "artifacts": [
+        "agents/history.json"
+      ],
+      "decisions": [
+        "Work from a fresh worktree based on origin/main",
+        "Compare in the Ember palette at 1060x690"
+      ],
+      "verification": [
+        "Native app built from origin/main and launched with --workspace",
+        "Side-by-side screenshots of prototype and native app"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
+    },
+    {
+      "id": "c199d7ea-02e3-492d-8616-cbab3eb6e889",
+      "timestamp": "2026-12-09T17:25:00Z",
+      "kind": "implementation",
+      "summary": "Added Command-Return, Shift-Command-Return and F5 task shortcuts with a matching Run button hint.",
+      "intentTags": [
+        "macOS",
+        "UI",
+        "keyboard",
+        "shortcuts",
+        "prototype"
+      ],
+      "conversation": "conversations/2026-12-09-17-25-00-c199d7ea-02e3-492d-8616-cbab3eb6e889.md",
+      "research": "researches/2026-12-09-17-25-00-c199d7ea-02e3-492d-8616-cbab3eb6e889.md",
+      "commands": "commands/2026-12-09-17-25-00-c199d7ea-02e3-492d-8616-cbab3eb6e889.md",
+      "artifacts": [
+        "agents/history.json",
+        "src/ui/shell.zig",
+        "src/ui/macos/shell.zig",
+        "src/ui/macos/icons.zig"
+      ],
+      "decisions": [
+        "Share one chord table between the key handler and the hint",
+        "Leave unmodified F5 to the focused terminal",
+        "Ask the maintainer how a shortcut behaves while a task runs"
+      ],
+      "verification": [
+        "zig build native-shell compiled",
+        "zig build unit-test passed"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
+    },
+    {
+      "id": "8cc5bac9-7799-4355-92b1-4992bba0813a",
+      "timestamp": "2026-12-09T17:46:20Z",
+      "kind": "implementation",
+      "summary": "Matched type, gutter padding and scroll bars to the prototype and added resizable panes with smoke coverage.",
+      "intentTags": [
+        "macOS",
+        "UI",
+        "prototype",
+        "fonts",
+        "layout",
+        "splitter",
+        "accessibility"
+      ],
+      "conversation": "conversations/2026-12-09-17-46-20-8cc5bac9-7799-4355-92b1-4992bba0813a.md",
+      "research": "researches/2026-12-09-17-46-20-8cc5bac9-7799-4355-92b1-4992bba0813a.md",
+      "commands": "commands/2026-12-09-17-46-20-8cc5bac9-7799-4355-92b1-4992bba0813a.md",
+      "artifacts": [
+        "agents/history.json",
+        "src/ui/shell.zig",
+        "src/ui/macos/shell.zig",
+        "src/ui/macos/theme.zig",
+        "src/ui/macos/editor.zig",
+        "docs/macos-application-shell.md"
+      ],
+      "decisions": [
+        "A task shortcut stops a running task, as in the prototype",
+        "Load SF fonts from the system instead of bundling them",
+        "Use the prototype pane defaults and limits for the session",
+        "Show overlay scroll bars only while the pointer is over the area"
+      ],
+      "verification": [
+        "zig build check passed",
+        "zig build native-shell-smoke passed with one-frame drag, keyboard and double-click divider checks",
+        "zig build native-shaping-test passed",
+        "Side-by-side screenshots in Ember at 1060x690"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
+    },
+    {
+      "id": "3a74394f-55f5-4bbe-9d77-11360b7bd8d1",
+      "timestamp": "2026-12-09T17:58:40Z",
+      "kind": "feedback",
+      "summary": "Declined to answer permission prompts on the maintainer's behalf and continued with work that needed none.",
+      "intentTags": [
+        "permissions",
+        "safety",
+        "collaboration"
+      ],
+      "conversation": "conversations/2026-12-09-17-58-40-3a74394f-55f5-4bbe-9d77-11360b7bd8d1.md",
+      "research": "researches/2026-12-09-17-58-40-3a74394f-55f5-4bbe-9d77-11360b7bd8d1.md",
+      "artifacts": [
+        "agents/history.json"
+      ],
+      "decisions": [
+        "Permission prompts remain the maintainer's to answer"
+      ],
+      "verification": [
+        "No permission prompt was answered by the agent"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
+    },
+    {
+      "id": "84411c99-9484-41df-85be-a1cf00561c3d",
+      "timestamp": "2026-12-09T18:10:00Z",
+      "kind": "question",
+      "summary": "Confirmed from build and process timestamps that the running review build had the latest code changes.",
+      "intentTags": [
+        "macOS",
+        "verification",
+        "build"
+      ],
+      "conversation": "conversations/2026-12-09-18-10-00-84411c99-9484-41df-85be-a1cf00561c3d.md",
+      "research": "researches/2026-12-09-18-10-00-84411c99-9484-41df-85be-a1cf00561c3d.md",
+      "commands": "commands/2026-12-09-18-10-00-84411c99-9484-41df-85be-a1cf00561c3d.md",
+      "artifacts": [
+        "agents/history.json"
+      ],
+      "decisions": [
+        "Answer from file and process timestamps instead of rebuilding"
+      ],
+      "verification": [
+        "Binary built after the last source edit and the process started after the build"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
+    },
+    {
+      "id": "2a925a77-4c7c-4479-85b4-74571382bac4",
+      "timestamp": "2026-12-09T21:01:00Z",
+      "kind": "implementation",
+      "summary": "Matched Outline badges, Quick Open, the Search sidebar and uppercase caption spacing to the prototype.",
+      "intentTags": [
+        "macOS",
+        "UI",
+        "prototype",
+        "search",
+        "outline",
+        "typography"
+      ],
+      "conversation": "conversations/2026-12-09-21-01-00-2a925a77-4c7c-4479-85b4-74571382bac4.md",
+      "research": "researches/2026-12-09-21-01-00-2a925a77-4c7c-4479-85b4-74571382bac4.md",
+      "commands": "commands/2026-12-09-21-01-00-2a925a77-4c7c-4479-85b4-74571382bac4.md",
+      "artifacts": [
+        "agents/history.json",
+        "src/ui/macos/shell.zig"
+      ],
+      "decisions": [
+        "Leave the maintainer running instance untouched and review a separate build on the sample workspace",
+        "Port only search controls backed by existing behavior",
+        "Draw letter-spaced captions per character with one accessible label"
+      ],
+      "verification": [
+        "zig build check passed",
+        "zig build native-shell-smoke passed",
+        "zig build native-shaping-test passed",
+        "Magnified captures of the review build in Ember"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
+    },
+    {
+      "id": "fe7562b7-b520-4827-886c-bcb301db8fed",
+      "timestamp": "2026-12-09T22:21:00Z",
+      "kind": "verification",
+      "summary": "Rebuilt the review bundle from current sources and launched it on the worktree.",
+      "intentTags": [
+        "macOS",
+        "build",
+        "review"
+      ],
+      "conversation": "conversations/2026-12-09-22-21-00-fe7562b7-b520-4827-886c-bcb301db8fed.md",
+      "research": "researches/2026-12-09-22-21-00-fe7562b7-b520-4827-886c-bcb301db8fed.md",
+      "commands": "commands/2026-12-09-22-21-00-fe7562b7-b520-4827-886c-bcb301db8fed.md",
+      "artifacts": [
+        "agents/history.json"
+      ],
+      "decisions": [
+        "Launch the executable directly instead of through open -n"
+      ],
+      "verification": [
+        "Binary built after the last source edit",
+        "App log showed the window and AccessKit starting"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
+    },
+    {
+      "id": "544bf330-42b3-467c-8542-8ff82214b1f8",
+      "timestamp": "2026-12-09T22:45:08Z",
+      "kind": "publication",
+      "summary": "Prepared the native prototype fidelity changes for a GitHub pull request.",
+      "intentTags": [
+        "macOS",
+        "UI",
+        "prototype",
+        "GitHub",
+        "PR"
+      ],
+      "conversation": "conversations/2026-12-09-22-45-08-544bf330-42b3-467c-8542-8ff82214b1f8.md",
+      "research": "researches/2026-12-09-22-45-08-544bf330-42b3-467c-8542-8ff82214b1f8.md",
+      "commands": "commands/2026-12-09-22-45-08-544bf330-42b3-467c-8542-8ff82214b1f8.md",
+      "artifacts": [
+        "agents/history.json",
+        "src/ui/shell.zig",
+        "src/ui/macos/",
+        "docs/macos-application-shell.md"
+      ],
+      "decisions": [
+        "Publish the session as one pull request against main"
+      ],
+      "verification": [
+        "zig build check passed before the commit",
+        "zig build native-shell-smoke and native-shaping-test passed earlier in the session"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }
