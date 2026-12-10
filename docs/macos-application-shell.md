@@ -62,7 +62,15 @@ Explorer shows open documents and marks the active file in the workspace
 tree. The editor shows a path breadcrumb, line numbers, and Zig syntax
 colors. The tab strip offers Open File, Close, and Reload From Disk when
 needed. The activity rail brings Explorer, Search, Problems, and Output
-into focus. The toolbar runs or cancels Zig Build.
+into focus. The toolbar runs or cancels the selected Zig task and shows its
+shortcut: Command-Return for build, Shift-Command-Return for test and F5 for
+run. A task shortcut stops a running task.
+The interface uses the Mac's SF Pro and SF Mono from `/System/Library/Fonts`
+and falls back to DVUI's bundled Vera faces if they cannot be read.
+Drag the dividers beside the sidebar, above the panel and beside the docked
+Inspector to resize them. Double-click a divider to restore its default size,
+or focus it and use the arrow keys, holding Shift for larger steps. Sizes last
+for the running session.
 Output shows application messages and offers recovery records for inspection.
 The status bar shows the document position and toggles the workspace panel.
 F6 and Shift+F6 cycle Explorer, Editor, the visible panel, and Status. Hiding

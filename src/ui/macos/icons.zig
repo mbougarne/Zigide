@@ -52,6 +52,7 @@ pub const Icon = enum {
     command,
     keyboard,
     shift,
+    enter,
     format,
     save,
     filter,
@@ -106,6 +107,10 @@ pub fn draw(rect: dvui.RectScale, icon: Icon, color: dvui.ColorOrGradient) void 
             glyph.line(&.{ .{ 5, 13 }, .{ 9, 15 }, .{ 15, 15 }, .{ 19, 13 } });
         },
         .shift => glyph.line(&.{ .{ 3, 12 }, .{ 12, 3 }, .{ 21, 12 }, .{ 17, 12 }, .{ 17, 20 }, .{ 7, 20 }, .{ 7, 12 }, .{ 3, 12 } }),
+        .enter => {
+            glyph.line(&.{ .{ 19, 5 }, .{ 19, 15 }, .{ 5, 15 } });
+            glyph.line(&.{ .{ 9, 11 }, .{ 5, 15 }, .{ 9, 19 } });
+        },
         .keyboard => {
             glyph.roundedRect(3, 6, 18, 12, 2);
             for ([_]f32{ 7, 11, 15, 18 }) |x| glyph.line(&.{ .{ x, 10 }, .{ x + 1, 10 } });

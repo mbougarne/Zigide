@@ -388,7 +388,7 @@ fn drawText(
     const parent_clip = dvui.clipGet();
     var gutter = dvui.overlay(@src(), .{
         .expand = .vertical,
-        .min_size_content = .{ .w = theme.editor_gutter_width },
+        .min_size_content = .{ .w = theme.editor_gutter_width + theme.editor_code_padding },
         .role = .none,
         .background = true,
         .color_fill = .{ .color = theme.colors.editor },
@@ -409,10 +409,10 @@ fn drawText(
         state.scroll.viewport.x = 0;
         state.scroll.virtual_size.w = state.scroll.viewport.w;
     }
-    var scroll = dvui.scrollArea(@src(), .{
+    var scroll = theme.overlayScroll(@src(), .{
         .scroll_info = &state.scroll,
-        .vertical_bar = if (external_scrollbar) .hide else if (wrap) .show else .auto,
-        .horizontal_bar = if (wrap) .hide else .auto,
+        .vertical_bar = if (external_scrollbar) .hide else .auto_overlay,
+        .horizontal_bar = if (wrap) .hide else .auto_overlay,
     }, .{
         .expand = .both,
         .color_fill = .{ .color = theme.colors.editor },
@@ -552,7 +552,6 @@ fn drawLineNumbers(gutter: dvui.RectScale, code: dvui.RectScale, parent_clip: dv
     const previous = dvui.clipGet();
     dvui.clipSet(gutter.r.intersect(parent_clip));
     defer dvui.clipSet(previous);
-    const numbers = font.withSize(@min(font.size, 13));
     for (snapshot.lines, snapshot.first..) |line, index| {
         const y = code.r.y + (@as(f32, @floatFromInt(index)) * height - scroll_y) * code.s;
         const rect: dvui.Rect.Physical = .{ .x = gutter.r.x, .y = y, .w = gutter.r.w, .h = height * code.s };
@@ -560,9 +559,9 @@ fn drawLineNumbers(gutter: dvui.RectScale, code: dvui.RectScale, parent_clip: dv
         if (!line.first_segment) continue;
         var digits: [24]u8 = undefined;
         const label = std.fmt.bufPrint(&digits, "{d}", .{line.number + 1}) catch continue;
-        const x = rect.x + rect.w - (10 + numbers.textSize(label).w) * code.s;
+        const x = rect.x + rect.w - (theme.editor_code_padding + 10 + font.textSize(label).w) * code.s;
         dvui.renderText(.{
-            .font = numbers,
+            .font = font,
             .text = label,
             .rs = .{ .r = .{ .x = x, .y = y, .w = rect.w, .h = rect.h }, .s = code.s },
             .color = if (line.number == active) theme.colors.text else theme.colors.faint,
@@ -1253,7 +1252,7 @@ fn drawHover(viewport: dvui.Rect, caret: dvui.Rect, source: []const u8, language
     });
     defer card.deinit();
     const rect = card.data().borderRectScale().r;
-    var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both });
+    var scroll = theme.overlayScroll(@src(), .{}, .{ .expand = .both });
     defer scroll.deinit();
     if (shaping.needsShaping(text)) {
         lines.reset();

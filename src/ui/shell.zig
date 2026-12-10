@@ -6,7 +6,35 @@ pub const Region = enum { explorer, editor, panel, inspector, status };
 pub const minimum_width = 640;
 pub const minimum_height = 400;
 pub const inspector_breakpoint = 1180;
+/// Below this width the title bar drops the Run button's shortcut hint.
+pub const run_hint_breakpoint = 760;
 const overscan = 3;
+
+/// A task shortcut from the prototype. The Run button shows the selected
+/// task's chord, so the binding and its hint share this one table.
+pub const TaskChord = struct {
+    key: enum { enter, f5 },
+    command: bool = false,
+    shift: bool = false,
+    keys: []const u8 = "",
+
+    pub fn eql(self: TaskChord, other: TaskChord) bool {
+        return self.key == other.key and self.command == other.command and self.shift == other.shift;
+    }
+};
+
+pub const task_chords: std.EnumArray(ZigTask, TaskChord) = .init(.{
+    .build = .{ .key = .enter, .command = true, .keys = "⌘↵" },
+    .@"test" = .{ .key = .enter, .command = true, .shift = true, .keys = "⇧⌘↵" },
+    .run = .{ .key = .f5, .keys = "F5" },
+});
+
+pub fn taskForChord(chord: TaskChord) ?ZigTask {
+    for (std.enums.values(ZigTask)) |task| {
+        if (task_chords.get(task).eql(chord)) return task;
+    }
+    return null;
+}
 
 pub const VisibleLines = struct {
     first: usize,
@@ -74,6 +102,39 @@ test "document find returns Arabic byte ranges, recognizes reversed selections, 
     try std.testing.expectEqual(FindResults{}, findInDocument(contents, "missing", 0, 0));
 }
 
+/// The prototype's three user-resizable panes, with its defaults and limits.
+pub const Pane = enum {
+    sidebar,
+    panel,
+    inspector,
+
+    pub fn default(self: Pane) f32 {
+        return switch (self) {
+            .sidebar => 264,
+            .panel => 232,
+            .inspector => 280,
+        };
+    }
+
+    pub fn clamp(self: Pane, size: f32) f32 {
+        const limits: [2]f32 = switch (self) {
+            .sidebar => .{ 180, 520 },
+            .panel => .{ 120, 640 },
+            .inspector => .{ 220, 520 },
+        };
+        return @round(std.math.clamp(size, limits[0], limits[1]));
+    }
+
+    /// Dragging toward the editor grows the sidebar; the panel and Inspector
+    /// grow when dragged away from their far edge.
+    pub fn dragged(self: Pane, start: f32, delta: f32) f32 {
+        return self.clamp(if (self == .sidebar) start + delta else start - delta);
+    }
+};
+
+/// The editor keeps this width when the sidebar would otherwise cover it.
+pub const minimum_editor_width = 280;
+
 pub const Layout = struct {
     title: Rect,
     rail: Rect,
@@ -84,17 +145,15 @@ pub const Layout = struct {
     status: Rect,
 
     pub fn compute(width: f32, height: f32, panel_visible: bool) Layout {
-        return computeWithPanel(width, height, panel_visible, 146);
-    }
-
-    pub fn computeWithPanel(width: f32, height: f32, panel_visible: bool, panel_height: f32) Layout {
-        return computeWorkbench(width, height, .{ .panel_visible = panel_visible, .panel_height = panel_height });
+        return computeWorkbench(width, height, .{ .panel_visible = panel_visible });
     }
 
     pub const Views = struct {
         explorer_visible: bool = true,
         panel_visible: bool = true,
-        panel_height: f32 = 248,
+        sidebar_width: f32 = Pane.sidebar.default(),
+        panel_height: f32 = Pane.panel.default(),
+        inspector_width: f32 = Pane.inspector.default(),
         panel_maximized: bool = false,
         inspector_visible: bool = false,
     };
@@ -106,16 +165,16 @@ pub const Layout = struct {
         const status = @min(h - title, 26);
         const content = h - title - status;
         const rail = @min(w, 48);
-        const sidebar = if (views.explorer_visible) @min(w - rail, std.math.clamp(w * 0.25, 144, 264)) else 0;
+        const sidebar = if (views.explorer_visible) @min(views.sidebar_width, @max(0, w - rail - minimum_editor_width)) else 0;
         const center = rail + sidebar;
-        const inspector_width = if (views.inspector_visible) @min(w, 280) else 0;
+        const inspector_width = if (views.inspector_visible) @min(w, views.inspector_width) else 0;
         const docked = w >= inspector_breakpoint;
-        const editor_width = w - center - if (docked) inspector_width else 0;
-        const fraction: f32 = if (views.panel_height > 146) 0.42 else 1.0 / 3.0;
+        const editor_width = @max(0, w - center - if (docked) inspector_width else 0);
+        // The editor keeps its tab strip when the panel grows or is maximized.
         const output = if (!views.panel_visible) 0 else if (views.panel_maximized)
             @max(0, content - 34)
         else
-            @min(content * fraction, views.panel_height);
+            @min(views.panel_height, @max(0, content - 34));
         return .{
             .title = .{ .w = w, .h = title },
             .rail = .{ .y = title, .w = rail, .h = content },
@@ -225,6 +284,36 @@ pub const Queue = struct {
         self.count = 0;
     }
 };
+
+test "task shortcuts resolve to the task whose hint the Run button shows" {
+    for (std.enums.values(ZigTask)) |task| {
+        try std.testing.expectEqual(task, taskForChord(task_chords.get(task)).?);
+        try std.testing.expect(task_chords.get(task).keys.len != 0);
+    }
+    try std.testing.expectEqual(ZigTask.build, taskForChord(.{ .key = .enter, .command = true }).?);
+    try std.testing.expectEqual(ZigTask.@"test", taskForChord(.{ .key = .enter, .command = true, .shift = true }).?);
+    try std.testing.expectEqual(ZigTask.run, taskForChord(.{ .key = .f5 }).?);
+    try std.testing.expectEqual(null, taskForChord(.{ .key = .enter }));
+    try std.testing.expectEqual(null, taskForChord(.{ .key = .f5, .command = true }));
+    try std.testing.expectEqual(null, taskForChord(.{ .key = .enter, .shift = true }));
+}
+
+test "resized panes keep the prototype limits and the editor's minimum width" {
+    try std.testing.expectEqual(@as(f32, 180), Pane.sidebar.dragged(264, -500));
+    try std.testing.expectEqual(@as(f32, 520), Pane.sidebar.dragged(264, 900));
+    try std.testing.expectEqual(@as(f32, 304), Pane.sidebar.dragged(264, 40.4));
+    try std.testing.expectEqual(@as(f32, 272), Pane.panel.dragged(232, -40));
+    try std.testing.expectEqual(@as(f32, 120), Pane.panel.dragged(232, 400));
+    try std.testing.expectEqual(@as(f32, 320), Pane.inspector.dragged(280, -40));
+    const wide = Layout.computeWorkbench(1400, 800, .{ .sidebar_width = 400, .panel_height = 300, .inspector_width = 360, .inspector_visible = true });
+    try std.testing.expectEqual(@as(f32, 400), wide.explorer.w);
+    try std.testing.expectEqual(@as(f32, 300), wide.panel.?.h);
+    try std.testing.expectEqual(@as(f32, 360), wide.inspector.?.w);
+    try std.testing.expectEqual(@as(f32, 1400 - 48 - 400 - 360), wide.editor.w);
+    const narrow = Layout.computeWorkbench(640, 400, .{ .sidebar_width = 520, .panel_height = 640 });
+    try std.testing.expectEqual(@as(f32, minimum_editor_width), narrow.editor.w);
+    try std.testing.expectEqual(@as(f32, 34), narrow.editor.h);
+}
 
 test "shell regions partition the viewport at narrow and wide scales" {
     for ([_][2]f32{ .{ 0, 0 }, .{ 640, 400 }, .{ 850, 700 }, .{ 2200, 1520 } }) |size| {
