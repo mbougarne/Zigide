@@ -5038,6 +5038,41 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "9514d10b-bd8e-4f94-933f-83b28515050c",
+      "timestamp": "2026-12-10T11:48:40Z",
+      "kind": "publication",
+      "summary": "Redacted the public trace ledger and updated the README with a full-screen native walkthrough.",
+      "intentTags": [
+        "README",
+        "privacy",
+        "public beta",
+        "macOS",
+        "demo"
+      ],
+      "conversation": "conversations/2026-12-10-11-48-40-9514d10b-bd8e-4f94-933f-83b28515050c.md",
+      "research": "researches/2026-12-10-11-48-40-9514d10b-bd8e-4f94-933f-83b28515050c.md",
+      "commands": "commands/2026-12-10-11-48-40-9514d10b-bd8e-4f94-933f-83b28515050c.md",
+      "artifacts": [
+        "README.md",
+        "docs/images/zigide-tour.gif"
+      ],
+      "decisions": [
+        "Apply the authorized redactions to conversation records and their exact companion copies",
+        "Demonstrate the native app with the public Zigide project and a disposable profile",
+        "Use a public noreply address for the commit"
+      ],
+      "verification": [
+        "The GIF shows Quick Open, Midnight, and the Colorful file icon option",
+        "The configured Amuse prompt displayed the workspace basename and branch",
+        "The integrated terminal reported all four build steps succeeded",
+        "No identified private values remained in the tracked Markdown, JSON, or Zig working files"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }
