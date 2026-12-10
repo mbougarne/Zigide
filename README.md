@@ -14,13 +14,15 @@ Some context on where this starts from:
 * Zig has no garbage collector. Memory ownership, allocator lifetimes, and failure paths are the developer's problem. That is precisely what makes it a demanding test for AI-assisted development.
 * An IDE is one of the harder application categories: text models, concurrency, process supervision, protocols, and UI all interact.
 
-So the project has three goals with equal weight:
+As Zigide prepares for public beta, its three goals carry equal weight.
 
 1. **Prove:** show whether AI-assisted development can produce a real, working product in this setting.
 2. **Build:** end up with an IDE the maintainer and others actually use for Zig work.
 3. **Learn:** use the repository itself — its architecture docs, decisions, and public AI interaction records — as teaching material for Zig, IDE internals, and AI concepts.
 
 The outcome is genuinely unknown. It may succeed, partially succeed, or fail in instructive ways. All three results are worth publishing.
+
+![The Zigide workbench on macOS with a Zig source file and the Arabic sample workspace open](docs/images/zigide-macos.png)
 
 ## Current Status
 

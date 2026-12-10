@@ -5003,6 +5003,41 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "587a422f-7aa0-48b2-ac50-32ba61ef8311",
+      "timestamp": "2026-12-10T11:34:21Z",
+      "kind": "publication",
+      "summary": "Updated the beta introduction and captured the native Arabic demo after auditing the conversation ledger.",
+      "intentTags": [
+        "public beta",
+        "README",
+        "privacy review",
+        "macOS",
+        "Arabic"
+      ],
+      "conversation": "conversations/2026-12-10-11-34-21-587a422f-7aa0-48b2-ac50-32ba61ef8311.md",
+      "research": "researches/2026-12-10-11-34-21-587a422f-7aa0-48b2-ac50-32ba61ef8311.md",
+      "commands": "commands/2026-12-10-11-34-21-587a422f-7aa0-48b2-ac50-32ba61ef8311.md",
+      "artifacts": [
+        "README.md",
+        "docs/images/zigide-macos.png"
+      ],
+      "decisions": [
+        "Use a screenshot of the native macOS workbench with the public Arabic sample",
+        "Keep the README wording change within the requested section",
+        "Record existing privacy findings without copying their values"
+      ],
+      "verification": [
+        "Native macOS build succeeded",
+        "Arabic sample ran inside the integrated terminal",
+        "Window-only PNG was visually reviewed",
+        "Scanned 151 conversation files on main for credential patterns and privacy indicators"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }
