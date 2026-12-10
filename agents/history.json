@@ -5073,6 +5073,36 @@
         "committed": false,
         "pushed": false
       }
+    },
+    {
+      "id": "9e958664-53c2-4d1b-b015-ff254399baae",
+      "timestamp": "2026-12-10T12:13:24Z",
+      "kind": "documentation",
+      "summary": "Restored the original project introduction and shortened GIF playback.",
+      "intentTags": [
+        "README",
+        "GIF",
+        "public beta"
+      ],
+      "conversation": "conversations/2026-12-10-12-13-24-9e958664-53c2-4d1b-b015-ff254399baae.md",
+      "research": "researches/2026-12-10-12-13-24-9e958664-53c2-4d1b-b015-ff254399baae.md",
+      "commands": "commands/2026-12-10-12-13-24-9e958664-53c2-4d1b-b015-ff254399baae.md",
+      "artifacts": [
+        "README.md",
+        "docs/images/zigide-tour.gif"
+      ],
+      "decisions": [
+        "Copy the full section from the earlier public beta README",
+        "Keep the full-screen walkthrough and scale its playback timestamps"
+      ],
+      "verification": [
+        "Compared the restored section to its earlier Git revision",
+        "Probed GIF timing and frame count"
+      ],
+      "publication": {
+        "committed": false,
+        "pushed": false
+      }
     }
   ]
 }

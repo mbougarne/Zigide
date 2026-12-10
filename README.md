@@ -4,6 +4,26 @@ Zigide is an experimental, native IDE for Zig, written in Zig and built in the o
 
 ![Full-screen Zigide tour showing Quick Open, the Midnight theme, Colorful file icons in Settings, and a successful build in the integrated terminal](docs/images/zigide-tour.gif)
 
+## What This Project Really Is
+
+Zigide is an experiment, and it is honest about that. The question it tries to answer:
+
+> Can a developer with almost no Zig experience, working with AI agents, build something as complex as an IDE in a low-level language with manual memory management — and genuinely learn the language and the architecture along the way?
+
+Some context on where this starts from:
+
+* The maintainer's Zig experience is roughly two weeks of exploration in 2025 — enough to see that Zig sits between C and C++ in complexity (simpler than C++, more explicit than C), not enough to call it experience.
+* Zig has no garbage collector. Memory ownership, allocator lifetimes, and failure paths are the developer's problem. That is precisely what makes it a demanding test for AI-assisted development.
+* An IDE is one of the harder application categories: text models, concurrency, process supervision, protocols, and UI all interact.
+
+As Zigide prepares for public beta, its three goals carry equal weight.
+
+1. **Prove:** show whether AI-assisted development can produce a real, working product in this setting.
+2. **Build:** end up with an IDE the maintainer and others actually use for Zig work.
+3. **Learn:** use the repository itself — its architecture docs, decisions, and public AI interaction records — as teaching material for Zig, IDE internals, and AI concepts.
+
+The outcome is genuinely unknown. It may succeed, partially succeed, or fail in instructive ways. All three results are worth publishing.
+
 ## What you can do
 
 - **Work in a Zig project.** Open a folder, jump to files with Command-P, and search across filenames and file contents. The editor includes syntax highlighting, a minimap, word wrap, and a symbol outline.
@@ -25,16 +45,6 @@ open zig-out/macos-release/Zigide.app
 On the Welcome screen, choose **Set Up Zig and ZLS**, then **Open Folder…** to open a Zig project. Use **Command-P** to open a file, **Command-B** to build, and **Command-,** to open Settings.
 
 See the [user guide](docs/user-guide.md) for the editor, terminal, and language servers. The [packaging guide](docs/macos-packaging.md) describes how to verify an archive and the signing and notarization process for distributed builds.
-
-## What This Project Really Is
-
-Zigide began with a question. Can a developer new to Zig build an IDE with AI assistance and genuinely learn the language and architecture along the way?
-
-Three goals guide the project.
-
-1. **Prove** whether AI-assisted development can produce a working low-level application.
-2. **Build** an IDE the maintainer and others can use for real Zig work.
-3. **Learn** by publishing architectural decisions, verification evidence, and records of human and AI collaboration.
 
 ## Build and contribute
 
